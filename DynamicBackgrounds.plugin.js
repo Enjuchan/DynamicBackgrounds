@@ -2,7 +2,7 @@
  * @name DynamicBackgrounds
  * @author Enju
  * @description Extends Discord themes with background images, slideshow, transitions and ambient effects.
- * @version 3.12.1
+ * @version 3.13.0
  * @source https://github.com/Enjuchan/DynamicBackgrounds/blob/main/DynamicBackgrounds.plugin.js
  * @updateUrl https://raw.githubusercontent.com/Enjuchan/DynamicBackgrounds/main/DynamicBackgrounds.plugin.js
  * @website https://github.com/Enjuchan/DynamicBackgrounds
@@ -76,7 +76,87 @@ const ambientTypes = {
   glitch:    'Glitch'
 };
 
-/* Alte gespeicherte Werte auf die neue Aufteilung umbiegen. */
+/* HOVER-EFFEKTE der Kategoriestapel im Manager. Sie laufen nur, solange die
+   Maus ueber einem Stapel liegt. shuffle ist die urspruengliche Bewegung (die
+   Karten rotieren nach hinten), die uebrigen sind reines CSS und haengen an
+   data-hover am Stapel. */
+const hoverEffects = {
+  shuffle:   'Shuffle',
+  fan:       'Fan out',
+  peek:      'Peek',
+  spotlight: 'Spotlight',
+  hop:       'Hop',
+  jelly:     'Jelly'
+};
+const HOVER_RANDOM = 'random';
+const HOVER_STANDARD = 'shuffle';
+
+/* Der Effekt eines Stapels. Bei "random" wuerfelt jede Kategorie einmal und
+   merkt sich das Ergebnis in der Tabelle; wer sie je Oeffnen des Managers neu
+   anlegt, bekommt je Oeffnen neue Effekte. Ein unbekannter Wert (etwa aus einer
+   spaeteren Version) faellt auf die Voreinstellung zurueck. */
+function hoverEffektFuer(einstellung, kategorie, tabelle, zufall = Math.random) {
+  const namen = Object.keys(hoverEffects);
+  if (einstellung !== HOVER_RANDOM) return namen.includes(einstellung) ? einstellung : HOVER_STANDARD;
+  if (!tabelle.has(kategorie)) tabelle.set(kategorie, namen[Math.min(namen.length - 1, Math.floor(zufall() * namen.length))]);
+  return tabelle.get(kategorie);
+}
+
+/* Die Bereiche der Einstellungsseite und welche Felder zu jedem gehoeren
+   (Gruppe, Schluessel; Gruppe null heisst oberste Ebene). Das Zuruecksetzen
+   und die Anzeige "veraendert" lesen dieselbe Tabelle. */
+/* Die Schalter fuer Diashow und Uebergang fehlen hier mit Absicht: Ein Reset
+   setzt Werte zurueck und soll nicht nebenbei etwas abschalten. */
+const BEREICHE = {
+  playback:   [['slideshow', 'interval'], ['slideshow', 'shuffle'], ['slideshow', 'favoritesOnly'], ['slideshow', 'categoryFilters']],
+  transition: [['transition', 'duration'], ['transition', 'type']],
+  ambient:    [['transition', 'ambient'], ['transition', 'ambientSpeed']],
+  image:      [['adjustment', 'dimming'], ['adjustment', 'blur'], ['adjustment', 'grayscale'], ['adjustment', 'saturate'], ['adjustment', 'contrast'], ['adjustment', 'xPosition'], ['adjustment', 'yPosition']],
+  hover:      [[null, 'hoverEffect']]
+};
+
+/* Grenzen und Einheit der Bildregler. Die Einheit haengt an der CSS-Variable. */
+const ANPASSUNGEN = {
+  dimming:   { variable: '--BgManager-dimming',    einheit: '',   min: 0,   max: 1,   nachkomma: 2 },
+  blur:      { variable: '--BgManager-blur',       einheit: 'px', min: 0,   max: 100, nachkomma: 0 },
+  grayscale: { variable: '--BgManager-grayscale',  einheit: '%',  min: 0,   max: 100, nachkomma: 0 },
+  saturate:  { variable: '--BgManager-saturation', einheit: '%',  min: 0,   max: 300, nachkomma: 0 },
+  contrast:  { variable: '--BgManager-contrast',   einheit: '%',  min: 0,   max: 300, nachkomma: 0 },
+  xPosition: { variable: '--BgManager-position-x', einheit: '%',  min: -50, max: 50,  nachkomma: 0 },
+  yPosition: { variable: '--BgManager-position-y', einheit: '%',  min: -50, max: 50,  nachkomma: 0 }
+};
+
+/* Wert in die Grenzen des Reglers bringen; null, wenn es keine Zahl ist. */
+function begrenzeAnpassung(schluessel, wert) {
+  const a = ANPASSUNGEN[schluessel];
+  const n = typeof wert === 'string' && wert.trim() === '' ? NaN : Number(wert);
+  if (!a || !Number.isFinite(n)) return null;
+  return Number(Math.min(a.max, Math.max(a.min, n)).toFixed(a.nachkomma));
+}
+
+function bereichWerte(settings, bereich) {
+  return BEREICHE[bereich].map(([gruppe, schluessel]) =>
+    schluessel === 'categoryFilters' ? diashowKategorien(settings?.slideshow)
+      : gruppe ? settings?.[gruppe]?.[schluessel] : settings?.[schluessel]);
+}
+
+/* Weicht ein Bereich von der Voreinstellung ab? Steuert den Zuruecksetzen-Knopf. */
+function bereichGeaendert(settings, bereich, standard) {
+  return JSON.stringify(bereichWerte(settings, bereich)) !== JSON.stringify(bereichWerte(standard, bereich));
+}
+
+/* Die Einstellungen mit einem Bereich auf Voreinstellung; das Original bleibt
+   unveraendert. */
+function bereichZuruecksetzen(settings, bereich, standard) {
+  const neu = { ...settings };
+  for (const [gruppe, schluessel] of BEREICHE[bereich]) {
+    if (schluessel === 'categoryFilters') neu.slideshow = mitKategorienFilter(neu.slideshow, diashowKategorien(standard.slideshow));
+    else if (gruppe) neu[gruppe] = { ...neu[gruppe], [schluessel]: standard[gruppe][schluessel] };
+    else neu[schluessel] = standard[schluessel];
+  }
+  return neu;
+}
+
 /* Name der Auffang-Kategorie. Sie nimmt Bilder ohne eigene Zuordnung auf und
    laesst sich nicht loeschen - beim Loeschen anderer Kategorien landen deren
    Bilder hier, statt verwaist zu werden. */
@@ -88,40 +168,58 @@ const FALLBACK_CATEGORY = 'Uncategorized';
 const ZIP_MAX_ENTRY_BYTES = 100 * 1024 * 1024;
 const ZIP_MAX_TOTAL_BYTES = 4 * 1024 * 1024 * 1024;
 
+/* Grenzen des Schreibers beim Export: Groessen, Positionen (32 Bit) und die
+   Anzahl der Eintraege (16 Bit) reichen ohne ZIP64 nur bis hierher. Der Puffer
+   deckt Datei- und Verzeichniskopf samt Namen je Eintrag ab. */
+const ZIP_MAX_BYTES = 0xFFFFFFFF;
+const ZIP_MAX_EINTRAEGE = 0xFFFF;
+const ZIP_EINTRAG_PUFFER = 512;
+
+/* Datentyp, mit dem eine Kachel beim Umsortieren ihre id mitgibt. Ein eigener
+   Typ, damit weder Text noch Dateien von aussen als Umsortieren gelten. */
+const KACHEL_ZIEHEN = 'application/x-dynamicbackgrounds-image-id';
+
 /* Bis Version 3.4.3 hiess sie 'Standard'. Der Name steht an jedem Bild in der
    Datenbank, ein blosses Umbenennen wuerde also eine zweite, leere Kategorie
    erzeugen und die vorhandenen Bilder verwaist zuruecklassen. */
 const LEGACY_FALLBACK_CATEGORY = 'Standard';
 
 
-/* Reihenfolge der Diashow, wenn Shuffle AUS ist.
-
-   Kategorien alphabetisch, innerhalb einer Kategorie nach id - das ist die
-   Reihenfolge, in der die Bilder auch im Raster stehen. Derselbe Vergleich wie
-   bei allCategories im Manager, damit Anzeige und Ablauf uebereinstimmen.
-
-   Warum eine gemeinsame Funktion: Es gibt ZWEI Wege, die das Bild
-   weiterschalten - den Takt der Diashow in slideShowManager.tick() und den
-   Knopf "Next background" ueber onNextShuffle(). Beide hatten ihre eigene
-   Auswahl, und eine Korrektur an nur einem Weg blieb ohne sichtbare Wirkung. */
-
 /* Naechste freie id fuer ein neues Bild.
 
-   Bewusst die HOECHSTE vorhandene id plus eins, nicht die ANZAHL plus eins.
-   Vorher stand an beiden Hinzufuege-Stellen `id: liste.length + 1`. Solange nur
-   hinzugefuegt wird, geht das gut - nach dem Loeschen eines Bildes nicht mehr:
-   Die Anzahl sinkt, die naechste vergebene id existiert bereits, und weil id
-   der keyPath der IndexedDB ist, ueberschreibt der put den vorhandenen
-   Datensatz. Ein Bild verschwindet dann still, ohne Fehlermeldung.
+   Die id ist der Schluessel des Bildes (keyPath der IndexedDB) und aendert sich
+   danach nie mehr: Weder Loeschen noch Umsortieren nummeriert um. Die
+   Reihenfolge steht im eigenen Feld `order`. Grund: Wer ein Bild ueber seine
+   id merkt (ausgewaehltes Bild, Vorladen, gemerkte Auswahl, Zaehler fuer
+   spaetere Erfolge), muss nach jeder Aenderung dasselbe Bild meinen. Mit
+   Neunummerieren zeigte eine gemerkte id danach auf ein anderes Bild, und
+   jedes Umnummerieren war ein Schreibvorgang auf der ganzen Sammlung.
 
-   Bei 34 Bildern mit den ids 1..34 und einer Loeschung vergibt length + 1 die
-   34 erneut - und damit genau das Bild, das noch da ist. */
+   Bewusst die HOECHSTE vorhandene id plus eins, nicht die ANZAHL plus eins:
+   Nach dem Loeschen eines Bildes ist die Anzahl kleiner als die hoechste id,
+   die vergebene id existierte schon, und der put haette den vorhandenen
+   Datensatz ueberschrieben. Ein Bild waere still verschwunden.
+
+   Eine id kehrt nur zurueck, wenn das Bild mit der hoechsten id geloescht war;
+   dann gibt es kein Bild mehr, das sie traegt. */
 function naechsteId(liste) {
   let hoechste = 0;
   for (const e of liste || []) {
     const n = Number(e?.id);
     if (Number.isFinite(n) && n > hoechste) hoechste = n;
   }
+  return hoechste + 1;
+}
+
+/* Platz in der Reihenfolge: Eintraege ohne `order` (noch nicht migriert)
+   zaehlen mit ihrer id, die bis zur Migration die Reihenfolge war. */
+function reihenfolgeVon(e) {
+  return Number.isFinite(e?.order) ? e.order : (e?.id ?? 0);
+}
+
+function naechsteReihenfolge(liste) {
+  let hoechste = 0;
+  for (const e of liste || []) hoechste = Math.max(hoechste, reihenfolgeVon(e));
   return hoechste + 1;
 }
 
@@ -137,9 +235,251 @@ function vergleicheNachKategorie(a, b) {
   const ka = a.category || FALLBACK_CATEGORY;
   const kb = b.category || FALLBACK_CATEGORY;
   const k = vergleicheKategorien(ka, kb);
-  return k !== 0 ? k : (a.id ?? 0) - (b.id ?? 0);
+  return k !== 0 ? k : (reihenfolgeVon(a) - reihenfolgeVon(b) || (a.id ?? 0) - (b.id ?? 0));
 }
 
+/* Reihenfolge der Diashow, wenn Shuffle AUS ist: Kategorien alphabetisch,
+   innerhalb einer Kategorie nach `order`, also so, wie die Bilder im Raster
+   stehen. Derselbe Vergleich wie bei allCategories im Manager, damit Anzeige
+   und Ablauf uebereinstimmen. */
+
+/* Kategorien, auf die die Diashow eingeschraenkt ist; leer heisst alle. Liest
+   auch den alten Einzelwert categoryFilter. */
+function diashowKategorien(slideshow) {
+  const f = slideshow?.categoryFilters;
+  if (Array.isArray(f) && f.length) return f;
+  return slideshow?.categoryFilter ? [slideshow.categoryFilter] : [];
+}
+
+/* Die Bilder, aus denen die Diashow waehlt, in ihrer Reihenfolge. Es gibt
+   mehrere Wege, die das Bild weiterschalten (Takt der Diashow, Knopf "Next
+   background", Zaehler im Kopf), und alle fragen hier: Mit je einer eigenen
+   Auswahl wich ein Weg vom anderen ab. Gibt es keine Favoriten, zaehlen alle
+   Bilder. */
+function diashowBilder(images, slideshow) {
+  let pool = images || [];
+  if (slideshow?.favoritesOnly) {
+    const favs = pool.filter(i => i.favorite);
+    if (favs.length) pool = favs;
+  }
+  const kategorien = diashowKategorien(slideshow);
+  if (kategorien.length) pool = pool.filter(i => kategorien.includes(i.category || FALLBACK_CATEGORY));
+  return pool.slice().sort(vergleicheNachKategorie);
+}
+
+/* Das naechste Bild aus der sortierten Auswahl. Der Index des laufenden Bildes
+   gilt fuer genau diese Liste; ist es nicht darin (andere Kategorie), faengt
+   die Folge vorn an. Bei zwei oder weniger Bildern waere Zufall nur ein
+   Hin und Her, dort laeuft es der Reihe nach. */
+function waehleNaechstes(pool, shuffle, zufall = Math.random) {
+  if (!pool.length) return null;
+  let aktuell = -1;
+  pool.forEach((b, i) => { if (b.selected) aktuell = i; });
+  if (shuffle && pool.length > 2) {
+    let x, versuche = 0;
+    do x = Math.floor(zufall() * pool.length);
+    while (x === aktuell && versuche++ < 25);
+    return pool[x];
+  }
+  return pool[(aktuell + 1) % pool.length];
+}
+
+/* Schreibseite dazu: Die Einstellungen halten die Auswahl als Liste und, fuer
+   Staende vor der Mehrfachauswahl, zusaetzlich als Einzelwert. */
+function mitKategorienFilter(slideshow, kategorien) {
+  return { ...slideshow, categoryFilters: kategorien, categoryFilter: kategorien.length === 1 ? kategorien[0] : null };
+}
+
+/* Dekodiert Bilder vorab, damit sie beim Zeigen sofort da sind. In kleinen
+   Stapeln im Leerlauf, sonst gaebe es Spitzen bei Rechenzeit und Speicher.
+   Gemerkt wird, was fertig ist. Gibt die Funktion zum Abbrechen zurueck. */
+function ladeVor(liste, gemerkt) {
+  let abgebrochen = false, idx = 0;
+  const einplanen = fn => ('requestIdleCallback' in window ? requestIdleCallback(fn, { timeout: 500 }) : setTimeout(fn, 50));
+  const lauf = () => {
+    if (abgebrochen) return;
+    const ende = Math.min(idx + 6, liste.length);
+    for (; idx < ende; idx++) {
+      const it = liste[idx];
+      const fertig = () => { if (!abgebrochen) gemerkt.add(it.id); };
+      try {
+        const img = new Image();
+        img.src = it.src;
+        if (img.decode) img.decode().then(fertig, fertig);
+        else img.onload = fertig;
+      } catch (e) { /* ein Bild darf das Vorladen der anderen nicht stoppen */ }
+    }
+    if (idx < liste.length) einplanen(lauf);
+  };
+  if (liste.length) einplanen(lauf);
+  return () => { abgebrochen = true; };
+}
+
+/* Obergrenze eines Zahlenfelds schon beim Tippen: Was darueber liegt, wird
+   sofort auf die Grenze gesetzt. Leeres und Unfertiges bleibt stehen, damit
+   sich weitertippen laesst. */
+function begrenzeEingabe(text, max) {
+  if (max == null) return text;
+  const n = Number(text);
+  return text !== '' && Number.isFinite(n) && n > max ? String(max) : text;
+}
+
+/* Dateiname beim Export: Originalname des Bildes, die Endung nach dem
+   tatsaechlichen Bildtyp. Das gespeicherte Bild ist nach dem Optimieren meist
+   WebP, der Originalname endet aber noch auf .png oder .jpg. */
+const BILD_NAMENSENDUNG = /\.(png|jpe?g|jpe|jfif|exif|bmp|dib|rle|gif|avif|webp|svg|ico|heic)$/i;
+function exportDateiname(item, endung) {
+  const roh = String(item?.origName || item?.image?.name || item?.name || '');
+  const stamm = roh.replace(/[\\/]/g, '_').replace(BILD_NAMENSENDUNG, '').replace(/[:*?"<>|\x00-\x1f]/g, '_').trim();
+  return (stamm || 'background_' + item?.id) + '.' + endung;
+}
+
+/* Macht einen Namen im ZIP eindeutig, indem vor der Endung (2), (3) ... steht.
+   Gross- und Kleinschreibung zaehlt nicht, weil Windows beim Entpacken sonst
+   trotzdem ueberschreibt. Traegt den Namen in `benutzt` ein. */
+function eindeutigerName(name, benutzt) {
+  const schluessel = n => n.toLowerCase();
+  let ergebnis = name;
+  if (benutzt.has(schluessel(ergebnis))) {
+    const punkt = name.lastIndexOf('.');
+    const stamm = punkt > name.lastIndexOf('/') + 1 ? name.slice(0, punkt) : name;
+    const endung = stamm === name ? '' : name.slice(punkt);
+    let n = 2;
+    while (benutzt.has(schluessel(`${stamm} (${n})${endung}`))) n++;
+    ergebnis = `${stamm} (${n})${endung}`;
+  }
+  benutzt.add(schluessel(ergebnis));
+  return ergebnis;
+}
+
+/* ---- Reine Logik des Speicherns und Sicherns ----
+   Ohne Zugriff auf Discord, damit sie sich mit Testdaten pruefen laesst. */
+
+/* Was in die Datenbank gehoert: alles ausser den fluechtigen Feldern. Objekt-
+   URLs (src und alles mit Unterstrich) gelten nur fuer die laufende Sitzung. */
+function fuerDatenbank(item) {
+  const out = {};
+  for (const k of Object.keys(item)) {
+    if (k === 'src' || k.charAt(0) === '_') continue;
+    out[k] = item[k];
+  }
+  return out;
+}
+
+/* Blobs gelten als gleich, wenn es dasselbe Objekt ist: Aenderungen an den
+   Bilddaten entstehen nur durch ein neues Blob. */
+function gleicheFelder(a, b) {
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  return ka.every(k => a[k] === b[k]);
+}
+
+/* Differenz zwischen der Liste im Speicher und dem, was in der Datenbank liegt.
+   Geschrieben wird, was neu oder geaendert ist; geloescht wird nur, was der
+   Nutzer ausdruecklich geloescht hat (`geloescht`). Eine Liste, in der ein
+   Bild fehlt, loescht nichts. */
+function planeSchreiben(liste, basis, geloescht) {
+  const puts = [];
+  for (const item of liste || []) {
+    if (!item || item.id == null || geloescht.has(item.id)) continue;
+    const abbild = fuerDatenbank(item);
+    const alt = basis.get(item.id);
+    if (!alt || !gleicheFelder(alt, abbild)) puts.push({ abbild, alt });
+  }
+  return { puts, loeschIds: [...geloescht] };
+}
+
+/* Felder, deren Aenderung die Sicherung betrifft. Auswahl, Vorschau und Masse
+   gehoeren nicht dazu: Ein Diashow-Wechsel soll nichts sichern. */
+const SICHERUNGS_FELDER = ['image', 'category', 'favorite', 'order', 'origName'];
+function betrifftSicherung(puts, loeschIds) {
+  return loeschIds.length > 0 || puts.some(p => !p.alt || SICHERUNGS_FELDER.some(k => p.alt[k] !== p.abbild[k]));
+}
+
+/* Einmalige Umstellungen an den Datensaetzen. Es wird nichts entfernt, nur
+   geaendert; geschrieben wird in einer Transaktion, ein Abbruch laesst also den
+   alten Stand stehen.
+
+   order: Datensaetze ohne Feld bekommen ihre bisherige Reihenfolge, die bis
+   dahin in der id stand.
+   standard: Die Auffang-Kategorie hiess bis 3.4.3 'Standard'. Das laeuft nur
+   einmal (Merker in BdApi.Data), danach ist 'Standard' eine Kategorie des
+   Nutzers. */
+function migriereSammlung(records, { standard = false } = {}) {
+  const geaendert = new Set();
+  const ohne = records.filter(r => !Number.isFinite(r.order)).sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+  if (ohne.length) {
+    let n = 0;
+    for (const r of records) if (Number.isFinite(r.order)) n = Math.max(n, r.order);
+    for (const r of ohne) { r.order = ++n; geaendert.add(r); }
+  }
+  let verschoben = 0;
+  if (standard) {
+    for (const r of records) {
+      if (r.category === LEGACY_FALLBACK_CATEGORY) { r.category = FALLBACK_CATEGORY; geaendert.add(r); verschoben++; }
+    }
+  }
+  return { geaendert: [...geaendert], verschoben };
+}
+
+const BILD_ENDUNGEN = {
+  'image/png': 'png', 'image/jpeg': 'jpg', 'image/bmp': 'bmp', 'image/gif': 'gif', 'image/avif': 'avif',
+  'image/webp': 'webp', 'image/svg+xml': 'svg', 'image/x-icon': 'ico'
+};
+function endungFuer(mime) {
+  return BILD_ENDUNGEN[mime] || 'bin';
+}
+const bildDateiName = e => e.hash + '.' + e.ext;
+
+/* Plan fuer einen neuen Stand der Sicherung.
+   staende: vorhandene Staende, aelteste zuerst; neuerStand kommt dazu.
+   Gibt zurueck, welche Bilddateien zu schreiben sind (nur fehlende), welche
+   Staende wegfallen (ueber `max` hinaus der aelteste) und welche Bilddateien
+   danach kein Stand mehr braucht. */
+function planeSicherung({ neuerStand, staende, vorhandeneBilder, max }) {
+  const alle = [...staende, neuerStand];
+  /* Hat der neue Stand weniger als die Haelfte der Bilder des groessten
+     vorhandenen, ist wohl Sammlung verloren gegangen. Dann bleibt der
+     groesste erhalten und der aelteste der uebrigen faellt weg; sonst der
+     aelteste ueberhaupt. Bei gleich vielen Bildern gilt der neuere als groesster. */
+  const groesster = staende.reduce((g, s) => !g || s.images.length >= g.images.length ? s : g, null);
+  const geschuetzt = groesster && neuerStand.images.length * 2 < groesster.images.length ? groesster : null;
+  const loescheStaende = staende.filter(s => s !== geschuetzt).slice(0, Math.max(0, alle.length - max)).map(s => s.datei);
+  const behalten = alle.filter(s => !loescheStaende.includes(s.datei));
+  const gebraucht = new Set();
+  for (const s of behalten) for (const i of s.images) gebraucht.add(bildDateiName(i));
+  const schreibeBilder = [...new Set(neuerStand.images.map(bildDateiName))].filter(n => !vorhandeneBilder.has(n));
+  const loescheBilder = [...vorhandeneBilder].filter(n => !gebraucht.has(n));
+  return { behalten: behalten.map(s => s.datei), loescheStaende, schreibeBilder, loescheBilder };
+}
+
+/* Passt der Stand zur Sammlung? Bilder werden nach Platz verglichen, die
+   Kategorienliste ohne Ruecksicht auf ihre Reihenfolge. */
+function standPasst(stand, eintraege, kategorien) {
+  if (!stand || !Array.isArray(stand.images) || stand.images.length !== eintraege.length) return false;
+  if ([...(stand.categories || [])].sort().join('\n') !== [...kategorien].sort().join('\n')) return false;
+  return eintraege.every((e, i) => {
+    const s = stand.images[i];
+    return !!s && s.hash === e.hash && s.name === e.name && s.category === e.category && !!s.favorite === e.favorite && s.order === e.order;
+  });
+}
+
+/* Ordnet einen Fehler beim Speichern einer Ursache zu und liefert die Meldung. */
+function beschreibeSpeicherfehler(err) {
+  const name = err?.name || '';
+  const text = String(err?.message || err || 'unknown error');
+  if (name === 'QuotaExceededError' || /quota/i.test(text))
+    return { art: 'voll', text: 'Could not save the images: the storage is full. Free up disk space and try again.' };
+  if (name === 'BlockedError')
+    return { art: 'blockiert', text: 'Could not save the images: the database is blocked by another connection. Restart Discord and try again.' };
+  if (name === 'TimeoutError')
+    return { art: 'zeit', text: 'Could not save the images: the database did not respond in time. Restart Discord and try again.' };
+  if (name === 'DatabaseRecreated' || name === 'NotFoundError')
+    return { art: 'fehlt', text: 'The image database is missing or was recreated, so nothing was saved. Restart Discord, then use "Restore backup" in the manager menu.' };
+  return { art: 'sonst', text: 'Could not save the images: ' + text };
+}
+
+/* Alte gespeicherte Werte auf die neue Aufteilung umbiegen. */
 const legacyTransitionMap = {
   /* rotateY auf einer vollflaechigen Ebene laeuft in Electron unrund - der
      Browser muss dafuer jedes Bild neu rastern. Ersatzlos gestrichen,
@@ -195,6 +535,8 @@ module.exports = meta => {
       contrast: 100
     },
     addContextMenu: true,
+    // Bewegung der Kategoriestapel beim Ueberfahren: ein Schluessel aus hoverEffects oder HOVER_RANDOM
+    hoverEffect: HOVER_STANDARD,
     categories: [FALLBACK_CATEGORY],
     selectedCategory: null
   }
@@ -310,26 +652,131 @@ module.exports = meta => {
    * @property {boolean} favorite - Whether the image is marked as favorite.
    * @property {string} category - The category/folder of the image.
    * @property {string} src - The objectURL for the image
-   * @property {number} id - The ID of the image.
+   * @property {number} id - The ID of the image. Fixed for the lifetime of the image.
+   * @property {number} order - Position in the collection; id never encodes the order.
    * @property {width} width - The width of the image.
    * @property {height} height - The height of the image.
   */
 
+  /* Die eine Quelle der Einstellungen: constants.settings. Manager, Diashow
+     und BetterDiscords Einstellungsseite lesen und schreiben alle hier. Frueher
+     hielt jede Komponente ueber useSettings eine eigene Kopie im React-Zustand,
+     und eine Aenderung in einer Kopie fehlte in den anderen, bis sie neu
+     gezeichnet wurden. Geschrieben wird sofort und gespeichert wird bei jeder
+     Aenderung; die Zuhoerer sind die Komponenten, die sich neu zeichnen. */
+  const settingsStore = function () {
+    const hoerer = new Set();
+    /** @param {object|function(object): object} neu Der neue Stand oder eine Funktion vom alten zum neuen */
+    function setze(neu) {
+      const alt = constants.settings;
+      const stand = neu instanceof Function ? neu(alt) : neu;
+      if (stand === alt) return alt;
+      Data.save(meta.slug, 'settings', stand);
+      constants.settings = stand;
+      // Die Kategorienliste gehoert zur Sammlung und damit in die Sicherung.
+      if ((alt?.categories || []).join('\n') !== (stand?.categories || []).join('\n')) sicherung.planen();
+      // Ein fehlerhafter Zuhoerer soll die anderen nicht um die Meldung bringen.
+      hoerer.forEach(fn => { try { fn(stand); } catch (err) { console.error(err); } });
+      return stand;
+    }
+    function abonniere(fn) { hoerer.add(fn); return () => hoerer.delete(fn); }
+    return { setze, abonniere };
+  }();
+
   // Hooks
-  /** @returns {[typeof defaultSettings, React.Dispatch<typeof defaultSettings>]} */
+  /** @returns {[typeof defaultSettings, (neu: object|function(object): object) => void]} */
   function useSettings() {
     const [settings, setSettings] = useState(constants.settings);
-    const setSyncedSettings = useCallback((newSettings) => {
-      setSettings((prevSettings) => {
-        const updatedSettings = newSettings instanceof Function ? newSettings(prevSettings) : newSettings;
-        Data.save(meta.slug, 'settings', updatedSettings);
-        constants.settings = { ...updatedSettings };
-        return updatedSettings;
-      });
+    useEffect(() => {
+      // Zwischen Zeichnen und Anmelden kann sich etwas geaendert haben.
+      setSettings(constants.settings);
+      return settingsStore.abonniere(setSettings);
     }, []);
-
-    return [settings, setSyncedSettings]
+    return [settings, settingsStore.setze];
   }
+
+  /* Setzt eine Einstellung und wendet sie an. Jede Oberflaeche, die etwas an
+     den Einstellungen aendert (Manager, BetterDiscords Seite), geht hier
+     durch, damit das Anwenden an einer Stelle steht: CSS-Variablen der
+     Hintergrundebene, Takt der Diashow, Kontextmenue.
+
+     Achievement-Vorbereitung: Der Moment "Effekt gewaehlt" liegt in dieser
+     Funktion, denn es gibt keinen zweiten Weg, einen Effekt zu setzen. Er
+     betrifft ('transition', 'type') fuer den Uebergang, ('transition',
+     'ambient') fuer den Dauereffekt und (null, 'hoverEffect') fuer den
+     Hover-Effekt; wert ist der Name des Effekts. */
+  function setzeEinstellung(gruppe, schluessel, wert) {
+    settingsStore.setze(prev => gruppe
+      ? { ...prev, [gruppe]: { ...prev[gruppe], [schluessel]: wert } }
+      : { ...prev, [schluessel]: wert });
+    wirkeEin(gruppe, schluessel);
+    // <- hier haengt "Effekt gewaehlt" ein, sobald es Erfolge gibt
+  }
+
+  /** Die Kategorien, aus denen die Diashow waehlt; leer heisst alle. */
+  function setzeKategorienFilter(kategorien) {
+    settingsStore.setze(prev => ({ ...prev, slideshow: mitKategorienFilter(prev.slideshow, kategorien) }));
+    wirkeEin('slideshow', 'categoryFilters');
+  }
+
+  /** Einen ganzen Bereich der Einstellungsseite auf die Voreinstellung zuruecksetzen. */
+  function setzeBereichZurueck(bereich) {
+    settingsStore.setze(prev => bereichZuruecksetzen(prev, bereich, defaultSettings));
+    for (const [gruppe, schluessel] of BEREICHE[bereich]) wirkeEin(gruppe, schluessel);
+  }
+
+  /* Liest den gespeicherten Wert und bringt ihn dorthin, wo er wirkt. Gelesen
+     wird aus constants.settings, das nach setze schon den neuen Stand traegt. */
+  function wirkeEin(gruppe, schluessel) {
+    const s = constants.settings;
+    const box = viewTransition.bgContainer();
+    if (gruppe === 'transition') {
+      if (schluessel === 'enabled' || schluessel === 'duration') {
+        box?.style.setProperty('--BgManager-transition-duration', (s.transition.enabled ? s.transition.duration ?? 0 : 0) + 'ms');
+      } else if (schluessel === 'type') {
+        box?.setAttribute('data-transition', s.transition.type || 'fade');
+      } else if (schluessel === 'ambient') {
+        box?.setAttribute('data-ambient', s.transition.ambient || 'none');
+      } else if (schluessel === 'ambientSpeed') {
+        applyAmbientSpeed(s.transition.ambientSpeed);
+      }
+    } else if (gruppe === 'slideshow') {
+      if (schluessel === 'enabled') s.slideshow.enabled ? slideShowManager.start() : slideShowManager.stop();
+      // Intervall und Auswahl wirken erst mit neuem Takt; ohne laufende Diashow bleibt sie aus.
+      else if ((schluessel === 'interval' || schluessel === 'categoryFilters') && s.slideshow.enabled) slideShowManager.start();
+    } else if (gruppe === 'adjustment') {
+      zeigeAnpassung(schluessel, s.adjustment[schluessel]);
+    } else if (schluessel === 'overwriteCSS') {
+      s.overwriteCSS ? (themeObserver.start(), viewTransition.setProperty()) : themeObserver.stop();
+    } else if (schluessel === 'addContextMenu') {
+      s.addContextMenu ? contextMenuPatcher.patch() : contextMenuPatcher.unpatch();
+    }
+    // hoverEffect wirkt ueber die Einstellung selbst, die Stapel lesen sie beim Zeichnen.
+  }
+
+  /* Bildregler sofort zeigen. Beim Ziehen eines Reglers wird nur gezeigt und
+     erst beim Loslassen gespeichert; deshalb steht das hier getrennt von
+     wirkeEin. data-adjusting nimmt kurz den Uebergang vom Filter, falls ein
+     Uebergangseffekt selbst ueber filter laeuft (Blur-Uebergang). */
+  let anpassenTimer = null;
+  function zeigeAnpassung(schluessel, wert) {
+    const a = ANPASSUNGEN[schluessel];
+    const box = viewTransition.bgContainer();
+    if (!a || !box) return;
+    box.setAttribute('data-adjusting', '');
+    clearTimeout(anpassenTimer);
+    anpassenTimer = setTimeout(() => box.removeAttribute('data-adjusting'), 250);
+    box.style.setProperty(a.variable, wert + a.einheit);
+    viewTransition.setFxFlags();
+  }
+
+  /* Zaehlt, wie oft openDB den Speicher der Bilder neu anlegen musste. Existiert
+     die Datenbank nicht (oldVersion 0) oder fehlt ihr der Store, ist sie
+     geleert worden; wer mit Bildern gerechnet hat, vergleicht den Zaehler. */
+  let neuAngelegtZaehler = 0;
+
+  /* Wie lange openDB auf die Datenbank wartet, bevor es aufgibt. */
+  const OEFFNEN_ZEITLIMIT_MS = 15000;
 
   /**
    * Utility function to open an IndexedDB database.
@@ -338,20 +785,39 @@ module.exports = meta => {
    */
   function openDB(storeName) {
     return new Promise((resolve, reject) => {
+      let beendet = false, blockiert = false;
+      // Eine Verbindung, die erst nach dem Ende ankommt, wird sofort geschlossen; offen bliebe sie und blockierte jeden spaeteren Umbau.
+      const liefere = db => { if (beendet) return void db.close(); beendet = true; clearTimeout(timer); resolve(db); };
+      const scheitere = err => { if (beendet) return; beendet = true; clearTimeout(timer); reject(err); };
+      const timer = setTimeout(() => {
+        let err;
+        if (blockiert) {
+          err = new Error(`The database "${DATA_BASE_NAME}" is blocked: another connection to it is still open.`);
+          err.name = 'BlockedError';
+        } else {
+          err = new Error(`The database "${DATA_BASE_NAME}" did not open within ${OEFFNEN_ZEITLIMIT_MS / 1000} seconds. Restart Discord and try again.`);
+          err.name = 'TimeoutError';
+        }
+        scheitere(err);
+      }, OEFFNEN_ZEITLIMIT_MS);
+
       // Erst oeffnen und pruefen; fehlt der Store, mit erhoehter Version nachlegen.
       const probe = indexedDB.open(DATA_BASE_NAME);
 
       probe.onupgradeneeded = event => {
         /** @type {IDBDatabase} */
         const db = event.target.result;
-        if (!db.objectStoreNames.contains(storeName))
+        if (!db.objectStoreNames.contains(storeName)) {
           db.createObjectStore(storeName, { keyPath: 'id', autoIncrement: true });
+          neuAngelegtZaehler++;
+        }
       };
 
       probe.onsuccess = event => {
         /** @type {IDBDatabase} */
         const db = event.target.result;
-        if (db.objectStoreNames.contains(storeName)) return resolve(db);
+        if (db.objectStoreNames.contains(storeName)) return liefere(db);
+        if (beendet) return db.close();
 
         // Store fehlt -> Version hochziehen und nachtraeglich anlegen.
         const nextVersion = db.version + 1;
@@ -359,19 +825,18 @@ module.exports = meta => {
         const upgrade = indexedDB.open(DATA_BASE_NAME, nextVersion);
         upgrade.onupgradeneeded = e => {
           const upgraded = e.target.result;
-          if (!upgraded.objectStoreNames.contains(storeName))
+          if (!upgraded.objectStoreNames.contains(storeName)) {
             upgraded.createObjectStore(storeName, { keyPath: 'id', autoIncrement: true });
+            neuAngelegtZaehler++;
+          }
         };
-        upgrade.onsuccess = e => resolve(e.target.result);
-        upgrade.onerror = e => reject(e.target.error);
-        upgrade.onblocked = () => reject(new Error(
-          `IndexedDB-Upgrade blockiert: eine andere Verbindung zu "${DATA_BASE_NAME}" ist noch offen.`
-        ));
+        upgrade.onsuccess = e => liefere(e.target.result);
+        upgrade.onerror = e => scheitere(e.target.error);
+        // Blockiert heisst nicht endgueltig: Die andere Verbindung kann sich noch schliessen. Das Zeitlimit entscheidet.
+        upgrade.onblocked = () => { blockiert = true; };
       };
 
-      probe.onerror = event => {
-        reject(event.target.error);
-      };
+      probe.onerror = event => scheitere(event.target.error);
     });
   };
 
@@ -397,54 +862,660 @@ module.exports = meta => {
   };
 
   /**
-   * Utility function to save items to the store.
-   * @param {IDBDatabase} db - The database instance.
-   * @param {string} storeName - The name of the object store.
-   * @param {ImageItem[]} newItems - The items to save.
-   * @param {ImageItem[]} prevItems - The previous state of items.
+   * Schreibt Datensaetze in einer Transaktion: puts werden gesetzt, loeschIds
+   * ausdruecklich geloescht. Die Transaktion endet immer mit complete oder
+   * abort, das Versprechen damit auch; ein Abbruch (Speicher voll, Fehler an
+   * einem Datensatz) nimmt die ganze Transaktion zurueck.
+   * @param {IDBDatabase} db
+   * @param {string} storeName
+   * @param {object[]} puts
+   * @param {number[]} loeschIds
    * @returns {Promise<void>}
    */
-  function saveItems(db, storeName, newItems, prevItems) {
+  function schreibeInTransaktion(db, storeName, puts, loeschIds) {
     return new Promise((resolve, reject) => {
-      const transaction = db.transaction([storeName], 'readwrite');
-      const store = transaction.objectStore(storeName);
-
-      const newIds = new Set(newItems.map(item => item.id));
-      const prevIds = new Set(prevItems.map(item => item.id));
-
-      // Add/update items
-      newItems.forEach(e => {
-        if (!prevIds.has(e.id)) {
-          store.add(e);
-        } else {
-          store.put(e);
-        }
-      });
-
-      // Remove deleted items
-      prevItems.forEach(item => {
-        if (!newIds.has(item.id)) {
-          store.delete(item.id);
-        }
-      });
-
-      transaction.oncomplete = () => {
-        try {
-          // Keep an in-memory cache of images to avoid repeated DB reads
-          constants._cachedImages = Array.isArray(newItems) ? newItems.map(e => ({ ...e })) : [];
-        } catch (e) { /* ignore */ }
-        resolve();
-      };
-      transaction.onerror = (event) => {
-        reject(event.target.error);
-      };
+      let tx;
+      try {
+        tx = db.transaction([storeName], 'readwrite');
+        tx.oncomplete = () => resolve();
+        // Ein Fehler an einem Request fuehrt ohne preventDefault zum Abbruch; hier kommt er mit dem Grund an.
+        tx.onabort = () => reject(tx.error || new DOMException('The transaction was aborted.', 'AbortError'));
+        const store = tx.objectStore(storeName);
+        puts.forEach(rec => store.put(rec));
+        loeschIds.forEach(id => store.delete(id));
+      } catch (err) {
+        try { tx?.abort(); } catch (e) { /* schon beendet */ }
+        reject(err);
+      }
     });
-  };
+  }
+
+  /* Meldungen mit Ratenbegrenzung: Dieselbe Ursache soll nicht bei jedem
+     Speichern erneut aufpoppen. */
+  const letzteMeldung = new Map();
+  function meldeEinmal(art, text, typ = 'error', timeout) {
+    const jetzt = Date.now();
+    if (jetzt - (letzteMeldung.get(art) || 0) < 20000) return;
+    letzteMeldung.set(art, jetzt);
+    UI.showToast(text, timeout ? { type: typ, timeout } : { type: typ });
+  }
+
+  /* DER OFFENE MANAGER -----------------------------------------------------
+     Solange der Manager offen ist, ist sein React-Zustand die Quelle fuer die
+     Sammlung. Wer sie von aussen aendern will (Diashow, Kontextmenue), geht
+     ueber sammlungAendern und damit durch diesen Zustand; geschrieben wird
+     danach aus dem Zustand. Ist der Manager zu, ist der Zwischenspeicher
+     constants._cachedImages die Quelle. */
+  let offenerManager = null;   // { setImages, istGeladen } oder null
+  let pluginLaeuft = false;    // false nach stop(): ein spaeter schliessender Manager baut den Zwischenspeicher nicht neu auf
+
+  /* Zwischenspeicher aus dem Zustand des Managers nachziehen. Die Quelle der
+     Diashow (_slideURL) gehoert dem Zwischenspeicher und bleibt erhalten. */
+  function cacheAktualisieren(items) {
+    const alt = new Map((constants._cachedImages || []).map(e => [e.id, e]));
+    constants._cachedImages = items.map(e => ({ ...e, _slideURL: alt.get(e.id)?._slideURL ?? null }));
+  }
+
+  /* Das laufende Bild hat gewechselt (Diashow). Der Zwischenspeicher ist schon
+     angepasst; bei offenem Manager bekommt auch dessen Zustand die neue Auswahl,
+     damit Anzeige und Liste nicht auseinanderlaufen. Geschrieben werden danach
+     nur die zwei Datensaetze, deren Auswahl sich aendert, und das Speichern
+     betrifft die Sicherung nicht. */
+  function merkeAuswahl(id) {
+    if (!offenerManager) return void speicher.schreiben(() => constants._cachedImages);
+    if (!offenerManager.istGeladen()) return;
+    offenerManager.setImages(prev => {
+      prev.forEach(e => { e.selected = e.id === id; });
+      return [...prev];
+    });
+  }
+
+  /* DER BILDWECHSEL --------------------------------------------------------
+     Ein echter Wechsel des Hintergrunds, egal ob durch den Takt der Diashow,
+     den Knopf "Next background" oder einen Klick auf ein Bild, laeuft durch
+     genau diese Funktion. Die Live-Vorschau beim Ueberfahren gehoert nicht
+     dazu: Sie zeigt nur (viewTransition.previewImage) und aendert weder Auswahl
+     noch Speicher. Wer spaeter auf einen Wechsel reagieren will, haengt sich
+     hier ein.
+
+     Gewechselt wird ueber den Zwischenspeicher, der bei offenem Manager dem
+     Zustand folgt; die Auswahl geht danach ueber merkeAuswahl in den Zustand
+     oder in die Datenbank. Ist der Manager zu, haelt nur das laufende Bild
+     eine Quelle. @returns {boolean} ob das Bild gefunden und gezeigt wurde */
+  function wechsleBild(id) {
+    const eintraege = Array.isArray(constants._cachedImages) ? constants._cachedImages : [];
+    const ziel = eintraege.find(e => e.id === id);
+    if (!ziel) return false;
+    const mounted = document.querySelector('.DynamicBackgrounds-gridWrapper');
+    eintraege.forEach(e => {
+      releaseSlideSrc(e);
+      if (!mounted) {
+        clearObjectURL(e);
+        e.src = null;
+      }
+      e.selected = false;
+    });
+    ziel.selected = true;
+    !mounted && setObjectURL(ziel, ziel.image);
+    viewTransition.setImage(ensureSlideSrc(ziel));
+    // Ein Klick waehrend der Vorschau uebernimmt das gezeigte Bild und beendet die Vorschau.
+    viewTransition.commitPreview?.();
+    merkeAuswahl(id);
+    return true;
+  }
+
+  /** Einziger Weg, die Sammlung von aussen zu aendern. @returns {boolean} ob die Aenderung angenommen wurde */
+  function sammlungAendern(aendere) {
+    if (offenerManager) {
+      if (!offenerManager.istGeladen()) return false;
+      offenerManager.setImages(aendere);
+      return true;
+    }
+    if (!speicher.istGeladen() || !Array.isArray(constants._cachedImages)) return false;
+    constants._cachedImages = aendere(constants._cachedImages);
+    speicher.schreiben(() => constants._cachedImages);
+    return true;
+  }
+
+  /* SPEICHER -----------------------------------------------------------------
+     Alles, was die Datenbank der Bilder liest oder schreibt, laeuft durch eine
+     Kette: ein Vorgang nach dem anderen, in der Reihenfolge des Einreihens.
+
+     Geschrieben wird als Aenderung. Die Kette vergleicht die Liste mit dem,
+     was nach dem letzten Laden oder Schreiben in der Datenbank liegt (basis)
+     und schreibt nur, was neu oder geaendert ist. Geloescht wird nur, was
+     ausdruecklich als geloescht gemerkt ist. Eine Liste, in der ein Bild
+     fehlt, loescht es nicht: Das alte Muster (alles loeschen, was nicht in der
+     Liste steht) hat Bilder verloren, wenn zwei Wege gleichzeitig schrieben,
+     etwa Kontextmenue und Diashow neben einem offenen Manager.
+
+     Vor dem ersten erfolgreichen Laden wird nichts geschrieben. */
+  const speicher = (() => {
+    const STORE = 'images';
+    let kette = Promise.resolve();
+    const basis = new Map();        // id -> Abbild des Datensatzes, wie er in der Datenbank liegt
+    const geloescht = new Set();    // ids, die der Nutzer geloescht hat und die noch aus der Datenbank muessen
+    let geladen = false;
+    let hatteBilderMerker;          // aus BdApi.Data, einmal gelesen
+    let verlustGemeldet = false;
+
+    function einreihen(schritt) {
+      const lauf = kette.then(schritt);
+      kette = lauf.catch(() => {});   // die Kette selbst bleibt immer benutzbar
+      return lauf;
+    }
+
+    /* Merker, dass die Datenbank schon einmal Bilder hatte. Eine leere, neu
+       angelegte Datenbank ist dann kein frischer Start, sondern ein Verlust. */
+    function hatteBilder() {
+      if (hatteBilderMerker === undefined) hatteBilderMerker = !!Data.load(meta.slug, 'hatteBilder');
+      return hatteBilderMerker;
+    }
+    function merkeBilder() {
+      if (hatteBilder()) return;
+      hatteBilderMerker = true;
+      Data.save(meta.slug, 'hatteBilder', true);
+    }
+
+    function melde(err) {
+      console.error('%c[DynamicBackgrounds] %cSaving failed:', "color:#DBDCA6;font-weight:bold", "", err);
+      const { art, text } = beschreibeSpeicherfehler(err);
+      meldeEinmal(art, text);
+    }
+    function meldeLadefehler(err) {
+      console.error('%c[DynamicBackgrounds] %cLoading failed:', "color:#DBDCA6;font-weight:bold", "", err);
+      meldeEinmal('laden', 'Could not load the images: ' + (err?.message || err));
+    }
+
+    /**
+     * Liest die Sammlung, stellt sie bei Bedarf um und setzt die Basis fuer das
+     * Schreiben. Die Datensaetze kommen nach `order` sortiert zurueck.
+     * @param {{standard?: boolean, mitOffenem?: boolean}} [optionen] standard: 'Standard' nach 'Uncategorized' umstellen (einmalig, vom Start gesteuert);
+     *   mitOffenem: Aenderungen, die noch nicht in der Datenbank liegen (gescheitertes Schreiben), aus dem Zwischenspeicher uebernehmen und offene Loeschungen beachten
+     */
+    function lade({ standard = false, mitOffenem = false } = {}) {
+      return einreihen(async () => {
+        const zaehlerVorher = neuAngelegtZaehler;
+        const db = await openDB(STORE);
+        try {
+          const records = await getAllItems(db, STORE);
+          // Vor dem Neusetzen der Basis bestimmen: Was der Zwischenspeicher mehr oder anders hat als die zuletzt bekannte Datenbank, wartet noch aufs Schreiben.
+          const dbAnzahl = records.length;
+          const neuAngelegt = neuAngelegtZaehler !== zaehlerVorher;
+          const hatZwischenspeicher = mitOffenem && geladen && Array.isArray(constants._cachedImages);
+          /* Ist die Datenbank leer neu angelegt, waehrend der Zwischenspeicher noch Bilder hat
+             (der Speicher wurde mitten in der Sitzung geleert), gilt der ganze Zwischenspeicher als offen. */
+          const rettung = hatZwischenspeicher && neuAngelegt && dbAnzahl === 0;
+          const offen = !hatZwischenspeicher ? []
+            : rettung ? constants._cachedImages.filter(e => e && e.id != null && !geloescht.has(e.id)).map(fuerDatenbank)
+              : planeSchreiben(constants._cachedImages, basis, geloescht).puts.map(p => p.abbild);
+          const offeneLoeschungen = mitOffenem ? new Set(geloescht) : new Set();
+          // Gespeicherte Objekt-URLs stammen aus einer frueheren Sitzung und sind tot.
+          records.forEach(r => { r.src = null; });
+          const vorStand = records.map(fuerDatenbank);
+          const { geaendert, verschoben } = migriereSammlung(records, { standard });
+          let geschrieben = true;
+          if (geaendert.length) {
+            try {
+              await schreibeInTransaktion(db, STORE, geaendert.map(fuerDatenbank), []);
+            } catch (err) {
+              /* Die Umstellung ist im Speicher schon gemacht und die Anzeige
+                 stimmt. Als Basis gilt der alte Stand, damit das naechste
+                 Speichern sie nachholt. */
+              geschrieben = false;
+              console.warn('%c[DynamicBackgrounds] %cCould not store the migrated records, will retry with the next save:', "color:#DBDCA6;font-weight:bold", "", err);
+            }
+          }
+          basis.clear();
+          records.forEach((r, i) => basis.set(r.id, geschrieben ? fuerDatenbank(r) : vorStand[i]));
+          // Die Basis bleibt der Stand der Datenbank; was hier dazukommt, unterscheidet sich von ihr und wird mit dem naechsten Schreiben nachgeholt.
+          for (let i = records.length - 1; i >= 0; i--) if (offeneLoeschungen.has(records[i].id)) records.splice(i, 1);
+          for (const abbild of offen) {
+            const rec = { ...abbild, src: null };
+            const i = records.findIndex(r => r.id === rec.id);
+            if (i >= 0) records[i] = rec; else records.push(rec);
+          }
+          records.sort((a, b) => reihenfolgeVon(a) - reihenfolgeVon(b) || (a.id ?? 0) - (b.id ?? 0));
+          geladen = true;
+          if (dbAnzahl) {
+            merkeBilder();
+          } else if (neuAngelegt && (hatteBilder() || (rettung && offen.length))) {
+            // Bis zum Wiederherstellen oder Neustart wird nicht gesichert: Ein kleiner Stand soll die guten nicht verdraengen.
+            sicherung.sperren();
+            if (rettung && offen.length) {
+              verlustGemeldet = true;
+              UI.showToast('The image database was empty and had to be recreated (Discord may have cleared its storage). ' + offen.length + ' image(s) were rescued from memory and are written back now. Automatic backups stay paused until you restore a backup or restart Discord.', { type: 'warning', timeout: 15000 });
+            } else if (!verlustGemeldet) {
+              verlustGemeldet = true;
+              UI.showToast('The image database was empty and had to be recreated (Discord may have cleared its storage). Automatic backups are paused until you restore a backup or restart Discord. Use "Restore backup" in the manager menu to get your images back.', { type: 'warning', timeout: 15000 });
+            }
+          }
+          return { records, verschoben, migrationGeschrieben: geschrieben };
+        } finally {
+          db.close();
+        }
+      });
+    }
+
+    /**
+     * Schreibt die Differenz zwischen der Liste und der Datenbank. Die Liste
+     * wird erst gelesen, wenn der Vorgang an der Reihe ist, damit immer der
+     * neueste Stand ankommt.
+     * @param {() => ImageItem[]} holeListe
+     */
+    function schreiben(holeListe) {
+      return einreihen(async () => {
+        if (!geladen) return console.warn('%c[DynamicBackgrounds] %cImages were not loaded, saving skipped to protect the stored collection.', "color:#DBDCA6;font-weight:bold", "");
+        const liste = holeListe();
+        if (!Array.isArray(liste)) return;
+        const { puts, loeschIds } = planeSchreiben(liste, basis, geloescht);
+        if (!puts.length && !loeschIds.length) return;
+        const zaehlerVorher = neuAngelegtZaehler;
+        const db = await openDB(STORE);
+        try {
+          if (neuAngelegtZaehler !== zaehlerVorher && basis.size) {
+            /* Die Datenbank ist waehrend der Sitzung verschwunden und wurde eben
+               leer angelegt. Ein Schreiben der Aenderungen allein haette einen
+               Rest geschrieben und den Verlust verdeckt. */
+            basis.clear();   // sonst gilt der leere Speicher weiter als voll und nur ein Rest wuerde nachgeschrieben
+            sicherung.sperren();   // wie beim Laden: Ein kleiner Stand soll die guten Staende nicht verdraengen
+            const verloren = new Error('The image database was recreated.');
+            verloren.name = 'DatabaseRecreated';
+            throw verloren;
+          }
+          await schreibeInTransaktion(db, STORE, puts.map(p => p.abbild), loeschIds);
+        } finally {
+          db.close();
+        }
+        puts.forEach(p => basis.set(p.abbild.id, p.abbild));
+        loeschIds.forEach(id => { basis.delete(id); geloescht.delete(id); });
+        if (puts.length) merkeBilder();
+        if (betrifftSicherung(puts, loeschIds)) sicherung.planen();
+      }).catch(melde);
+    }
+
+    /**
+     * Ersetzt die ganze Sammlung: Die neuen Datensaetze werden geschrieben und
+     * alle bisherigen geloescht, in einer Transaktion. Scheitert sie, bleibt
+     * die alte Sammlung unveraendert und der Fehler geht an den Aufrufer.
+     * Die neuen ids liegen hinter allen bekannten. Alle bisherigen ids bleiben
+     * als geloescht gemerkt, damit ein spaeter laufendes Schreiben aus einem
+     * veralteten Zustand sie nicht zurueckbringt; `uebernehmen` laeuft noch in
+     * diesem Schritt der Kette, bevor ein anderer Vorgang den Zustand sieht.
+     * @param {object[]} vorlagen Datensaetze ohne id
+     * @param {number[]} alteIds ids der bisherigen Sammlung aus Sicht des Aufrufers
+     * @param {(neu: object[]) => void} uebernehmen
+     */
+    function ersetzen(vorlagen, alteIds, uebernehmen) {
+      return einreihen(async () => {
+        if (!geladen) throw new Error('The images are not loaded, nothing was changed.');
+        const zwischenspeicher = Array.isArray(constants._cachedImages) ? constants._cachedImages.map(e => e.id) : [];
+        const bekannt = new Set([...basis.keys(), ...geloescht, ...alteIds, ...zwischenspeicher].filter(id => id != null));
+        let id = Math.max(0, ...bekannt);
+        const neu = vorlagen.map(v => ({ ...v, id: ++id }));
+        const abbilder = neu.map(fuerDatenbank);
+        const db = await openDB(STORE);
+        try {
+          await schreibeInTransaktion(db, STORE, abbilder, [...bekannt]);
+        } finally {
+          db.close();
+        }
+        basis.clear();
+        abbilder.forEach(a => basis.set(a.id, a));
+        geloescht.clear();
+        bekannt.forEach(b => geloescht.add(b));
+        merkeBilder();
+        sicherung.planen();
+        uebernehmen(neu);
+        return neu;
+      });
+    }
+
+    /** Merkt Bilder als ausdruecklich geloescht; sie gehen mit dem naechsten Schreiben aus der Datenbank. */
+    function merkeLoeschung(ids) {
+      ids.forEach(id => geloescht.add(id));
+    }
+
+    /** Loescht Bilder, die der Nutzer geloescht hat. */
+    function loesche(ids) {
+      merkeLoeschung(ids);
+      /* Auch der Zwischenspeicher verliert die Bilder, egal ob der Manager noch offen ist: Sonst schriebe das naechste Schreiben aus ihm oder ein Laden sie zurueck. */
+      if (Array.isArray(constants._cachedImages)) {
+        const weg = new Set(ids);
+        constants._cachedImages.filter(e => weg.has(e.id)).forEach(e => { releaseSlideSrc(e); clearObjectURL(e); });
+        constants._cachedImages = constants._cachedImages.filter(e => !weg.has(e.id));
+      }
+      return schreiben(() => []);
+    }
+
+    /** Nach dem gewollten Loeschen der ganzen Datenbank: Es gibt nichts mehr, womit abzugleichen waere. */
+    function zuruecksetzen() {
+      basis.clear();
+      geloescht.clear();
+      hatteBilderMerker = false;
+      Data.save(meta.slug, 'hatteBilder', false);
+    }
+
+    /* Naechste id, die hinter allen ausdruecklich geloeschten liegt: Eine id, deren Loeschung noch offen ist, darf nicht an ein neues Bild gehen. */
+    const naechsteNachGeloeschten = () => Math.max(0, ...geloescht) + 1;
+    const abmelden = () => { geladen = false; };
+
+    return { lade, schreiben, ersetzen, loesche, merkeLoeschung, zuruecksetzen, naechsteNachGeloeschten, abmelden, istGeladen: () => geladen, meldeLadefehler };
+  })();
+
+  /* SICHERUNG ----------------------------------------------------------------
+     Discords IndexedDB kann leer werden, ohne dass das Plugin etwas dafuer
+     kann (siehe Vault, 2026-11-21). Deshalb liegt eine Kopie der Sammlung
+     ausserhalb davon, im BetterDiscord-Ordner.
+
+     Aufbau: <BetterDiscord>/DynamicBackgrounds-backup/
+       images/<sha256>.<endung>   jedes Bild einmal, nach Inhalt benannt
+       stands/stand-<ms>.json     ein Stand: Liste der Bilder, Kategorien
+
+     Hoechstens MAX_STAENDE Staende; Bilddateien, auf die kein Stand mehr
+     verweist, werden geloescht. Gesichert wird nur nach einer Aenderung an der
+     Sammlung, gebuendelt nach einer Ruhezeit. Das schont Speicherplatz und
+     Schreibzyklen: Ein Lauf schreibt nur die Bilder, deren Datei fehlt, und
+     eine kleine Liste. */
+  const SICHERUNG_ORDNER = 'DynamicBackgrounds-backup';
+  const sicherung = (() => {
+    const MAX_STAENDE = 3;
+    const RUHEZEIT_MS = 60 * 1000;
+    const START_VERZOEGERUNG_MS = 20 * 1000;
+    const RESERVE_BYTES = 512 * 1024 * 1024;
+    const merker = new WeakMap();   // Blob -> { hash, ext }, damit unveraenderte Bilder nicht erneut gelesen werden
+    let timer = null, laeuft = false, nochmal = false, gestoppt = false, gesperrt = false;
+    let staendeCache = [];          // neueste zuerst, fuer das Menue
+    let werkzeug;                   // undefined: nicht versucht, null: nicht verfuegbar
+
+    function dateisystem() {
+      if (werkzeug === undefined) {
+        try {
+          // Callback-Form, wie in der Update-Pruefung: fs.promises gibt es im Renderer nicht.
+          werkzeug = { fs: require('fs'), path: require('path') };
+        } catch (e) {
+          werkzeug = null;
+          console.warn('%c[DynamicBackgrounds] %cNo file access, backups are disabled:', "color:#DBDCA6;font-weight:bold", "", e);
+        }
+      }
+      return werkzeug;
+    }
+    function wurzel() {
+      const { path } = dateisystem();
+      return path.join(path.dirname(BdApi.Plugins.folder), SICHERUNG_ORDNER);
+    }
+    const aufruf = (fn, ...args) => new Promise((ok, fehler) => fn(...args, (err, res) => err ? fehler(err) : ok(res)));
+    const hex = buffer => Array.from(new Uint8Array(buffer), b => b.toString(16).padStart(2, '0')).join('');
+    // BetterDiscords fs im Renderer liefert Fehler ohne code, ENOENT steht dort nur am Anfang der Meldung (gemessen 2026-11-29).
+    const fehlt = e => e?.code === 'ENOENT' || /^ENOENT\b/.test(e?.message || '');
+
+    async function liesVerzeichnis(verz) {
+      try {
+        return await aufruf(dateisystem().fs.readdir, verz);
+      } catch (e) {
+        if (fehlt(e)) return [];
+        throw e;
+      }
+    }
+    async function entferne(datei) {
+      try {
+        await aufruf(dateisystem().fs.unlink, datei);
+      } catch (e) {
+        if (!fehlt(e)) console.warn('[DynamicBackgrounds] Could not delete ' + datei + ':', e.message);
+      }
+    }
+
+    /* Liest die Staende. Eine Datei, deren Inhalt kein Stand ist (kein JSON
+       oder keine Bilderliste), kommt in den Ordner der defekten Staende und
+       wird dort nie automatisch geloescht; danach stoert sie nichts mehr. Eine
+       Datei, die sich nur nicht lesen laesst (gesperrt), bleibt liegen und
+       zaehlt als unlesbar: Ihre Bilder sind unbekannt, also darf der Lauf
+       nichts aufraeumen. Die Zahl gehoert zum Aufruf, nicht zum Objekt, weil
+       Laeufe sich ueberlappen koennen. */
+    async function liesStaende() {
+      const { fs, path } = dateisystem();
+      const verz = path.join(wurzel(), 'stands');
+      const namen = (await liesVerzeichnis(verz)).filter(n => /^stand-\d+\.json$/.test(n)).sort();
+      const out = [];
+      let unlesbar = 0;
+      const leseEinmal = async datei => {
+        const text = await aufruf(fs.readFile, path.join(verz, datei), 'utf8');
+        let stand = null;
+        try { stand = JSON.parse(text); } catch (e) { /* defekt, siehe unten */ }
+        return stand && Array.isArray(stand.images) ? stand : null;
+      };
+      let verschoben = 0;
+      for (const datei of namen) {
+        try {
+          let stand = await leseEinmal(datei);
+          /* Eine Datei, die leer oder gekuerzt gelesen wird, kann kurz gesperrt sein (Virenscanner): Vor dem Verschieben noch einmal lesen. */
+          if (!stand) { await new Promise(r => setTimeout(r, 300)); stand = await leseEinmal(datei); }
+          if (stand) { out.push({ ...stand, datei }); continue; }
+        } catch (e) {
+          if (fehlt(e)) continue;   // ein anderer Lauf hat sie gerade verschoben
+          unlesbar++;
+          console.warn('[DynamicBackgrounds] Backup state could not be read, nothing will be cleaned up:', datei, e.message);
+          continue;
+        }
+        if (await verschiebeDefekt(datei)) verschoben++; else unlesbar++;
+      }
+      staendeCache = out.slice().reverse();
+      return { staende: out, unlesbar, verschoben };
+    }
+
+    /** @returns {Promise<boolean>} ob die Datei aus stands verschwunden ist */
+    async function verschiebeDefekt(datei) {
+      const { fs, path } = dateisystem();
+      const defektVerz = path.join(wurzel(), 'stands-defekt');
+      try {
+        await aufruf(fs.mkdir, defektVerz, { recursive: true });
+        await aufruf(fs.rename, path.join(wurzel(), 'stands', datei), path.join(defektVerz, Date.now() + '-' + datei));
+        console.warn('[DynamicBackgrounds] Defective backup state moved to ' + defektVerz + ':', datei);
+        return true;
+      } catch (e) {
+        if (fehlt(e)) return true;
+        console.warn('[DynamicBackgrounds] Could not move the defective backup state ' + datei + ':', e.message);
+        return false;
+      }
+    }
+
+    /** Namen aus `nachName`, deren Datei im Ordner existiert und die Groesse des Bildes hat. */
+    async function intakteDateien(bilderVerz, nachName) {
+      const { fs, path } = dateisystem();
+      const intakt = new Set();
+      for (const [name, item] of nachName) {
+        try {
+          const s = await aufruf(fs.stat, path.join(bilderVerz, name));
+          if (s.isFile() && s.size === item.image.size) intakt.add(name);
+        } catch (e) {
+          if (!fehlt(e)) throw e;
+        }
+      }
+      return intakt;
+    }
+
+    async function pruefsumme(blob) {
+      let m = merker.get(blob);
+      if (m) return m;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      m = { hash: hex(await crypto.subtle.digest('SHA-256', bytes)), ext: endungFuer(getImageType(bytes) || blob.type) };
+      merker.set(blob, m);
+      return m;
+    }
+
+    /* Die Sammlung als Liste von Eintraegen, nach Reihenfolge; der Platz in der
+       Liste ersetzt den Wert von order, damit Luecken nach dem Loeschen keinen
+       Unterschied machen. */
+    async function beschreibe(liste) {
+      const sortiert = liste.filter(e => e?.image instanceof Blob)
+        .sort((a, b) => reihenfolgeVon(a) - reihenfolgeVon(b) || (a.id ?? 0) - (b.id ?? 0));
+      const out = [];
+      for (let i = 0; i < sortiert.length; i++) {
+        const e = sortiert[i];
+        const { hash, ext } = await pruefsumme(e.image);
+        out.push({
+          item: e,
+          eintrag: { hash, ext, size: e.image.size, name: e.origName || e.image.name || '', category: e.category || FALLBACK_CATEGORY, favorite: !!e.favorite, order: i + 1 }
+        });
+      }
+      return out;
+    }
+
+    function kategorienFuer(eintraege) {
+      return [...new Set([FALLBACK_CATEGORY, ...(constants.settings?.categories || []), ...eintraege.map(e => e.category)])].filter(Boolean);
+    }
+
+    /** Freier Platz in Bytes oder null, wenn er sich nicht messen laesst. */
+    async function freierPlatz(verz) {
+      const { fs } = dateisystem();
+      if (typeof fs.statfs === 'function') {
+        try {
+          const s = await aufruf(fs.statfs, verz);
+          return Number(s.bavail) * Number(s.bsize);
+        } catch (e) {
+          console.warn('[DynamicBackgrounds] statfs failed, trying the storage estimate:', e.message);
+        }
+      }
+      try {
+        // Nur eine Naeherung: gemessen wird der Speicher des Browsers, nicht das Laufwerk des Ordners.
+        const s = await navigator.storage?.estimate?.();
+        if (s && Number.isFinite(s.quota) && Number.isFinite(s.usage)) return s.quota - s.usage;
+      } catch (e) {
+        console.warn('[DynamicBackgrounds] storage.estimate failed:', e.message);
+      }
+      return null;
+    }
+
+    async function lauf() {
+      if (gesperrt || !dateisystem() || !speicher.istGeladen()) return;
+      // Eine leere Sammlung wird nie gesichert, sonst verdraengt sie die guten Staende.
+      const liste = constants._cachedImages;
+      if (!Array.isArray(liste) || !liste.length) return;
+      const { fs, path } = dateisystem();
+
+      const beschr = await beschreibe(liste);
+      if (!beschr.length) return;
+      const eintraege = beschr.map(b => b.eintrag);
+      const kategorien = kategorienFuer(eintraege);
+      const { staende, unlesbar, verschoben } = await liesStaende();
+      const bilderVerz = path.join(wurzel(), 'images');
+      const standVerz = path.join(wurzel(), 'stands');
+      const nachName = new Map();
+      for (const b of beschr) { const n = bildDateiName(b.eintrag); if (!nachName.has(n)) nachName.set(n, b.item); }
+
+      /* Ein Stand, der zur Sammlung passt, genuegt nur, wenn seine Bilddateien da sind und die Groesse des Bildes haben; sonst werden die fehlenden nachgeschrieben. */
+      const intakt = await intakteDateien(bilderVerz, nachName);
+      const passt = staende.length > 0 && standPasst(staende[staende.length - 1], eintraege, kategorien);
+      if (passt && intakt.size === nachName.size) return;
+
+      await aufruf(fs.mkdir, bilderVerz, { recursive: true });
+      await aufruf(fs.mkdir, standVerz, { recursive: true });
+      // Reste eines abgebrochenen Laufs
+      const bilderDateien = await liesVerzeichnis(bilderVerz);
+      for (const n of bilderDateien) if (n.endsWith('.tmp')) await entferne(path.join(bilderVerz, n));
+      for (const n of await liesVerzeichnis(standVerz)) if (n.endsWith('.tmp')) await entferne(path.join(standVerz, n));
+
+      // Eine Datei mit falscher Groesse gilt als fehlend und wird ueberschrieben.
+      const vorhandeneBilder = new Set(bilderDateien.filter(n => !n.endsWith('.tmp') && (!nachName.has(n) || intakt.has(n))));
+      const neuerStand = passt ? null : { datei: 'stand-' + Date.now() + '.json', format: 1, created: new Date().toISOString(), categories: kategorien, images: eintraege };
+      const plan = neuerStand
+        ? planeSicherung({ neuerStand, staende, vorhandeneBilder, max: MAX_STAENDE })
+        : { schreibeBilder: [...nachName.keys()].filter(n => !intakt.has(n)), loescheStaende: [], loescheBilder: [] };
+
+      const benoetigt = plan.schreibeBilder.reduce((s, n) => s + (nachName.get(n)?.image.size || 0), 0);
+      const frei = await freierPlatz(wurzel());
+      if (frei === null) {
+        console.log('%c[DynamicBackgrounds] %cFree disk space cannot be measured, writing the backup without the check.', "color:#DBDCA6;font-weight:bold", "");
+      } else if (frei < benoetigt + RESERVE_BYTES) {
+        console.warn('[DynamicBackgrounds] Backup skipped: needs ' + formatNumber(benoetigt) + ' plus reserve, ' + formatNumber(Math.max(0, frei)) + ' free.');
+        return meldeEinmal('sicherungPlatz', 'Backup skipped: not enough free disk space for the backup folder (' + formatNumber(Math.max(0, frei)) + ' free).', 'warning');
+      }
+
+      // Erst die Bilder (temporaer, dann umbenannt), zuletzt der Stand: Ein Abbruch hinterlaesst nie einen Stand, der auf fehlende Dateien zeigt.
+      for (const name of plan.schreibeBilder) {
+        const bytes = new Uint8Array(await nachName.get(name).image.arrayBuffer());
+        const ziel = path.join(bilderVerz, name);
+        await aufruf(fs.writeFile, ziel + '.tmp', bytes);
+        await aufruf(fs.rename, ziel + '.tmp', ziel);
+      }
+      if (neuerStand) {
+        const { datei, ...inhalt } = neuerStand;
+        const standZiel = path.join(standVerz, datei);
+        await aufruf(fs.writeFile, standZiel + '.tmp', JSON.stringify(inhalt, null, 1), 'utf8');
+        await aufruf(fs.rename, standZiel + '.tmp', standZiel);
+      }
+
+      for (const n of plan.loescheStaende) await entferne(path.join(standVerz, n));
+      // Auch nach einem verschobenen Stand wird in diesem Lauf nichts aufgeraeumt: Dessen Bilder waeren sonst sofort weg, falls er nur gesperrt war.
+      if (!unlesbar && !verschoben) for (const n of plan.loescheBilder) await entferne(path.join(bilderVerz, n));
+      await liesStaende();
+      console.log('%c[DynamicBackgrounds] %cBackup ' + (neuerStand ? 'written' : 'repaired') + ': ' + eintraege.length + ' image(s), ' + plan.schreibeBilder.length + ' new file(s).', "color:#DBDCA6;font-weight:bold", "");
+    }
+
+    function starte() {
+      timer = null;
+      if (laeuft) { nochmal = true; return; }
+      laeuft = true;
+      lauf().catch(err => {
+        console.error('%c[DynamicBackgrounds] %cBackup failed:', "color:#DBDCA6;font-weight:bold", "", err);
+        meldeEinmal('sicherungFehler', 'Backup failed: ' + (err?.message || err), 'error');
+      }).finally(() => {
+        laeuft = false;
+        if (nochmal) { nochmal = false; planen(); }
+      });
+    }
+
+    /** Plant einen Lauf nach einer Ruhezeit; jede weitere Aenderung schiebt ihn nach hinten. */
+    function planen(verzoegerung = RUHEZEIT_MS) {
+      if (gestoppt) return;
+      clearTimeout(timer);
+      timer = setTimeout(starte, verzoegerung);
+    }
+
+    /**
+     * Liest die Bilddateien eines Standes und prueft sie gegen den Hash.
+     * Fehlt eine Datei oder stimmt sie nicht, wird nichts zurueckgegeben, damit
+     * ein Wiederherstellen nie halb ersetzt.
+     * @returns {Promise<{eintrag: object, datei: File}[]>}
+     */
+    async function ladeStand(stand) {
+      if (!dateisystem()) throw new Error('No file access.');
+      const { fs, path } = dateisystem();
+      const verz = path.join(wurzel(), 'images');
+      const out = [];
+      let fehlt = 0;
+      for (const eintrag of stand.images) {
+        const name = bildDateiName(eintrag);
+        try {
+          // Ohne encoding: null liefert readFile im Renderer einen UTF-8-dekodierten String, und Bytes ueber 127 gehen verloren.
+          const bytes = new Uint8Array(await aufruf(fs.readFile, path.join(verz, name), { encoding: null }));
+          if (hex(await crypto.subtle.digest('SHA-256', bytes)) !== eintrag.hash) throw new Error('damaged');
+          out.push({ eintrag, datei: new File([bytes], eintrag.name || name, { type: getImageType(bytes) || 'application/octet-stream' }) });
+        } catch (e) {
+          console.warn('[DynamicBackgrounds] Backup file unusable:', name, e.message);
+          fehlt++;
+        }
+      }
+      if (fehlt) throw new Error(fehlt + ' image file(s) of this backup are missing or damaged, nothing was changed');
+      return out;
+    }
+
+    return {
+      planen,
+      beimStart: () => { gestoppt = false; planen(START_VERZOEGERUNG_MS); },
+      sperren: () => { gesperrt = true; },
+      entsperren: () => { gesperrt = false; },
+      stopp: () => { gestoppt = true; clearTimeout(timer); timer = null; },
+      staende: () => staendeCache,
+      aktualisiereStaende: () => { if (dateisystem()) liesStaende().catch(e => console.warn('[DynamicBackgrounds] Could not read the backups:', e.message)); },
+      ladeStand
+    };
+  })();
 
   /**
    * Custom hook for IndexedDB.
    * @param {string} storeName - The name of the object store.
-   * @returns {[ImageItem[], React.Dispatch<React.SetStateAction<ImageItem[]>]} An array containing the items and a function to add items.
+   * @returns {[ImageItem[], React.Dispatch<React.SetStateAction<ImageItem[]>>, boolean]} The items, a setter and whether loading has finished.
    */
   function useIDB(storeName = 'images') {
     /** @type [ImageItem[], React.Dispatch<React.SetStateAction<ImageItem[]>>] */
@@ -452,82 +1523,95 @@ module.exports = meta => {
     // Ohne diese Meldung wuerde die leere Liste vor dem Laden als leere Sammlung erscheinen.
     const [ready, setReady] = useState(false);
     const countEffect = useRef(0);
-    // saveItems loescht alles, was nicht in der Liste steht: Vor dem erfolgreichen Laden waere das die ganze Sammlung.
+    // Vor dem erfolgreichen Laden darf nichts geschrieben werden: Der Zustand ist dann nicht die Sammlung.
     const loadedRef = useRef(false);
-    const accessDB = useCallback(/** @param {(storedItems: ImageItem[], database: IDBDatabase) => void} cb */ cb => {
-      /** @type {IDBDatabase | undefined} db */
-      let db;
-      openDB(storeName).then(database => {
-        db = database;
-        return getAllItems(db, storeName);
-      }).then(storedItems =>
-        cb(storedItems, db)
-      ).catch(err => {
-        console.error('Error opening database: ', err);
-      }).finally(() => {
-        db?.close();
-      });
-    }, []);
+    const itemsRef = useRef(items);
 
     useEffect(() => {
-      accessDB(storedItems => {
+      let aus = false;
+      const handle = { setImages: setItems, istGeladen: () => loadedRef.current };
+      offenerManager = handle;
+      sicherung.aktualisiereStaende();
+      speicher.lade({ mitOffenem: true }).then(({ records }) => {
+        if (aus) return;
         loadedRef.current = true;
-        setItems(storedItems.map(e => {
+        setItems(records.map(e => {
           if (!e.src) ensureObjectURL(e);
           return e;
-        }))
+        }));
         /* Fehlende Vorschauen im Hintergrund nachrechnen. Solange sie fehlen,
            zeigt das Raster die Originale, es ist also nur langsam, nie leer. */
-        backfillThumbs(storedItems, () => setItems(prev => [...prev]));
+        backfillThumbs(records, () => setItems(prev => [...prev]));
         setReady(true);
-      })
+      }).catch(err => speicher.meldeLadefehler(err));
       return () => {
-        accessDB((storedItems, db) => {
-          const clearedItems = storedItems.map(e => {
-            if (!e.selected) {
-                clearObjectURL(e);
-              e.src = null;
-            }
-            return e;
-          });
-          saveItems(db, storeName, clearedItems, storedItems);
-        })
-      }
+        aus = true;
+        if (offenerManager === handle) offenerManager = null;
+        if (!loadedRef.current) return;
+        const endstand = itemsRef.current;
+        if (!pluginLaeuft) return void speicher.schreiben(() => endstand);
+        /* Der Zwischenspeicher der Diashow bekommt den Endstand. Nur das laufende
+           Bild behaelt seine Quelle; die anderen erzeugt die Diashow bei Bedarf neu. */
+        cacheAktualisieren(endstand);
+        constants._cachedImages.forEach(e => {
+          if (!e.selected) { e.src = null; e._bgObjectURL = null; e._thumbObjectURL = null; }
+        });
+        // Das Schliessen schreibt durch dieselbe Kette wie jedes andere Speichern.
+        speicher.schreiben(() => constants._cachedImages);
+      };
     }, []);
-    const itemsRef = useRef(items);
     useEffect(() => { itemsRef.current = items }, [items]);
-    const saveChainRef = useRef(Promise.resolve());
 
     useEffect(() => {
       countEffect.current++;
       if (countEffect.current > 1) {
         if (!loadedRef.current) return console.warn('%c[DynamicBackgrounds] %cImages were not loaded, saving skipped to protect the stored collection.', "color:#DBDCA6;font-weight:bold", "");
-        // Chain onto the previous save so writes happen strictly one at a time, and always
-        // persist the LATEST items (itemsRef.current) rather than the value captured when this
-        // effect fired. Without this, uploading several images at once could trigger multiple
-        // overlapping save cycles; a slower one finishing after a faster one would see the
-        // faster one's newly-added items as "not in my newItems list" and delete them again.
-        saveChainRef.current = saveChainRef.current.then(() => new Promise(resolve => {
-          accessDB((storedItems, db) => {
-            saveItems(db, storeName, itemsRef.current, storedItems).then(resolve).catch(err => { console.error('Error saving images: ', err); resolve(); });
-          });
-        }));
+        if (pluginLaeuft) cacheAktualisieren(items);
+        // Die Kette liest den neuesten Zustand erst, wenn sie an der Reihe ist.
+        speicher.schreiben(() => itemsRef.current);
       }
     }, [items]);
 
     return [items, setItems, ready];
   };
 
-  // Similar to useState, but also returns a ref with the current state. Useful when you need the most recent state when unmounting.
-  function useStateWithRef(initial) {
-    const [state, setState] = useState(initial);
-    const ref = useRef(state);
-    const setStateAndRef = useCallback((newState) => {
-      ref.current = newState instanceof Function ? newState(ref.current) : newState;
-      setState(newState);
-    }, [setState]);
-
-    return [state, setStateAndRef, ref];
+  /**
+   * Ersetzt die Sammlung durch einen Stand der Sicherung. Das geht unabhaengig
+   * davon, ob der Manager offen ist: Geschrieben wird durch die Speicherkette
+   * in einer Transaktion (neue Datensaetze dazu, alte weg), erst danach folgen
+   * Zwischenspeicher, ein noch offener Manager und die Einstellungen. Scheitert
+   * etwas davor, ist nichts veraendert und der Fehler geht an den Aufrufer.
+   * @param {object} stand
+   * @param {number[]} alteIds ids der Sammlung, wie der Aufrufer sie sieht
+   * @returns {Promise<object[]>} die neuen Eintraege
+   */
+  async function stelleWiederHer(stand, alteIds = []) {
+    const dateien = await sicherung.ladeStand(stand);
+    // Ein Stand ohne Bilder darf die Sammlung nicht leeren.
+    if (!dateien.length) throw new Error('This backup contains no images, nothing was changed.');
+    const vorlagen = [];
+    for (const { eintrag, datei } of dateien) {
+      vorlagen.push({ order: eintrag.order, image: datei, thumb: await makeThumb(datei), selected: false, favorite: !!eintrag.favorite, category: eintrag.category || FALLBACK_CATEGORY });
+    }
+    return speicher.ersetzen(vorlagen, alteIds, neu => {
+      sicherung.entsperren();
+      // Die alten Eintraege des Zwischenspeichers verschwinden, ihre Objekt-URLs werden freigegeben.
+      if (pluginLaeuft && Array.isArray(constants._cachedImages)) constants._cachedImages.forEach(e => { releaseSlideSrc(e); clearObjectURL(e); });
+      if (offenerManager) {
+        neu.forEach(e => ensureObjectURL(e));
+        if (pluginLaeuft) cacheAktualisieren(neu);
+        offenerManager.setImages(neu);
+      } else if (pluginLaeuft) {
+        constants._cachedImages = neu;
+      }
+      const kategorien = [...new Set([FALLBACK_CATEGORY, ...(stand.categories || []), ...neu.map(i => i.category)])];
+      settingsStore.setze(prev => ({
+        ...prev,
+        categories: kategorien,
+        selectedCategory: null,
+        slideshow: mitKategorienFilter(prev.slideshow, diashowKategorien(prev.slideshow).filter(c => kategorien.includes(c)))
+      }));
+    });
   }
 
   // Components
@@ -614,8 +1698,8 @@ module.exports = meta => {
         onRequestClose();
       }, ctrl);
       addEventListener('keydown', e => {
-        // offene Loesch-Rueckfrage: Esc bricht nur diese ab
-        e.key === 'Escape' && !document.querySelector('.DynamicBackgrounds-confirm') && layerContainer.childElementCount === 1 && (onRequestClose(), e.stopPropagation())
+        // offene Loesch-Rueckfrage: Esc bricht nur diese ab; in der Einstellungsansicht geht Esc einen Schritt zurueck, das macht die Ansicht selbst
+        e.key === 'Escape' && !document.querySelector('.DynamicBackgrounds-confirm, .DynamicBackgrounds-settingsView') && layerContainer.childElementCount === 1 && (onRequestClose(), e.stopPropagation())
       }, { capture: true, signal: ctrl.signal });
 
       return () => {
@@ -623,8 +1707,6 @@ module.exports = meta => {
         ctrl.abort();
       }
     }, []);
-    // FocusLock deaktiviert - verursacht Probleme mit dem Settings-Menü
-    // !constants.settings.enableDrop && constants.nativeUI.useFocusLock?.(mainComponent);
 
     return jsx('div', {
       ref: mainComponent,
@@ -771,34 +1853,28 @@ module.exports = meta => {
   }
 
   /** Kopf des Managers als Buehne: laufendes Bild, Kategorie und die Bedienung der Diashow. */
-  function ManagerHead({ images, settings, currentId, clock, favoritesOnly, onToggleRun, onNext, onToggleShuffle }) {
+  function ManagerHead({ images, settings, currentId, clock, onToggleRun, onNext, onToggleShuffle }) {
     const slideshow = settings.slideshow || {};
     const current = images.find(i => i.id === currentId) || null;
-    const filters = slideshow.categoryFilters?.length ? slideshow.categoryFilters
-      : (slideshow.categoryFilter ? [slideshow.categoryFilter] : []);
+    const filters = diashowKategorien(slideshow);
 
     const title = !images.length ? 'No images yet'
-      : favoritesOnly ? 'Favorites'
+      : slideshow.favoritesOnly ? 'Favorites'
       : filters.length === 1 ? filters[0]
       : filters.length > 1 ? `${filters.length} categories`
       : 'All images';
 
-    // Dieselbe Auswahl und Reihenfolge wie im Takt der Diashow (slideShowManager.tick).
+    // Dieselbe Auswahl und Reihenfolge wie im Takt der Diashow.
     const meta = useMemo(() => {
       if (!images.length) return '';
-      let pool = images;
-      if (favoritesOnly) {
-        const favs = pool.filter(i => i.favorite);
-        pool = favs.length ? favs : images;
-      }
-      if (filters.length) pool = pool.filter(i => filters.includes(i.category || FALLBACK_CATEGORY));
+      const pool = diashowBilder(images, slideshow);
       const teile = [];
-      const pos = pool.slice().sort(vergleicheNachKategorie).findIndex(i => i.id === currentId);
+      const pos = pool.findIndex(i => i.id === currentId);
       if (pos >= 0) teile.push(`${pos + 1} of ${pool.length}`);
       else if (pool.length) teile.push(`${pool.length} in rotation`);
       if (slideshow.interval) teile.push(`every ${formatInterval(slideshow.interval)}`);
       return teile.join(' · ');
-    }, [images, currentId, favoritesOnly, slideshow.categoryFilters, slideshow.categoryFilter, slideshow.interval]);
+    }, [images, currentId, slideshow]);
 
     const running = !!slideshow.enabled;
     const ringStyle = { '--ring-from': clock ? Math.min(1, clock.remaining / clock.total) : 1 };
@@ -1047,23 +2123,30 @@ module.exports = meta => {
     const [newCategoryName, setNewCategoryName] = useState('');
     const categoryInputRef = useRef(null);
 
-    // State: Slideshow nur Favoriten (initial from saved settings)
-    const [slideshowFavoritesOnly, setSlideshowFavoritesOnly] = useState(constants.settings?.slideshow?.favoritesOnly || false);
     // Export Overlay State
     const [showExportOverlay, setShowExportOverlay] = useState(false);
+    // Einstellungsansicht im Manager, geoeffnet ueber das Zahnrad
+    const [showSettings, setShowSettings] = useState(false);
+    /* Je Oeffnen des Managers neu: Die Tabelle lebt in diesem Bauteil, das mit
+       dem Manager entsteht und vergeht. So bleibt ein gewuerfelter Effekt bis zum
+       Schliessen gleich und wird beim naechsten Oeffnen neu gewuerfelt. */
+    const hoverZufall = useRef(new Map());
+    const hoverEinstellung = settings.hoverEffect;
     // Anteil der gelesenen Bilder beim ZIP-Export; null, solange kein Export laeuft
     const [zipProgress, setZipProgress] = useState(null);
     // Dasselbe fuer den ZIP-Import
     const [importProgress, setImportProgress] = useState(null);
 
-    /* Takt und laufendes Bild fuer den Kopf. Die Diashow waehlt Bilder, ohne den
-       Zustand dieser Komponente zu kennen; sie meldet jeden Wechsel, und das
-       laufende Bild wird dann aus ihrem Zwischenspeicher gelesen. */
+    /* Takt fuer den Kopf. Das laufende Bild steht im Zustand (selected): Die
+       Diashow aendert ihn ueber sammlungAendern, es gibt keine zweite Quelle. */
     const [clock, setClock] = useState(() => {
       const t = slideShowManager.getTiming();
       return t && { ...t, endAt: Date.now() + t.remaining, stamp: 0 };
     });
-    const [liveSelectedId, setLiveSelectedId] = useState(null);
+    // Dient der Wiederherstellung: sie braucht beim Ersetzen die Sammlung, wie sie dann ist, nicht wie beim Klick.
+    const imagesRef = useRef(images);
+    imagesRef.current = images;
+    const restoringRef = useRef(false);
     useEffect(() => {
       let zaehler = 0;
       const lesen = () => {
@@ -1077,8 +2160,6 @@ module.exports = meta => {
           if (prev && prev.running === t.running && prev.total === t.total && Math.abs(prev.endAt - endAt) < 150) return prev;
           return { ...t, endAt, stamp: ++zaehler };
         });
-        const sel = (constants._cachedImages || []).find(e => e.selected);
-        if (sel) setLiveSelectedId(sel.id);
       };
       return slideShowManager.subscribe(lesen);
     }, []);
@@ -1124,111 +2205,25 @@ module.exports = meta => {
       setSettings(prev => ({ ...prev, categories: [...(prev.categories || []), ...orphans] }));
     }, [groupedByCategory, settings.categories]);
 
-    // Preload cache to avoid blank images when rotating stacks
+    // Vorgeladene Bilder, damit beim Drehen der Stapel keine leeren Karten aufblitzen
     const preloadCache = useRef(new Set());
+    useEffect(() => ladeVor(images.filter(it => it && it.src && !preloadCache.current.has(it.id)), preloadCache.current), [images]);
 
-    // Warm-cache: preload all image.src URLs (objectURLs) so showing them is instant
-    // Throttle preloads using small batches to avoid CPU/memory spikes
+    // Dreht ein Stapel, liegen die naechsten Karten schon bereit
     useEffect(() => {
-      let cancelled = false;
-      const toPreload = images.filter(it => it && it.src && !preloadCache.current.has(it.id));
-      const batchSize = 6;
-      let idx = 0;
-      const runBatch = () => {
-        if (cancelled) return;
-        const end = Math.min(idx + batchSize, toPreload.length);
-        for (; idx < end; idx++) {
-          const it = toPreload[idx];
-          try {
-            const img = new Image();
-            img.src = it.src;
-            if (img.decode) {
-              img.decode().then(() => { if (!cancelled) preloadCache.current.add(it.id); }).catch(() => { if (!cancelled) preloadCache.current.add(it.id); });
-            } else {
-              img.onload = () => { if (!cancelled) preloadCache.current.add(it.id); };
-            }
-          } catch (e) { /* ignore */ }
+      const kandidaten = [];
+      Object.keys(stackOffsets).forEach(cat => {
+        const items = groupedByCategory[cat] || [];
+        const m = items.length;
+        if (!m) return;
+        const offset = stackOffsets[cat] || 0;
+        for (let i = 0; i < Math.min(6, m); i++) {
+          const it = items[(offset + i) % m];
+          if (it && it.src && !preloadCache.current.has(it.id)) kandidaten.push(it);
         }
-        if (idx < toPreload.length) {
-          if ('requestIdleCallback' in window) requestIdleCallback(runBatch, { timeout: 500 });
-          else setTimeout(runBatch, 50);
-        }
-      };
-      if (toPreload.length) {
-        if ('requestIdleCallback' in window) requestIdleCallback(runBatch, { timeout: 500 });
-        else setTimeout(runBatch, 50);
-      }
-      return () => { cancelled = true; };
-    }, [images]);
-
-    // When stack offsets change, ensure the upcoming window images are preloaded (reduces flicker)
-    // Throttled and batched similar to the global warm-cache
-    useEffect(() => {
-      let cancelled = false;
-      try {
-        const candidates = [];
-        Object.keys(stackOffsets).forEach(cat => {
-          const items = groupedByCategory[cat] || [];
-          const m = items.length;
-          if (!m) return;
-          const offset = stackOffsets[cat] || 0;
-          const toPreload = Math.min(6, m);
-          for (let i = 0; i < toPreload; i++) {
-            const it = items[(offset + i) % m];
-            if (!it || !it.src) continue;
-            if (preloadCache.current.has(it.id)) continue;
-            candidates.push(it);
-          }
-        });
-        const batchSize = 6;
-        let idx = 0;
-        const runBatch = () => {
-          if (cancelled) return;
-          const end = Math.min(idx + batchSize, candidates.length);
-          for (; idx < end; idx++) {
-            const it = candidates[idx];
-            try {
-              const img = new Image();
-              img.src = it.src;
-              if (img.decode) {
-                img.decode().then(() => { if (!cancelled) preloadCache.current.add(it.id); }).catch(() => { if (!cancelled) preloadCache.current.add(it.id); });
-              } else {
-                img.onload = () => { if (!cancelled) preloadCache.current.add(it.id); };
-              }
-            } catch (e) { /* ignore */ }
-          }
-          if (idx < candidates.length) {
-            if ('requestIdleCallback' in window) requestIdleCallback(runBatch, { timeout: 500 });
-            else setTimeout(runBatch, 50);
-          }
-        };
-        if (candidates.length) {
-          if ('requestIdleCallback' in window) requestIdleCallback(runBatch, { timeout: 500 });
-          else setTimeout(runBatch, 50);
-        }
-      } catch (e) { /* ignore */ }
-      return () => { cancelled = true; };
+      });
+      return ladeVor(kandidaten, preloadCache.current);
     }, [stackOffsets, groupedByCategory, images]);
-
-    /* Filter-Zustand fuer den Diashow-Manager. Bewusst auf constants und NICHT
-       auf window: die BD-Richtlinien untersagen das Veraendern globaler Objekte,
-       und constants verschwindet mit dem Plugin. */
-    useEffect(() => {
-      constants._slideshowFavoritesOnly = slideshowFavoritesOnly;
-    }, [slideshowFavoritesOnly]);
-
-    // Synchronisiere Kategorie-Filter-State für Slideshow persistent in Settings
-    useEffect(() => {
-      // Support both legacy single-value and new multi-value filters
-      const filters = settings.slideshow?.categoryFilters?.length ? settings.slideshow.categoryFilters : (settings.slideshow?.categoryFilter ? [settings.slideshow.categoryFilter] : null);
-      constants._slideshowCategoryFilters = filters;
-    }, [settings.slideshow?.categoryFilters, settings.slideshow?.categoryFilter]);
-
-    // Wenn die Einstellung extern (oder beim Laden) geändert wurde, synchronisiere den lokalen Toggle
-    useEffect(() => {
-      const fav = !!settings?.slideshow?.favoritesOnly;
-      if (fav !== slideshowFavoritesOnly) setSlideshowFavoritesOnly(fav);
-    }, [settings?.slideshow?.favoritesOnly]);
 
     const contextMenuObj = useMemo(() => {
       const saveAndCopy = givenItem => [givenItem.image.type !== 'image/gif' && {
@@ -1294,7 +2289,7 @@ module.exports = meta => {
         lazyCarousel: constants.lazyCarousel ? (givenItem) => {
           try {
             constants.lazyCarousel({
-              items: images.map(img => ({
+              items: imagesRef.current.map(img => ({
                 url: img.src, original: "",
                 zoomThumbnailPlaceholder: img.src,
                 contentType: img.image.type,
@@ -1310,42 +2305,28 @@ module.exports = meta => {
                 },
               })),
               location: "Media Mosaic",
-              startingIndex: givenItem.id - 1,
+              startingIndex: Math.max(0, imagesRef.current.findIndex(img => img.id === givenItem.id)),
               onContextMenu: e => {
                 const src = e.target.closest(`img`)?.src;
                 if (!src) return;
-                ContextMenu.open(e, ContextMenu.buildMenu(saveAndCopy(images.find(e => e.src === src))))
+                ContextMenu.open(e, ContextMenu.buildMenu(saveAndCopy(imagesRef.current.find(e => e.src === src))))
               },
             })
           } catch (err) { console.error(err) }
         } : null
       }
-    }, [images]);
-    const handleSelect = useCallback(index => {
-      setLiveSelectedId(index);
-      setImages(prev => {
-        prev.forEach(e => {
-          e.selected = e.id === index;
-        });
-        return [...prev];
-      });
-    }, [setImages]);
+    }, []);   // liest die Sammlung beim Aufruf ueber imagesRef, sonst waere es nach jedem Bildwechsel neu gebaut
+    // Dieselbe Auswahl wie im Takt der Diashow, siehe diashowBilder.
     const onNextShuffle = useCallback(() => {
-      /* Dieselbe Reihenfolge wie im Takt der Diashow, siehe
-         vergleicheNachKategorie. Ohne die Sortierung lief dieser Knopf in
-         Hochladereihenfolge, waehrend der Takt bereits alphabetisch ging. */
-      const reihenfolge = images.slice().sort(vergleicheNachKategorie);
-      const currentIndex = reihenfolge.reduce((p, c, i) => c.selected ? i : p, null);
-      let x, it = 0;
-      do x = constants.settings.slideshow.shuffle || currentIndex === null ? Math.floor(Math.random() * reihenfolge.length) : (currentIndex + 1) % reihenfolge.length
-      while (x === currentIndex && it++ < 25)
-      const item = reihenfolge[x];
-      handleSelect(item.id);
-      constants.settings.slideshow.enabled ? slideShowManager.start() : slideShowManager.stop();
-      viewTransition.setImage(item.src);
-    }, [images, handleSelect]);
+      const slideshow = constants.settings.slideshow;
+      const item = waehleNaechstes(diashowBilder(imagesRef.current, slideshow), slideshow.shuffle);
+      if (!item) return UI.showToast('No images match the slideshow selection.', { type: 'info' });
+      if (!wechsleBild(item.id)) return;
+      slideshow.enabled ? slideShowManager.start() : slideShowManager.stop();
+    }, []);
 
     // Kategorie-Funktionen
+    const sortedCategories = useMemo(() => [...(settings.categories || [])].sort(vergleicheKategorien), [settings.categories]);
     const handleCategoryChange = useCallback((imageId, category) => {
       setImages(prev => prev.map(img => img.id === imageId ? { ...img, category } : img));
     }, [setImages]);
@@ -1377,15 +2358,13 @@ module.exports = meta => {
       setImages(prev => prev.map(img => img.category === categoryToDelete ? { ...img, category: FALLBACK_CATEGORY } : img));
       // Kategorie aus Liste entfernen
       setSettings(prev => {
-        const nextFilters = (prev.slideshow?.categoryFilters || []).filter(c => c !== categoryToDelete);
-        const nextSingleFilter = prev.slideshow?.categoryFilter === categoryToDelete ? null : prev.slideshow?.categoryFilter;
         return {
           ...prev,
           categories: prev.categories.filter(c => c !== categoryToDelete),
           selectedCategory: prev.selectedCategory === categoryToDelete ? null : prev.selectedCategory,
           // Otherwise a deleted category could stay stuck as the slideshow filter, silently leaving
           // the slideshow with zero matching images and no indication why.
-          slideshow: { ...prev.slideshow, categoryFilters: nextFilters, categoryFilter: nextSingleFilter }
+          slideshow: mitKategorienFilter(prev.slideshow, diashowKategorien(prev.slideshow).filter(c => c !== categoryToDelete))
         };
       });
       // images muss in die Abhaengigkeiten: die Rueckfrage zaehlt daraus die
@@ -1410,7 +2389,7 @@ module.exports = meta => {
           return;
         }
         
-        const fileName = img.name || `background_${img.id}.jpg`;
+        const fileName = exportDateiname(img, await bildEndung(blob));
 
         /* Bewusst der Browser-Weg ueber ein <a download>: Der Renderer hat
            keinen verlaesslichen Dateizugriff, und dieser Weg loest Discords
@@ -1435,6 +2414,14 @@ module.exports = meta => {
       try {
         const entries = [];
         const usedNames = new Set();
+
+        /* Der eingebaute ZIP-Schreiber kennt kein ZIP64: Groessen und Positionen
+           haben 32 Bit. Vor dem Lesen pruefen, nicht erst nach Gigabytes im
+           Speicher; createZipBlob prueft die genauen Werte noch einmal. */
+        const geschaetzt = filteredImages.reduce((s, i) => s + (i.image?.size || 0) + ZIP_EINTRAG_PUFFER, 0);
+        if (geschaetzt > ZIP_MAX_BYTES || filteredImages.length > ZIP_MAX_EINTRAEGE) {
+          return UI.showToast('This export is larger than 4 GiB, which the ZIP format used here cannot hold. Open a single category and export that instead.', { type: 'error' });
+        }
         setZipProgress(0);
 
         for (const img of filteredImages) {
@@ -1452,19 +2439,9 @@ module.exports = meta => {
           // in der IndexedDB - ohne Ordner waere die Einteilung nach einem
           // Wiederherstellen verloren.
           const folder = String(img.category || FALLBACK_CATEGORY).replace(/[\\/:*?"<>|]/g, '_');
-          let name = folder + '/' + (img.name || `background_${img.id}.jpg`);
-
           // Gleiche Dateinamen in derselben Kategorie durchnummerieren, sonst
           // ueberschreiben sich Eintraege beim Entpacken gegenseitig.
-          if (usedNames.has(name)) {
-            const dot = name.lastIndexOf('.');
-            const base = dot > 0 ? name.slice(0, dot) : name;
-            const ext = dot > 0 ? name.slice(dot) : '';
-            let n = 2;
-            while (usedNames.has(`${base} (${n})${ext}`)) n++;
-            name = `${base} (${n})${ext}`;
-          }
-          usedNames.add(name);
+          const name = eindeutigerName(folder + '/' + exportDateiname(img, await bildEndung(blob)), usedNames);
 
           entries.push({ name, data: new Uint8Array(await blob.arrayBuffer()) });
           setZipProgress(entries.length / filteredImages.length);
@@ -1493,13 +2470,43 @@ module.exports = meta => {
       }
     }, [filteredImages]);
 
-    /* Loeschen und Umsortieren nummerieren die ids neu, und zwar an denselben
-       Objekten. Gemerkt wird deshalb das Objekt zur id, nicht die id selbst:
-       Dessen id stimmt nach dem Neunummerieren weiter. Bewusst nur an
-       liveSelectedId gebunden, sonst wuerde nach dem Neunummerieren wieder ueber
-       die alte id gesucht. Fehlt das Objekt (geloescht), gilt das selected-Flag. */
-    const liveItem = useMemo(() => images.find(i => i.id === liveSelectedId) || null, [liveSelectedId]);
-    const currentId = (liveItem && images.includes(liveItem) ? liveItem.id : null) ?? images.find(i => i.selected)?.id ?? null;
+    // Die ids sind fest, das laufende Bild ist das mit gesetztem selected-Flag. Kachelansicht und Stapel lesen beide nur hier.
+    const currentItem = images.find(i => i.selected);
+    const currentId = currentItem?.id ?? null;
+    const currentCat = currentItem ? (currentItem.category || FALLBACK_CATEGORY) : null;
+    const currentPos = currentCat == null ? -1 : (groupedByCategory[currentCat] || []).findIndex(i => i.id === currentId);
+
+    /* Das laufende Bild liegt oben auf dem Stapel seiner Kategorie. Ein Schritt
+       blaettert mit der gewohnten Bewegung, weiter weg springt der Stapel
+       (die Karten gleiten ueber ihre Uebergaenge). Ist die Uebersicht nicht
+       sichtbar, wird nur der Platz gemerkt. */
+    const groupedRef = useRef(groupedByCategory);
+    groupedRef.current = groupedByCategory;
+    const offsetsRef = useRef(stackOffsets);
+    offsetsRef.current = stackOffsets;
+    const bringeNachOben = useCallback(id => {
+      const bild = imagesRef.current.find(i => i.id === id);
+      if (!bild) return;
+      const cat = bild.category || FALLBACK_CATEGORY;
+      const items = groupedRef.current[cat] || [];
+      const m = items.length;
+      const ziel = items.findIndex(i => i.id === id);
+      if (ziel < 0) return;
+      const delta = ((ziel - (offsetsRef.current[cat] || 0)) % m + m) % m;
+      if (!delta) return;
+      const sichtbar = !!gridRef.current && stackCardsOf(gridRef.current, cat).length > 0;
+      if (sichtbar && (delta === 1 || delta === m - 1)) {
+        stackLen.current[cat] = m;
+        rotateStack(cat, delta === 1 ? 1 : -1);
+      } else {
+        const sperre = stackLock.current[cat];
+        if (sperre) sperre.pending = 0;
+        setStackOffsets(prev => ({ ...prev, [cat]: ziel }));
+      }
+    }, [rotateStack]);
+    useEffect(() => {
+      if (imagesReady && currentId != null) bringeNachOben(currentId);
+    }, [imagesReady, currentId, currentCat, currentPos]);
 
     /* Farbwelle: eine je Wechsel des laufenden Bildes. Das erste Bild nach dem
        Oeffnen (vorher null) loest keine aus. */
@@ -1515,7 +2522,7 @@ module.exports = meta => {
        Fenster selbst und nicht an einer Flaeche, damit auch der Kopf und die
        Leiste Ziel sind. Ein Zaehler faengt die dragleave-Ereignisse ab, die beim
        Wechsel zwischen Kindelementen entstehen. */
-    const upload = useUploader(setImages, settings.selectedCategory);
+    const upload = useUploader(settings.selectedCategory);
     const uploadRef = useRef(upload);
     uploadRef.current = upload;
 
@@ -1577,6 +2584,33 @@ module.exports = meta => {
         UI.showToast('Could not import the ZIP file: ' + error.message, { type: 'error' });
       } finally {
         setTimeout(() => setImportProgress(null), 400);
+      }
+    };
+
+    const formatStand = s => {
+      const d = new Date(s.created);
+      const wann = isNaN(d) ? s.datei : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+      return wann + ' (' + s.images.length + ' image' + (s.images.length === 1 ? '' : 's') + ')';
+    };
+
+    /* Ersetzt die Sammlung durch einen Stand der Sicherung; danach ist sie
+       exakt dieser Stand. Die Arbeit macht stelleWiederHer und sie haengt nicht
+       davon ab, ob dieser Manager noch offen ist; das Erfolgs-Toast kommt erst
+       nach dem Schreiben. */
+    const handleRestoreBackup = async stand => {
+      if (restoringRef.current) return;
+      if (!imagesReady) return UI.showToast('The collection is still loading.', { type: 'info' });
+      if (!confirm(`Replace the current collection with the backup from ${formatStand(stand)}?\n\nAll ${imagesRef.current.length} images in the manager are removed and cannot be brought back. Categories and favorites are restored from the backup.`)) return;
+      restoringRef.current = true;
+      try {
+        UI.showToast('Restoring the backup...', { type: 'info' });
+        const neu = await stelleWiederHer(stand, imagesRef.current.map(i => i.id));
+        UI.showToast(`Restored ${neu.length} image${neu.length === 1 ? '' : 's'} from the backup.`, { type: 'success' });
+      } catch (error) {
+        console.error('Restoring the backup failed:', error);
+        UI.showToast('Could not restore the backup: ' + error.message, { type: 'error' });
+      } finally {
+        restoringRef.current = false;
       }
     };
 
@@ -1734,17 +2768,16 @@ module.exports = meta => {
         jsx(ManagerHead, {
           key: 'head',
           images, settings, currentId, clock,
-          favoritesOnly: slideshowFavoritesOnly,
           onNext: onNextShuffle,
-          onToggleRun: () => {
-            const next = !settings.slideshow?.enabled;
-            setSettings(prev => ({ ...prev, slideshow: { ...prev.slideshow, enabled: next } }));
-            next ? slideShowManager.start() : slideShowManager.stop();
-          },
-          onToggleShuffle: () => setSettings(prev => ({ ...prev, slideshow: { ...prev.slideshow, shuffle: !prev.slideshow?.shuffle } }))
+          onToggleRun: () => setzeEinstellung('slideshow', 'enabled', !constants.settings.slideshow?.enabled),
+          onToggleShuffle: () => setzeEinstellung('slideshow', 'shuffle', !constants.settings.slideshow?.shuffle)
         }),
         waveKey ? jsx(ColorWave, { key: 'wave' + waveKey, onDone: () => setWaveKey(k => (k === waveKey ? 0 : k)) }) : null,
-        jsx('div', {
+        /* Die Einstellungen ersetzen den Inhalt unter dem Kopf, der Kopf mit der
+           Bedienung der Diashow bleibt stehen. Der Inhalt wird beim Zurueckgehen
+           neu aufgebaut; seine Zustaende (Versatz der Stapel, Kategorie) liegen
+           in diesem Bauteil und bleiben erhalten. */
+        showSettings ? jsx(SettingsView, { key: 'settingsView', categories: allCategories, onBack: () => setShowSettings(false) }) : jsx('div', {
           ref: contentRef,
           className: [constants.messagesPopoutClasses?.messageGroupWrapper, constants.markupStyles?.markup, constants.messagesPopoutClasses?.messagesPopout, 'DynamicBackgrounds-content'].join(' '),
           children: [
@@ -1760,11 +2793,8 @@ module.exports = meta => {
                 jsx(SegmentSwitch, {
                   key: 'seg',
                   label: 'Images used by the slideshow',
-                  value: slideshowFavoritesOnly,
-                  onChange: next => {
-                    setSlideshowFavoritesOnly(next);
-                    setSettings(s2 => ({ ...s2, slideshow: { ...s2.slideshow, favoritesOnly: next } }));
-                  },
+                  value: !!settings.slideshow?.favoritesOnly,
+                  onChange: next => setzeEinstellung('slideshow', 'favoritesOnly', next),
                   options: [
                     { value: false, label: 'All images', tooltip: 'Slideshow uses all images' },
                     { value: true, label: 'Favorites', icon: BAR_ICONS.star, tooltip: 'Slideshow uses favorites only' }
@@ -1774,8 +2804,8 @@ module.exports = meta => {
                 jsx(CategoryQuickButton, {
                   key: 'cats',
                   categories: allCategories,
-                  value: settings.slideshow?.categoryFilters || (settings.slideshow?.categoryFilter ? [settings.slideshow.categoryFilter] : []),
-                  onChange: arr => setSettings(prev => ({ ...prev, slideshow: { ...prev.slideshow, categoryFilters: Array.isArray(arr) ? arr : (arr ? [arr] : []), categoryFilter: Array.isArray(arr) && arr.length === 1 ? arr[0] : (typeof arr === 'string' ? arr : null) } })),
+                  value: diashowKategorien(settings.slideshow),
+                  onChange: arr => setzeKategorienFilter(arr),
                 }),
 
                 jsx('div', {
@@ -1802,6 +2832,13 @@ module.exports = meta => {
                           { label: 'New category', action: () => setShowCategoryInput(s => !s) },
                           { label: 'Export ZIP', action: () => setShowExportOverlay(true) },
                           { label: 'Import ZIP', action: handleImportZip },
+                          {
+                            label: 'Restore backup',
+                            type: 'submenu',
+                            items: sicherung.staende().length
+                              ? sicherung.staende().map(s => ({ label: formatStand(s), action: () => handleRestoreBackup(s) }))
+                              : [{ label: 'No backups yet', disabled: true }]
+                          },
                           { type: 'separator' },
                           {
                             label: 'Open category',
@@ -1841,7 +2878,12 @@ module.exports = meta => {
                         ]));
                       }
                     }),
-                    jsx(InPopoutSettings, { key: 'settings', rerender: setImages })
+                    jsx(BarButton, {
+                      key: 'settings',
+                      label: 'Open Settings',
+                      path: BAR_ICONS.gear,
+                      onClick: () => setShowSettings(true)
+                    })
                   ]
                 })
               ]
@@ -1854,25 +2896,32 @@ module.exports = meta => {
               'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': Math.round(importProgress * 100),
               children: jsx('div', { className: 'DynamicBackgrounds-exportProgressFill', style: { transform: 'scaleX(' + importProgress + ')' } })
             }) : null,
-            // Zeile zum Zurueckgehen und Loeschen, nur innerhalb einer Kategorie
+            // Zeile zum Zurueckgehen und Loeschen, nur innerhalb einer Kategorie. Zurueck links, Loeschen weit davon am rechten Rand.
             settings.selectedCategory ? jsx('div', {
               key: 'categoryBar',
               className: 'DynamicBackgrounds-categoryBar',
               children: [
                 jsx('button', {
                   key: 'back',
-                  className: 'DynamicBackgrounds-chip',
+                  type: 'button',
+                  className: 'DynamicBackgrounds-chip back',
                   title: 'Back to the category overview',
                   onClick: () => switchCategory(null),
-                  children: [jsx('span', { key: 'a', 'aria-hidden': true }, '←'), jsx('span', { key: 't' }, 'All categories')]
+                  children: [
+                    jsx('svg', { key: 'i', width: 16, height: 16, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, jsx('path', { d: BAR_ICONS.back })),
+                    jsx('span', { key: 't' }, 'Back')
+                  ]
                 }),
                 settings.selectedCategory !== FALLBACK_CATEGORY ? jsx('button', {
                   key: 'delete',
-                  className: 'DynamicBackgrounds-categoryButton delete',
-                  title: 'Delete category',
-                  'aria-label': 'Delete category',
+                  type: 'button',
+                  className: 'DynamicBackgrounds-chip delete',
+                  title: 'Delete this category. Its images are kept.',
                   onClick: () => handleDeleteCategory(settings.selectedCategory),
-                  children: '×'
+                  children: [
+                    jsx('svg', { key: 'i', width: 16, height: 16, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, jsx('path', { d: BAR_ICONS.trash })),
+                    jsx('span', { key: 't' }, 'Delete category')
+                  ]
                 }) : null
               ]
             }) : null,
@@ -1908,21 +2957,25 @@ module.exports = meta => {
                     index: i,
                     contextMenuObj,
                     setImages,
-                    onSelect: handleSelect,
-                    categories: [...settings.categories].sort(vergleicheKategorien),
+                    categories: sortedCategories,
                     onCategoryChange: handleCategoryChange
                   })) : allCategories.map(cat => {
                       const items = groupedByCategory[cat] || [];
                       const previews = items; // use full group; we'll only display up to 5 at a time
                       stackLen.current[cat] = items.length;
-                      // Enthaelt diese Kategorie das Bild, das gerade laeuft?
-                      const hasActive = items.some(i => i.selected);
+                      // Enthaelt diese Kategorie das Bild, das gerade laeuft? Dieselbe Quelle wie die Kacheln (currentId).
+                      const hasActive = currentId != null && cat === currentCat;
+                      const hoverEffekt = hoverEffektFuer(hoverEinstellung, cat, hoverZufall.current);
                       return jsx('div', {
                       key: cat,
-                      className: 'DynamicBackgrounds-categoryStack' + (hasActive ? ' has-active' : '') + (items.length ? '' : ' is-empty'),
+                      className: 'DynamicBackgrounds-categoryStack' + (items.length ? '' : ' is-empty'),
                       'data-cat': cat,
+                      'data-hover': hoverEffekt,
+                      // Anzahl sichtbarer Karten; die Hover-Effekte rechnen damit die Mitte des Stapels aus.
+                      style: { '--n': Math.min(items.length, 3) },
                       onMouseMove: stackTilt.onMouseMove,
-                      onMouseLeave: stackTilt.onMouseLeave,
+                      // Nach dem Blaettern mit der Maus kehrt die Karte des laufenden Bildes nach oben zurueck.
+                      onMouseLeave: e => { stackTilt.onMouseLeave(e); if (hasActive) bringeNachOben(currentId); },
                       role: 'button',
                       tabIndex: 0,
                       'aria-label': `Category ${cat}`,
@@ -1933,7 +2986,8 @@ module.exports = meta => {
                           className: 'DynamicBackgrounds-stackFan',
                           // Die Choreografie ergibt sich aus den Slot-Positionen unten und
                           // laeuft als eine Transition.
-                          onMouseEnter: () => rotateStack(cat, 1),
+                          // Nur der Effekt "shuffle" mischt die Karten; die anderen sind reines CSS (data-hover am Stapel).
+                          onMouseEnter: hoverEffekt === 'shuffle' ? () => rotateStack(cat, 1) : undefined,
                           children: [(() => {
                             /* Drei Karten statt fuenf; die Rotation macht die Faecherung. */
                             const maxCount = 3;
@@ -2053,24 +3107,35 @@ module.exports = meta => {
                                   '--bm-y-to': `${-baseBottom}px`,
                                   '--bm-rot-to': `${rotation}deg`,
                                   '--bm-op-end': String(targetOpacity),
+                                  // Tiefe der Karte im Stapel (0 ist die oberste); die Hover-Effekte staffeln danach.
+                                  '--depth': depth,
                                   // Die wandernde Karte laeuft ueber Keyframes mit
                                   // Zwischenstationen. Alle anderen interpolieren schlicht von
                                   // Slot zu Slot - aber mit Verzoegerung, damit sie erst
                                   // nachruecken, wenn die oberste Karte angehoben ist.
+                                  // Ohne Wert gilt die Animation des Hover-Effekts aus dem CSS.
                                   animation: isTraveling
                                     ? `DynamicBackgrounds-cardToBack ${STACK_TRAVEL_MS}ms linear forwards`
-                                    : 'none',
+                                    : undefined,
                                   transition: isTraveling
                                     ? 'none'
                                     : prefersReducedMotion()
                                       ? 'none'
-                                      // federnde Kurve: die aufrueckenden Karten schwingen leicht nach
-                                      : `transform ${STACK_SHIFT_MS}ms var(--dbm-ease-spring) ${reverse ? 0 : STACK_SHIFT_DELAY_MS}ms, opacity ${STACK_SHIFT_MS}ms ease ${reverse ? 0 : STACK_SHIFT_DELAY_MS}ms, box-shadow ${STACK_SHIFT_MS}ms ease ${reverse ? 0 : STACK_SHIFT_DELAY_MS}ms`
+                                      /* Federnde Kurve: die aufrueckenden Karten schwingen leicht nach.
+                                         translate, rotate und scale sind die Eigenschaften der Hover-Effekte;
+                                         sie stehen hier, weil ein Inline-Wert die Regeln aus dem CSS ersetzt. */
+                                      : `transform ${STACK_SHIFT_MS}ms var(--dbm-ease-spring) ${reverse ? 0 : STACK_SHIFT_DELAY_MS}ms, opacity ${STACK_SHIFT_MS}ms ease ${reverse ? 0 : STACK_SHIFT_DELAY_MS}ms, box-shadow ${STACK_SHIFT_MS}ms ease ${reverse ? 0 : STACK_SHIFT_DELAY_MS}ms, translate var(--hv-dur, 0ms) var(--hv-ease, ease) var(--hv-delay, 0ms), rotate var(--hv-dur, 0ms) var(--hv-ease, ease) var(--hv-delay, 0ms), scale var(--hv-dur, 0ms) var(--hv-ease, ease) var(--hv-delay, 0ms)`
                                 }
                               }));
                             }
                             return nodes;
-                          })(), jsx('span', { key: 'badge', className: 'DynamicBackgrounds-stackBadge' }, String(items.length))]
+                          })(),
+                          // Rahmen und Marke, solange die Karte des laufenden Bildes oben liegt. Der key erneuert sie bei jedem Bildwechsel.
+                          hasActive && items.length > 0 && items[(stackOffsets[cat] || 0) % items.length]?.id === currentId
+                            ? jsx('div', { key: 'now' + currentId, className: 'DynamicBackgrounds-stackNow', 'aria-hidden': 'true' },
+                                jsx('span', { className: 'DynamicBackgrounds-nowBadge' }, 'Now'))
+                            : null,
+                          jsx('span', { key: 'badge', className: 'DynamicBackgrounds-stackBadge' }, String(items.length))]
                         }),
                         /* Unter dem Stapel statt darauf: auf beliebigen Motiven waere ein Label
                            mal lesbar, mal nicht. */
@@ -2206,7 +3271,7 @@ module.exports = meta => {
     });
   }
 
-  function ImageComponent({ item, isCurrent, onSelect, contextMenuObj, setImages, index, categories, onCategoryChange }) {
+  function ImageComponent({ item, isCurrent, contextMenuObj, setImages, index, categories, onCategoryChange }) {
     // Mit Vorschau gibt es sofort etwas zu zeigen; so fliegt beim Oeffnen einer
     // Kategorie kein Platzhalter. Das Einblenden bleibt den spaet geladenen.
     const hasThumb = !!(item._thumbObjectURL || item.thumb instanceof Blob);
@@ -2219,10 +3284,8 @@ module.exports = meta => {
     const handleImageClick = useCallback(() => {
       previewTimer.current && clearTimeout(previewTimer.current);
       previewTimer.current = null;
-      onSelect(item.id);
-      viewTransition.setImage(item.src);
-      viewTransition.commitPreview?.();
-    }, [onSelect, item.id, item.src]);
+      wechsleBild(item.id);
+    }, [item.id]);
 
     /* Live-Vorschau mit Absichts-Verzoegerung: erst nach 450ms Verweilen wird
        das Bild gezeigt. Ohne die Verzoegerung wuerde jedes Ueberstreichen des
@@ -2244,10 +3307,11 @@ module.exports = meta => {
       viewTransition.endPreview?.();
     }, []);
     const [confirming, setConfirming] = useState(false);
-    // Die eigentliche Loeschlogik, unveraendert; die Animation drumherum ist Zierde.
+    // Die eigentliche Loeschlogik; die Animation drumherum ist Zierde. Der Nutzer hat dieses Bild geloescht, deshalb geht seine id ausdruecklich aus der Datenbank. Die anderen behalten ihre ids.
     const performDelete = useCallback(() => {
       clearObjectURL(item);
-      setImages(prev => prev.filter(e => e.id !== item.id).map((e, i) => { e.id = i + 1; return e; }));
+      speicher.loesche([item.id]);
+      setImages(prev => prev.filter(e => e.id !== item.id));
       item.selected && viewTransition.removeImage();
     }, [setImages, item.id, item.selected, item.src]);
     // Der Knopf oeffnet nur die Rueckfrage an der Kachel.
@@ -2368,11 +3432,15 @@ module.exports = meta => {
     }, [item, contextMenuObj, categories, onCategoryChange]);
 
     // Drag & Drop Handler für Sortierung
+    /* Gezogen wird die id des Bildes, nicht seine Position: Die Position in der
+       Kategorieansicht ist ein Platz in der gefilterten Liste, nicht in der
+       Sammlung. */
     const handleDragStart = useCallback(e => {
       setIsDragging(true);
       e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', index.toString());
-    }, [index]);
+      e.dataTransfer.setData('text/plain', String(item.id));
+      e.dataTransfer.setData(KACHEL_ZIEHEN, String(item.id));
+    }, [item.id]);
     const handleDragEnd = useCallback(() => {
       setIsDragging(false);
     }, []);
@@ -2387,16 +3455,20 @@ module.exports = meta => {
     const handleDrop = useCallback(e => {
       e.preventDefault();
       setIsDragOver(false);
-      const fromIndex = parseInt(e.dataTransfer.getData('text/plain'), 10);
-      if (fromIndex !== index && !isNaN(fromIndex)) {
+      const vonId = parseInt(e.dataTransfer.getData(KACHEL_ZIEHEN), 10);
+      if (!isNaN(vonId) && vonId !== item.id) {
         setImages(prev => {
+          const von = prev.findIndex(img => img.id === vonId);
+          const nach = prev.findIndex(img => img.id === item.id);
+          if (von < 0 || nach < 0) return prev;
           const newItems = [...prev];
-          const [movedItem] = newItems.splice(fromIndex, 1);
-          newItems.splice(index, 0, movedItem);
-          return newItems.map((e, i) => { e.id = i + 1; return e; });
+          const [movedItem] = newItems.splice(von, 1);
+          newItems.splice(nach, 0, movedItem);
+          // Nur die Reihenfolge wird neu gezaehlt; die ids bleiben.
+          return newItems.map((img, i) => img.order === i + 1 ? img : { ...img, order: i + 1 });
         });
       }
-    }, [index, setImages]);
+    }, [item.id, setImages]);
 
     useEffect(() => {
       let first = true;
@@ -2407,6 +3479,7 @@ module.exports = meta => {
         if (!item.height && !item.width) {
           setImages(prev => {
             const loadedItem = prev.find(e => e.id === item.id);
+            if (!loadedItem) return prev;   // inzwischen geloescht
             loadedItem.width = img.width;
             loadedItem.height = img.height;
             return [...prev];
@@ -2505,27 +3578,77 @@ module.exports = meta => {
     )
   }
 
-  /** Die Upload-Wege des Managers: Dateiauswahl, Ablegen und Einfuegen. Die Ablageflaeche ist entfallen, die Logik ist dieselbe. */
-  function useUploader(setImages, currentCategory) {
-    const [processing, setProcessing] = useState([]);
+  /** Misst ein Bild ueber eine Objekt-URL; null, wenn es sich nicht dekodieren laesst. */
+  function messeBild(url) {
+    return new Promise(resolve => {
+      const img = new Image();
+      img.onload = () => resolve({ width: img.width, height: img.height });
+      img.onerror = () => resolve(null);
+      img.src = url;
+    });
+  }
 
-    /* extra: Felder, die zusaetzlich auf das Bild kommen (der ZIP-Import setzt
-       so Kategorie und Name). Das Versprechen endet, wenn das Bild in der Liste
-       steht, damit der Import eins nach dem anderen laufen kann. */
-    const handleFileTransfer = useCallback(async (blob, extra = {}) => {
-      // Optimize newly uploaded images before creating object URL
-      const filename = blob?.name;
-      const optimized = await optimizeNewUpload(blob, filename);
-      // Gleich mit erzeugen, sonst zeigt das Raster das neue Bild bis zum
-      // naechsten Oeffnen in voller Aufloesung.
-      const thumb = await makeThumb(optimized);
-      return new Promise(resolve => {
-        const img = new Image();
-        img.onload = () => { setImages(prev => [...prev, { id: naechsteId(prev), image: optimized, thumb, width: img.width, height: img.height, selected: false, src: img.src, category: currentCategory || FALLBACK_CATEGORY, ...extra }]); resolve(true); };
-        img.onerror = () => { clearObjectURL(img); resolve(false); };
-        setObjectURL(img, optimized);
-      });
-    }, [setImages, currentCategory]);
+  /** Ist die Datei ein Bild? Der Typ des Betriebssystems zaehlt, sonst die ersten Bytes. */
+  async function istBilddatei(datei) {
+    if (!datei) return false;
+    if (typeof datei.type === 'string' && datei.type.startsWith('image/')) return true;
+    try {
+      return !!getImageType(new Uint8Array(await datei.slice(0, 16).arrayBuffer()));
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /**
+   * Der einzige Weg, ein Bild in die Sammlung zu bringen: Dateiauswahl, Ablegen,
+   * Einfuegen, ZIP-Import und das Kontextmenue laufen alle hier durch.
+   * extra: Felder, die zusaetzlich auf das Bild kommen (der ZIP-Import setzt so
+   * Kategorie und Name). Das Versprechen endet, wenn das Bild in der Liste
+   * steht, damit der Import eins nach dem anderen laufen kann.
+   * @param {Blob} blob
+   * @param {object} [extra]
+   * @returns {Promise<boolean>} ob das Bild aufgenommen wurde
+   */
+  async function handleFileTransfer(blob, extra = {}) {
+    if (!(blob instanceof Blob)) return false;
+    // Optimize newly uploaded images before creating object URL
+    const optimized = await optimizeNewUpload(blob, blob.name);
+    // Gleich mit erzeugen, sonst zeigt das Raster das neue Bild bis zum
+    // naechsten Oeffnen in voller Aufloesung.
+    const thumb = await makeThumb(optimized);
+    const url = URL.createObjectURL(optimized);
+    const mass = await messeBild(url);
+    if (!mass) { URL.revokeObjectURL(url); return false; }
+    /* Nur ein offener Manager zeigt das Bild und braucht die Quelle; im
+       Zwischenspeicher haben nicht gewaehlte Bilder keine. */
+    const offen = !!offenerManager;
+    const felder = { image: optimized, thumb, width: mass.width, height: mass.height, selected: false, src: offen ? url : null, category: FALLBACK_CATEGORY, ...extra };
+    if (offen) felder._bgObjectURL = url; else URL.revokeObjectURL(url);
+    // Die id wird erst im Updater vergeben, damit mehrere gleichzeitige Aufnahmen verschiedene bekommen.
+    const angenommen = sammlungAendern(prev => [...prev, { ...felder, id: Math.max(naechsteId(prev), speicher.naechsteNachGeloeschten()), order: naechsteReihenfolge(prev) }]);
+    if (!angenommen && offen) URL.revokeObjectURL(url);
+    return angenommen;
+  }
+
+  /** Die Upload-Wege des Managers: Dateiauswahl, Ablegen und Einfuegen. Die Ablageflaeche ist entfallen, die Logik ist dieselbe. */
+  function useUploader(currentCategory) {
+    // Der Manager nimmt Bilder in die geoeffnete Kategorie auf, der ZIP-Import setzt seine eigene.
+    const transfer = useCallback((blob, extra = {}) =>
+      handleFileTransfer(blob, { category: currentCategory || FALLBACK_CATEGORY, ...extra }), [currentCategory]);
+
+    /* Dateien aus Ablegen und Einfuegen: Was kein Bild ist, wird gemeldet statt
+       stillschweigend verworfen. */
+    const nimmDateienAn = useCallback(async dateien => {
+      const keinBild = [], fehlgeschlagen = [];
+      for (const datei of dateien) {
+        const name = datei?.name || 'file';
+        if (!(await istBilddatei(datei))) { keinBild.push(name); continue; }
+        if (!(await transfer(datei))) fehlgeschlagen.push(name);
+      }
+      if (keinBild.length) UI.showToast(keinBild.length === 1 ? `"${keinBild[0]}" is not an image and was not added.` : `${keinBild.length} files are not images and were not added.`, { type: 'error' });
+      if (fehlgeschlagen.length) UI.showToast(fehlgeschlagen.length === 1 ? `"${fehlgeschlagen[0]}" could not be read as an image.` : `${fehlgeschlagen.length} files could not be read as images.`, { type: 'error' });
+    }, [transfer]);
+
     const handleUpload = useCallback(() => {
       DiscordNative.fileManager.openFiles({
         properties: ['openFile', 'multiSelections'],
@@ -2547,55 +3670,54 @@ module.exports = meta => {
             console.warn('Could not upload ' + file.filename + '. Data is empty or ' + file.filename + ' is not an image.');
             return UI.showToast('Could not upload ' + file.filename + '. Data is empty or not an image format.', { type: 'error' });
           }
-          handleFileTransfer(new Blob([file.data], { type: getImageType(file.data) }));
+          // Mit Namen, damit er als Originalname in die Sicherung kommt.
+          transfer(new File([file.data], file.filename, { type: getImageType(file.data) })).then(ok => {
+            if (!ok) UI.showToast('Could not add ' + file.filename + '. It could not be read as an image.', { type: 'error' });
+          });
         });
       }).catch(e => { console.error(e); UI.showToast('Image could not be uploaded. ' + e, { type: 'error' }) });
-    }, [setImages, handleFileTransfer]);
+    }, [transfer]);
     const handleDrop = useCallback(e => {
-      const timeStamp = Date.now();
       if (e.dataTransfer?.files?.length) {
-        setProcessing(prev => [...prev, timeStamp]);
-        for (const droppedFile of e.dataTransfer.files) {
-          handleFileTransfer(droppedFile);
-        }
-        setProcessing(prev => prev.filter(t => t !== timeStamp));
+        // Die Liste muss noch im Ereignis gelesen werden.
+        nimmDateienAn(Array.from(e.dataTransfer.files)).catch(err => {
+          console.error(err);
+          UI.showToast('Image could not be added. ' + err, { type: 'error' });
+        });
       } else if (e.dataTransfer?.getData('URL')) {
-        setProcessing(prev => [...prev, timeStamp]);
         fetch(e.dataTransfer.getData('URL')).then(async response => {
           return response.ok ? response : Promise.reject(response.status);
         }).then(res =>
           res.headers.get('Content-Type').startsWith('image/') ?
             res.blob() :
             Promise.reject('Dropped item is not an image.')
-        ).then(handleFileTransfer).catch(err => {
+        ).then(blob => transfer(blob)).then(ok => {
+          if (!ok) UI.showToast('The dropped item could not be read as an image.', { type: 'error' });
+        }).catch(err => {
           UI.showToast('Image data could not be fetched. ' + err, { type: 'error' });
           console.error('Status: ', err)
-        }).finally(() => {
-          setProcessing(prev => prev.filter(t => t !== timeStamp));
         });
       }
-    }, [handleFileTransfer, setProcessing]);
+    }, [transfer, nimmDateienAn]);
     const handlePaste = useCallback(e => {
       e.preventDefault?.();
-      const timeStamp = Date.now();
-      setProcessing(prev => [...prev, timeStamp]);
-      let items = e.clipboardData.items;
-      for (let index in items) {
-        let item = items[index];
-        if (item.kind === 'file') {
-          handleFileTransfer(item.getAsFile());
-          break;
-        }
-      }
-      setProcessing(prev => prev.filter(t => t !== timeStamp));
-    }, [handleFileTransfer, setProcessing]);
+      // Wie bisher nur die erste Datei der Zwischenablage; Text ohne Datei bleibt ohne Wirkung.
+      const datei = Array.from(e.clipboardData?.items || []).find(item => item.kind === 'file')?.getAsFile();
+      if (!datei) return;
+      nimmDateienAn([datei]).catch(err => {
+        console.error(err);
+        UI.showToast('Image could not be added. ' + err, { type: 'error' });
+      });
+    }, [nimmDateienAn]);
 
-    return { processing, handleUpload, handleDrop, handlePaste, handleFileTransfer };
+    return { handleUpload, handleDrop, handlePaste, handleFileTransfer: transfer };
   }
 
   const BAR_ICONS = {
     plus: 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z',
     addImage: 'M19 7v2.99s-1.99.01-2 0V7h-3s.01-1.99 0-2h3V2h2v3h3v2zm-3 4V8h-3V5H5c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2v-8zM5 19l3-4 2 3 3-4 4 5z',
+    back: 'M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20z',
+    trash: 'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z',
     folder: 'M10 4H2v16h20V6H12l-2-2z',
     chevron: 'M7 10l5 5 5-5z',
     check: 'M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z',
@@ -2665,8 +3787,7 @@ module.exports = meta => {
   function CategoryQuickButton({ categories, value, onChange }) {
     const [open, setOpen] = useState(false);
     const btnRef = useRef();
-    // value may be array (new) or string (legacy)
-    const selected = Array.isArray(value) ? value : (value ? [value] : []);
+    const selected = value || [];
     // Schliesse Dropdown bei Klick ausserhalb
     useEffect(() => {
       if (!open) return;
@@ -2812,7 +3933,7 @@ module.exports = meta => {
 
   // Setting Components
   function BuildSettings() {
-    const [setting, setSetting] = useSettings();
+    const [setting] = useSettings();
 
     // Eigene Wurzel, damit die --dbm-Variablen auch ausserhalb des Managers gelten
     return jsx('div', {
@@ -2821,10 +3942,7 @@ module.exports = meta => {
         jsx(SettingsTitle, { children: 'Transitions' }),
         jsx(FormSwitch, {
           value: setting.transition.enabled,
-          onChange: newVal => {
-            setSetting(prev => ({ ...prev, transition: { ...prev.transition, enabled: newVal } }));
-            viewTransition.bgContainer()?.style.setProperty('--BgManager-transition-duration', (newVal ? setting.transition.duration ?? 0 : 0) + 'ms');
-          },
+          onChange: newVal => setzeEinstellung('transition', 'enabled', newVal),
         }, 'Enable background transitions'),
         jsx(FormNumberInput, {
           disabled: !setting.transition.enabled,
@@ -2833,20 +3951,14 @@ module.exports = meta => {
           defaultValue: defaultSettings.transition.duration,
           label: 'Transition duration',
           suffix: 'ms',
-          onChange: newVal => {
-            setSetting(prev => ({ ...prev, transition: { ...prev.transition, duration: newVal } }));
-            viewTransition.bgContainer()?.style.setProperty('--BgManager-transition-duration', (setting.transition.enabled ? newVal ?? 0 : 0) + 'ms');
-          },
+          onChange: newVal => setzeEinstellung('transition', 'duration', newVal),
         }),
         jsx(FormSelect, {
           disabled: !setting.transition.enabled,
           label: 'Transition effect',
           value: setting.transition.type || 'fade',
           options: Object.entries(transitionTypes).map(([value, label]) => ({ value, label })),
-          onChange: newVal => {
-            setSetting(prev => ({ ...prev, transition: { ...prev.transition, type: newVal } }));
-            viewTransition.bgContainer()?.setAttribute('data-transition', newVal);
-          },
+          onChange: newVal => setzeEinstellung('transition', 'type', newVal),
         }),
         jsx(FormSelect, {
           /* Bewusst NICHT von transition.enabled abhaengig: der Dauereffekt
@@ -2855,10 +3967,7 @@ module.exports = meta => {
           label: 'Ambient effect',
           value: setting.transition.ambient || 'none',
           options: Object.entries(ambientTypes).map(([value, label]) => ({ value, label })),
-          onChange: newVal => {
-            setSetting(prev => ({ ...prev, transition: { ...prev.transition, ambient: newVal } }));
-            viewTransition.bgContainer()?.setAttribute('data-ambient', newVal);
-          },
+          onChange: newVal => setzeEinstellung('transition', 'ambient', newVal),
         }),
         jsx(FormNumberInput, {
           disabled: (setting.transition.ambient || 'none') === 'none',
@@ -2867,19 +3976,13 @@ module.exports = meta => {
           defaultValue: defaultSettings.transition.ambientSpeed,
           label: 'Ambient effect speed',
           suffix: '%',
-          onChange: newVal => {
-            setSetting(prev => ({ ...prev, transition: { ...prev.transition, ambientSpeed: newVal } }));
-            applyAmbientSpeed(newVal);
-          },
+          onChange: newVal => setzeEinstellung('transition', 'ambientSpeed', newVal),
         }),
         jsx('div', { role: 'separator', className: constants.separator?.separator }),
         jsx(SettingsTitle, { children: 'Slideshow' }),
         jsx(FormSwitch, {
           value: setting.slideshow.enabled,
-          onChange: newVal => {
-            setSetting(prev => ({ ...prev, slideshow: { ...prev.slideshow, enabled: newVal } }));
-            newVal ? slideShowManager.start() : slideShowManager.stop();
-          },
+          onChange: newVal => setzeEinstellung('slideshow', 'enabled', newVal),
         }, 'Enable slideshow'),
         jsx(FormNumberInput, {
           disabled: !setting.slideshow.enabled,
@@ -2888,15 +3991,12 @@ module.exports = meta => {
           defaultValue: defaultSettings.slideshow.interval / 1000,
           label: 'Change interval',
           suffix: 'sec',
-          onChange: newVal => {
-            setSetting(prev => ({ ...prev, slideshow: { ...prev.slideshow, interval: newVal * 1000 } }));
-            slideShowManager.start();
-          },
+          onChange: newVal => setzeEinstellung('slideshow', 'interval', newVal * 1000),
         }),
         jsx(FormSwitch, {
           disabled: !setting.slideshow.enabled,
           value: setting.slideshow.shuffle,
-          onChange: newVal => setSetting(prev => ({ ...prev, slideshow: { ...prev.slideshow, shuffle: newVal } })),
+          onChange: newVal => setzeEinstellung('slideshow', 'shuffle', newVal),
         }, 'Shuffle order'),
         // Favoriten-Filter Quick-Button kommt in die Toolbar
         // Multi-category filter: toggle which categories the slideshow should use
@@ -2909,51 +4009,43 @@ module.exports = meta => {
               children: [
                 jsx('button', {
                   key: 'all-categories-filter',
-                  onClick: () => {
-                    setSetting(prev => ({ ...prev, slideshow: { ...prev.slideshow, categoryFilters: [], categoryFilter: null } }));
-                    if (setting.slideshow.enabled) slideShowManager.start();
-                  },
-                  className: 'DynamicBackgrounds-filterChip' + (!setting.slideshow?.categoryFilters || setting.slideshow.categoryFilters.length === 0 ? ' active' : ''),
+                  onClick: () => setzeKategorienFilter([]),
+                  className: 'DynamicBackgrounds-filterChip' + (!diashowKategorien(setting.slideshow).length ? ' active' : ''),
                   children: 'All categories'
                 }),
                 ...[...setting.categories].sort(vergleicheKategorien).map(cat => jsx('button', {
                   key: cat,
                   onClick: () => {
-                    setSetting(prev => {
-                      const prevFilters = Array.isArray(prev.slideshow?.categoryFilters) ? prev.slideshow.categoryFilters.slice() : (prev.slideshow?.categoryFilter ? [prev.slideshow.categoryFilter] : []);
-                      const has = prevFilters.includes(cat);
-                      const next = has ? prevFilters.filter(c => c !== cat) : [...prevFilters, cat];
-                      return { ...prev, slideshow: { ...prev.slideshow, categoryFilters: next, categoryFilter: next.length === 1 ? next[0] : null } };
-                    });
-                    if (setting.slideshow.enabled) slideShowManager.start();
+                    const aktuell = diashowKategorien(constants.settings.slideshow);
+                    setzeKategorienFilter(aktuell.includes(cat) ? aktuell.filter(c => c !== cat) : [...aktuell, cat]);
                   },
-                  className: 'DynamicBackgrounds-filterChip' + (Array.isArray(setting.slideshow?.categoryFilters) && setting.slideshow.categoryFilters.includes(cat) ? ' active' : ''),
+                  className: 'DynamicBackgrounds-filterChip' + (diashowKategorien(setting.slideshow).includes(cat) ? ' active' : ''),
                   children: cat
                 }))
               ]
             })
           ]
         }),
+        jsx(FormSelect, {
+          label: 'Category hover effect',
+          value: setting.hoverEffect || HOVER_STANDARD,
+          options: [...Object.entries(hoverEffects), [HOVER_RANDOM, 'Random']].map(([value, label]) => ({ value, label })),
+          onChange: newVal => setzeEinstellung(null, 'hoverEffect', newVal),
+        }),
         jsx('div', { role: 'separator', className: [constants.separator?.separator, 'DynamicBackgrounds-settingsSeparator'].join(' ') }),
         jsx(FormSwitch, {
           value: setting.enableDrop,
           note: "When enabled, the popup is moved in front of Discord's native drop area, allowing images to be dragged and dropped.",
-          onChange: newVal => setSetting(prev => ({ ...prev, enableDrop: newVal })),
+          onChange: newVal => setzeEinstellung(null, 'enableDrop', newVal),
         }, 'Enable drop area'),
         jsx(FormSwitch, {
           value: setting.overwriteCSS,
           note: "Detects the theme's background CSS variable and overrides it. If no variable is found, the original is kept.",
-          onChange: newVal => {
-            setSetting(prev => ({ ...prev, overwriteCSS: newVal }));
-            newVal ? (themeObserver.start(), viewTransition.setProperty()) : themeObserver.stop();
-          },
+          onChange: newVal => setzeEinstellung(null, 'overwriteCSS', newVal),
         }, "Override theme CSS variable"),
         jsx(FormSwitch, {
           value: setting.addContextMenu,
-          onChange: newVal => {
-            setSetting(prev => ({ ...prev, addContextMenu: newVal }));
-            newVal ? contextMenuPatcher.patch() : contextMenuPatcher.unpatch();
-          },
+          onChange: newVal => setzeEinstellung(null, 'addContextMenu', newVal),
         }, 'Add context menu entry on images'),
         jsx('div', { role: 'separator', className: [constants.separator?.separator, 'DynamicBackgrounds-settingsSeparator'].join(' ') }),
         jsx('div', { className: 'DynamicBackgrounds-settingsFooter' }, jsx(constants.nativeUI.Button, {
@@ -2968,8 +4060,16 @@ module.exports = meta => {
                 onConfirm: () => {
                   viewTransition.removeImage();
                   slideShowManager.stop();
-                  setSetting(prev => ({ ...prev, slideshow: { ...prev.slideshow, enabled: false } }));
+                  setzeEinstellung('slideshow', 'enabled', false);
                   const deleteReq = indexedDB.deleteDatabase(DATA_BASE_NAME);
+                  /* Gewollt geleert: Der Speicher darf das weder als Verlust melden
+                     noch die Bilder aus dem Zustand wieder schreiben. Die Sicherung
+                     bleibt, eine leere Sammlung wird nie gesichert. */
+                  deleteReq.onsuccess = () => {
+                    speicher.zuruecksetzen();
+                    constants._cachedImages = [];
+                    offenerManager?.setImages([]);
+                  };
                   deleteReq.onblocked = () => UI.showToast("Database could not be deleted right away (a connection is still open). Please restart Discord and try again.", { type: 'warning' });
                   deleteReq.onerror = (ev) => { console.error(ev.target?.error); UI.showToast("Failed to delete the database.", { type: 'error' }); };
                 }
@@ -3003,9 +4103,9 @@ module.exports = meta => {
     const lastVal = useRef(value);
     const inputRef = useRef(null);
 
-    const handleChange = useCallback(newVal => { setVal(newVal) }, [setVal]);
+    const handleChange = useCallback(newVal => { setVal(begrenzeEingabe(newVal, restProps.max)) }, [setVal, restProps.max]);
     const handleBlur = useCallback(() => {
-      lastVal.current = !isNaN(Number(val)) ? Math.max(Number(val), restProps.min ?? Number(val)) : lastVal.current;
+      lastVal.current = !isNaN(Number(val)) ? Math.min(Math.max(Number(val), restProps.min ?? Number(val)), restProps.max ?? Infinity) : lastVal.current;
       onChange(lastVal.current);
       setVal(lastVal.current + '');
     }, [val, onChange, lastVal.current, setVal]);
@@ -3020,7 +4120,7 @@ module.exports = meta => {
         if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
           e.preventDefault?.();
           const delta = e.key === 'ArrowUp' ? 1 : -1;
-          setVal(newValue => { newValue = (Number(newValue) + delta).toFixed(Math.ceil(Math.abs(Math.log10(Math.abs(restProps.min ?? 1))))); return Math.max(Number(newValue), restProps.min ?? Number(newValue)) + '' });
+          setVal(newValue => { newValue = (Number(newValue) + delta).toFixed(Math.ceil(Math.abs(Math.log10(Math.abs(restProps.min ?? 1))))); return Math.min(Math.max(Number(newValue), restProps.min ?? Number(newValue)), restProps.max ?? Infinity) + '' });
         }
       }
     }, [setVal]);
@@ -3033,7 +4133,7 @@ module.exports = meta => {
           e.preventDefault?.();
           setVal(oldValue => {
             oldValue = (Number(oldValue) - Math.sign(e.deltaY)).toFixed(Math.ceil(Math.abs(Math.log10(Math.abs(restProps.min ?? 1)))));
-            return Math.max(Number(oldValue), restProps.min ?? Number(oldValue)) + '';
+            return Math.min(Math.max(Number(oldValue), restProps.min ?? Number(oldValue)), restProps.max ?? Infinity) + '';
           });
         }
       }, ctrl);
@@ -3113,371 +4213,285 @@ module.exports = meta => {
     })
   }
 
-  function MenuNumberInput({ value, onChange, defaultValue, ...restProps }) {
-    const [textValue, setTextValue, textStateRef] = useStateWithRef(value + '');
-    const [sliderValue, setSliderValue, sliderStateRef] = useStateWithRef(value);
-    const oldValue = useRef(value);
-    const ID = useId();
-    const sliderRef = useRef(null);
-    const inputRef = useRef(null);
+  /* ==========================================================================
+     EINSTELLUNGSANSICHT IM MANAGER
+     Das Zahnrad oeffnet sie anstelle des Inhalts unter dem Kopf. Sie liest und
+     schreibt ueber settingsStore und setzeEinstellung, ist also dieselbe Quelle
+     wie die Diashow und BetterDiscords Seite.
+     ======================================================================== */
 
-    const handleTextChange = useCallback(newValue => { setTextValue(newValue) }, [setTextValue]);
-    const handleSliderChange = useCallback(newValue => {
-      newValue = Number(newValue.toFixed(restProps.decimals ?? 0));
-      restProps.onSlide?.(newValue);
-      setSliderValue(newValue);
-    }, [setSliderValue, restProps.onSlide]);
-
-    const onTextCommit = useCallback(() => {
-      oldValue.current = !isNaN(Number(textValue)) ? Math.max(Number(textValue), restProps.minValue ?? Number(textValue)) : oldValue.current;
-      setTextValue(oldValue.current + '');
-      setSliderValue(oldValue.current);
-      sliderRef.current?._reactInternals?.stateNode?.setState?.({ value: oldValue.current });
-      onChange(oldValue.current);
-    }, [onChange, setSliderValue, textValue, setTextValue]);
-    const handleKeyDown = useCallback(e => {
-      /* Das Kontextmenue hoert global auf Tastendruecke (Navigation, Schnellsuche).
-         Ohne stopPropagation kommt keine Ziffer im Feld an. Escape bleibt
-         durchlaessig, damit sich das Menue schliessen laesst. */
-      if (e.key !== 'Escape') e.stopPropagation?.();
-
-      e.key === 'Enter' && e.target?.blur?.();
-      if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-          e.preventDefault?.();
-          const delta = (e.key === 'ArrowUp' ? 10 : -10) * (restProps.decimals ? Math.pow(10, -1 * restProps.decimals) : 0.1);
-          setTextValue(val => {
-            val = (Number(val) + delta).toFixed(restProps.decimals ?? 0);
-            return Math.max(Number(val), restProps.minValue ?? Number(val)) + '';
-          });
-        }
-      }
-    }, [setTextValue]);
-    const onSliderCommit = useCallback(newValue => {
-      const fixedValue = Number(newValue.toFixed(restProps.decimals ?? 0));
-      setTextValue(fixedValue + '');
-      onChange(fixedValue)
-    }, [onChange, setTextValue]);
-
-    useEffect(() => {
-      const ctrl = new AbortController();
-
-      inputRef.current?.addEventListener?.('wheel', e => {
-        if (e.deltaY) {
-          const delta = -10 * Math.sign(e.deltaY) * (restProps.decimals ? Math.pow(10, -1 * restProps.decimals) : 0.1);
-          setTextValue(val => {
-            val = (Number(val) + delta).toFixed(restProps.decimals ?? 0);
-            return Math.max(Number(val), restProps.minValue ?? Number(val)) + '';
-          });
-        }
-      }, ctrl);
-      inputRef.current?.addEventListener?.("beforeinput", e => {
-        if (e.data && /[^0-9e\+\-.]+/.test(e.data)) e.preventDefault?.();
-      }, ctrl);
-
-      /* Discords Kontextmenue faengt Maus- und Fokus-Ereignisse ab. React-Handler
-         laufen erst in der Bubble-Phase und damit zu spaet, deshalb Capture-Phase
-         direkt am Feld - sonst laesst sich nicht einmal hineinklicken. */
-      const swallowForMenu = e => e.stopPropagation?.();
-      ['mousedown', 'pointerdown', 'mouseup', 'click', 'focusin', 'focusout', 'keydown', 'keyup', 'keypress']
-        .forEach(type => inputRef.current?.addEventListener?.(type, swallowForMenu, { capture: true, signal: ctrl.signal }));
-
-      inputRef.current?.addEventListener?.('pointerdown', () => {
-        setTimeout(() => inputRef.current?.focus?.(), 0);
-      }, ctrl);
-
-      return () => {
-        ctrl.abort();
-        Number(textStateRef.current) != sliderStateRef.current && onChange(sliderStateRef.current);
-      }
-    }, []);
-
-    const TextInputComponent = ({value, onChange, inputRef, rows, ...props}) => jsx('input', {
-      ref: inputRef,
-      value, onChange: e => onChange(e.target.value),
-      ...props,
-      className: [props.className, 'DynamicBackgrounds-fallbackInput compact'].join(' ')
-    });
-    const MenuSliderControlComponent = constants.nativeUI.MenuSliderControl || (({ initialValue, onValueChange, asValueChanges, minValue, maxValue, disabled, ...props }) => jsx('input', {
-      type: 'range', min: minValue, max: maxValue, defaultValue: initialValue, disabled,
-      onChange: e => { const v = Number(e.target.value); asValueChanges?.(v); onValueChange?.(v); },
-      ...props,
-      className: [props.className, 'DynamicBackgrounds-fallbackSlider'].join(' ')
-    }));
-
-    return jsx('div', {
-      className: [constants.separator?.item, constants.separator?.labelContainer, (restProps.disabled ? constants.separator?.disabled : ''), 'DynamicBackgrounds-menuRow'].join(' '),
-      children: [
-        jsx('div', {
-          className: [constants.textStyles?.defaultColor, 'DynamicBackgrounds-menuRowHead'].join(' '),
-          // Fokus gehoert an den Klick, nicht an den Mauszeiger
-          onMouseDown: e => e.stopPropagation?.(),
-          onClick: e => e.stopPropagation?.(),
-          children: [
-            jsx('label', {
-              htmlFor: ID,
-              children: restProps.label,
-              className: [constants.separator?.label, 'DynamicBackgrounds-menuRowLabel'].join(' '),
-            }),
-            /* Derselbe Knopf wie im Einstellungsfenster. Steht bewusst VOR dem
-               Eingabefeld, damit er beim Ein- und Ausblenden die Zahl nicht
-               seitlich verschiebt. */
-            defaultValue !== undefined && Number(textValue) !== Number(defaultValue)
-              ? jsx('button', {
-                  type: 'button',
-                  className: 'DynamicBackgrounds-ResetButton',
-                  title: 'Reset to default (' + defaultValue + ')',
-                  'aria-label': 'Reset to default',
-                  disabled: restProps.disabled,
-                  onClick: e => {
-                    e.preventDefault?.();
-                    e.stopPropagation?.();
-                    setTextValue(defaultValue + '');
-                    setSliderValue(defaultValue);
-                    sliderRef.current?._reactInternals?.stateNode?.setState?.({ value: defaultValue });
-                    onChange(defaultValue);
-                  },
-                  children: '\u21ba'
-                })
-              : null,
-            jsx(TextInputComponent, {
-              inputRef,
-              value: textValue,
-              rows: 1,
-              className: "DynamicBackgrounds-NumberInput",
-              disabled: restProps.disabled,
-              id: ID,
-              onChange: handleTextChange,
-              onBlur: onTextCommit,
-              onKeyDown: handleKeyDown,
-            }),
-            restProps.suffix ? jsx('span', { children: restProps.suffix }) : null
-          ]
-        }), jsx("div", {
-          children: jsx(MenuSliderControlComponent, {
-            ref: sliderRef,
-            mini: true, className: constants.slider?.slider,
-            disabled: restProps.disabled,
-            initialValue: sliderValue,
-            onValueRender: e => Number(e.toFixed(restProps.decimals ?? 0)) + (restProps.suffix ?? ''),
-            minValue: restProps.minValue,
-            maxValue: restProps.maxValue,
-            onValueChange: onSliderCommit,
-            asValueChanges: handleSliderChange,
-            keyboardStep: restProps.decimals ? Math.pow(10, -1 * restProps.decimals + 1) : 1
-          })
-        })
-      ]
-    })
+  /** Schalter mit Beschriftung und optionaler Notiz. */
+  function SwitchRow({ label, note, checked, onChange, disabled }) {
+    return jsx('div', { className: 'DynamicBackgrounds-row' + (disabled ? ' is-disabled' : '') }, [
+      jsx('div', { key: 't', className: 'DynamicBackgrounds-rowText' }, [
+        jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, label),
+        note ? jsx('span', { key: 'n', className: 'DynamicBackgrounds-rowNote' }, note) : null
+      ]),
+      jsx('button', {
+        key: 's',
+        type: 'button',
+        role: 'switch',
+        'aria-checked': !!checked,
+        'aria-label': label,
+        disabled,
+        className: 'DynamicBackgrounds-switch' + (checked ? ' on' : ''),
+        onClick: () => onChange(!checked)
+      }, jsx('span', { className: 'DynamicBackgrounds-switchKnob' }))
+    ]);
   }
 
-  function InPopoutSettings({ rerender = () => {} }) {
-    const [settings, setSettings] = useSettings();
-    const handleClick = useCallback(e => {
-      const MyContextMenu = ContextMenu.buildMenu([
-        { type: 'separator' },
-        {
-          label: "Enable transition",
-          type: 'toggle',
-          checked: settings.transition.enabled,
-          action: () => {
-            setSettings(prev => ({ ...prev, transition: { ...prev.transition, enabled: !prev.transition.enabled } }));
-            viewTransition.bgContainer()?.style.setProperty('--BgManager-transition-duration', (settings.transition.enabled ? settings.transition.duration ?? 0 : 0) + 'ms');
-          }
-        }, {
-          label: "Transition duration",
-          type: "custom",
-          render: () => jsx(ErrorBoundary, null, jsx(MenuNumberInput, {
-            disabled: !settings.transition.enabled,
-            label: "Transition duration",
-            value: settings.transition.duration,
-            minValue: 0, maxValue: 3000,
-            onChange: newVal => {
-              setSettings(prev => ({ ...prev, transition: { ...prev.transition, duration: Number(newVal) } }));
-              viewTransition.bgContainer()?.style.setProperty('--BgManager-transition-duration', (settings.transition.enabled ? Number(newVal) ?? 0 : 0) + 'ms');
-            },
-            suffix: " ms"
-          })),
-        }, {
-          type: 'group',
-          items: [{
-            label: "Enable slideshow",
-            type: 'toggle',
-            checked: settings.slideshow.enabled,
-            action: () => {
-              setSettings(prev => ({ ...prev, slideshow: { ...prev.slideshow, enabled: !prev.slideshow.enabled } }));
-              settings.slideshow.enabled ? slideShowManager.stop() : slideShowManager.start();
-              rerender(e => [...e]);
-            }
-          }, {
-            label: "Slideshow interval",
-            type: "custom",
-            render: () => jsx(ErrorBoundary, null, jsx(MenuNumberInput, {
-              disabled: !settings.slideshow.enabled,
-              label: "Slideshow interval",
-              value: settings.slideshow.interval / 1000,
-              minValue: 1, maxValue: 600,
-              decimals: 0,
-              onChange: newVal => {
-                const oldValue = settings.slideshow.interval;
-                setSettings(prev => ({ ...prev, slideshow: { ...prev.slideshow, interval: Number(newVal) * 1000 } }));
-                if (oldValue !== newVal * 1000) slideShowManager.start();
-              },
-              suffix: " sec"
-            })),
-          }, {
-            label: "Shuffle order",
-            type: 'toggle',
-            checked: settings.slideshow.shuffle,
-            action: () => setSettings(prev => ({ ...prev, slideshow: { ...prev.slideshow, shuffle: !prev.slideshow.shuffle } }))
-          }]
-        }, { type: 'separator', }, {
-          /* Untermenue statt <select>: ein natives Dropdown wird vom Betriebssystem
-             gezeichnet (kein Theme-Styling moeglich) und schliesst sich, weil das
-             Kontextmenue mousedown abfaengt. */
-          label: 'Transition effect',
-          type: 'submenu',
-          items: Object.entries(transitionTypes).map(([value, label]) => ({
-            label,
-            type: 'radio',
-            checked: (settings.transition.type || 'fade') === value,
-            action: () => {
-              setSettings(prev => ({ ...prev, transition: { ...prev.transition, type: value } }));
-              try { viewTransition.bgContainer()?.setAttribute('data-transition', value); } catch (err) {}
-              try { viewTransition.setProperty?.(); } catch (err) {}
-              try { UI.showToast('Transition: ' + label, { type: 'success' }); } catch (err) {}
-              /* Das Menue wird beim Oeffnen einmal aufgebaut, "checked" ist also eine
-                 Momentaufnahme. Deshalb schliessen statt neu zeichnen. */
-              try { ContextMenu.close(); } catch (err) {}
-            }
-          }))
-        }, {
-          /* Zweite, unabhaengige Auswahl. Der Uebergang bestimmt WIE gewechselt
-             wird, der Dauereffekt liegt permanent auf dem Bild - beides frei
-             kombinierbar. Frueher steckten beide Arten in derselben Liste,
-             weshalb ein "Ken Burns" den Bildwechsel gar nicht beeinflusst hat. */
-          label: 'Ambient effect',
-          type: 'submenu',
-          items: Object.entries(ambientTypes).map(([value, label]) => ({
-            label,
-            type: 'radio',
-            checked: (settings.transition.ambient || 'none') === value,
-            action: () => {
-              setSettings(prev => ({ ...prev, transition: { ...prev.transition, ambient: value } }));
-              try { viewTransition.bgContainer()?.setAttribute('data-ambient', value); } catch (err) {}
-              try { UI.showToast('Ambient effect: ' + label, { type: 'success' }); } catch (err) {}
-              try { ContextMenu.close(); } catch (err) {}
-            }
-          }))
-        }, {
-          label: 'Ambient effect speed',
-          type: "custom",
-          render: () => jsx(ErrorBoundary, null, jsx(MenuNumberInput, {
-            label: "Speed",
-            value: settings.transition.ambientSpeed ?? 100,
-            defaultValue: defaultSettings.transition.ambientSpeed,
-            minValue: 10, maxValue: 600,
-            decimals: 0,
-            onChange: newVal => {
-              setSettings(prev => ({ ...prev, transition: { ...prev.transition, ambientSpeed: newVal } }));
-              applyAmbientSpeed(newVal);
-            },
-            /* onSlide wirkt live beim Ziehen - bewusst nur die CSS-Variable und
-               nicht applyAmbientSpeed: die Keyframes waehrend des Ziehens neu zu
-               schreiben wuerde die laufende Animation staendig neu starten. */
-            onSlide: newVal => viewTransition.bgContainer()?.style.setProperty('--BgManager-ambient-factor', String(100 / (newVal || 100))),
-            suffix: '%'
-          })),
-        }, { type: 'separator' }, {
-          label: 'Dimming',
-          type: "custom",
-          render: () => jsx(ErrorBoundary, null, jsx(MenuNumberInput, {
-            label: "Dimming",
-            value: settings.adjustment.dimming,
-            defaultValue: defaultSettings.adjustment.dimming,
-            minValue: 0, maxValue: 1,
-            decimals: 2,
-            onChange: newVal => {
-              setSettings(prev => ({ ...prev, adjustment: { ...prev.adjustment, dimming: newVal } }));
-              viewTransition.bgContainer()?.style.setProperty('--BgManager-dimming', newVal);
-            },
-            onSlide: newVal => viewTransition.bgContainer()?.style.setProperty('--BgManager-dimming', newVal),
-            suffix: ''
-          })),
-        }, {
-          label: "Blur",
-          type: "custom",
-          render: () => jsx(ErrorBoundary, null, jsx(MenuNumberInput, {
-            label: "Blur",
-            value: settings.adjustment.blur,
-            defaultValue: defaultSettings.adjustment.blur,
-            minValue: 0, maxValue: 100,
-            decimals: 0,
-            onChange: newVal => {
-              setSettings(prev => ({ ...prev, adjustment: { ...prev.adjustment, blur: Math.min(100, Math.max(0, newVal)) } }));
-              viewTransition.bgContainer()?.style.setProperty('--BgManager-blur', Math.min(100, Math.max(0, newVal)) + 'px'); viewTransition.setFxFlags();
-            },
-            onSlide: newVal => { viewTransition.bgContainer()?.style.setProperty('--BgManager-blur', Math.min(100, Math.max(0, newVal)) + 'px'); viewTransition.setFxFlags(); },
-            suffix: ' px'
-          })),
-        }, {
-          label: "Grayscale",
-          type: "custom",
-          render: () => jsx(ErrorBoundary, null, jsx(MenuNumberInput, {
-            label: "Grayscale",
-            value: settings.adjustment.grayscale,
-            defaultValue: defaultSettings.adjustment.grayscale,
-            minValue: 0, maxValue: 100,
-            decimals: 0,
-            onChange: newVal => {
-              setSettings(prev => ({ ...prev, adjustment: { ...prev.adjustment, grayscale: Math.min(100, Math.max(0, newVal)) } }));
-              viewTransition.bgContainer()?.style.setProperty('--BgManager-grayscale', Math.min(100, Math.max(0, newVal)) + '%'); viewTransition.setFxFlags();
-            },
-            onSlide: newVal => { viewTransition.bgContainer()?.style.setProperty('--BgManager-grayscale', Math.min(100, Math.max(0, newVal)) + '%'); viewTransition.setFxFlags(); },
-            suffix: ' %'
-          })),
-        }, {
-          label: "Saturation",
-          type: "custom",
-          render: () => jsx(ErrorBoundary, null, jsx(MenuNumberInput, {
-            label: "Saturation",
-            value: settings.adjustment.saturate,
-            defaultValue: defaultSettings.adjustment.saturate,
-            minValue: 0, maxValue: 300,
-            decimals: 0,
-            onChange: newVal => {
-              setSettings(prev => ({ ...prev, adjustment: { ...prev.adjustment, saturate: Math.min(300, Math.max(0, newVal)) } }));
-              viewTransition.bgContainer()?.style.setProperty('--BgManager-saturation', Math.min(300, Math.max(0, newVal)) + '%'); viewTransition.setFxFlags();
-            },
-            onSlide: newVal => { viewTransition.bgContainer()?.style.setProperty('--BgManager-saturation', Math.min(300, Math.max(0, newVal)) + '%'); viewTransition.setFxFlags(); },
-            suffix: ' %'
-          })),
-        }, {
-          label: "Contrast",
-          type: "custom",
-          render: () => jsx(ErrorBoundary, null, jsx(MenuNumberInput, {
-            label: "Contrast",
-            value: settings.adjustment.contrast,
-            defaultValue: defaultSettings.adjustment.contrast,
-            minValue: 0, maxValue: 300,
-            decimals: 0,
-            onChange: newVal => {
-              setSettings(prev => ({ ...prev, adjustment: { ...prev.adjustment, contrast: Math.min(300, Math.max(0, newVal)) } }));
-              viewTransition.bgContainer()?.style.setProperty('--BgManager-contrast', Math.min(300, Math.max(0, newVal)) + '%'); viewTransition.setFxFlags();
-            },
-            onSlide: newVal => { viewTransition.bgContainer()?.style.setProperty('--BgManager-contrast', Math.min(300, Math.max(0, newVal)) + '%'); viewTransition.setFxFlags(); },
-            suffix: ' %'
-          })),
-        }
-      ]);
-      ContextMenu.open(e, MyContextMenu);
-    }, [settings]);
+  /* Regler mit Zahlenfeld. Beim Ziehen wirkt onLive sofort (nur anzeigen), gespeichert
+     wird einmal nach einer kurzen Pause, beim Loslassen im Feld und beim Verlassen der
+     Ansicht, damit nicht jeder Zwischenschritt auf die Platte geschrieben wird. */
+  function SliderRow({ label, value, min, max, step = 1, suffix = '', disabled, onLive, onCommit }) {
+    const nachkomma = (String(step).split('.')[1] || '').length;
+    const runde = v => Number(Math.min(max, Math.max(min, v)).toFixed(nachkomma));
+    const [live, setLive] = useState(value);
+    const [text, setText] = useState(String(value));
+    const timer = useRef(0);
+    const offen = useRef(null);   // Wert, der noch nicht gespeichert ist
+    const commitRef = useRef(onCommit);
+    commitRef.current = onCommit;
+    const speichere = useCallback(() => {
+      clearTimeout(timer.current);
+      timer.current = 0;
+      if (offen.current === null) return;
+      const v = offen.current;
+      offen.current = null;
+      commitRef.current(v);
+    }, []);
+    // Ein Wert von aussen (Zuruecksetzen, andere Oberflaeche) gilt, solange hier nichts offen ist.
+    useEffect(() => {
+      if (offen.current !== null) return;
+      setLive(value);
+      setText(String(value));
+    }, [value]);
+    useEffect(() => speichere, []);
+    const setze = v => {
+      v = runde(v);
+      setLive(v);
+      setText(String(v));
+      onLive?.(v);
+      offen.current = v;
+      clearTimeout(timer.current);
+      timer.current = setTimeout(speichere, 300);
+    };
+    const uebernimmText = () => {
+      const n = text.trim() === '' ? NaN : Number(text);
+      if (Number.isFinite(n)) { setze(n); speichere(); } else setText(String(live));
+    };
+    const anteil = max > min ? (live - min) / (max - min) * 100 : 0;
+    return jsx('div', { className: 'DynamicBackgrounds-row slider' + (disabled ? ' is-disabled' : '') }, [
+      jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, label),
+      jsx('input', {
+        key: 'r',
+        type: 'range',
+        className: 'DynamicBackgrounds-range',
+        'aria-label': label,
+        min, max, step, disabled,
+        value: live,
+        style: { '--fill': anteil + '%' },
+        onChange: e => setze(Number(e.target.value)),
+        onPointerUp: speichere,
+        onBlur: speichere
+      }),
+      jsx('span', { key: 'v', className: 'DynamicBackgrounds-rowValue' }, [
+        jsx('input', {
+          key: 'i',
+          type: 'number',
+          className: 'DynamicBackgrounds-numField',
+          'aria-label': label + ' value',
+          min, max, step, disabled,
+          value: text,
+          onChange: e => setText(e.target.value),
+          onBlur: uebernimmText,
+          onKeyDown: e => { if (e.key === 'Enter') e.target.blur(); }
+        }),
+        suffix ? jsx('span', { key: 's', className: 'DynamicBackgrounds-rowUnit' }, suffix.trim()) : null
+      ])
+    ]);
+  }
 
-    return jsx(BarButton, {
-      label: 'Open Settings',
-      path: BAR_ICONS.gear,
-      onClick: handleClick
-    })
+  /** Ein Bereich der Ansicht mit eigenem Zuruecksetzen auf die Voreinstellung. */
+  function SettingsSection({ id, title, hint, bereich, settings, children }) {
+    const geaendert = bereichGeaendert(settings, bereich, defaultSettings);
+    return jsx('section', { className: 'DynamicBackgrounds-settingsSection', 'aria-labelledby': 'DynamicBackgrounds-sec-' + id }, [
+      jsx('header', { key: 'h', className: 'DynamicBackgrounds-sectionHead' }, [
+        jsx('h3', { key: 't', id: 'DynamicBackgrounds-sec-' + id, className: 'DynamicBackgrounds-sectionTitle' }, title),
+        jsx('button', {
+          key: 'r',
+          type: 'button',
+          className: 'DynamicBackgrounds-sectionReset',
+          disabled: !geaendert,
+          title: geaendert ? 'Reset this section to its defaults' : 'Already at the defaults',
+          'aria-label': 'Reset ' + title + ' to defaults',
+          onClick: () => setzeBereichZurueck(bereich)
+        }, [
+          jsx('span', { key: 'i', 'aria-hidden': 'true' }, '↺'),
+          jsx('span', { key: 't' }, 'Reset')
+        ])
+      ]),
+      hint ? jsx('p', { key: 'p', className: 'DynamicBackgrounds-sectionHint' }, hint) : null,
+      jsx('div', { key: 'b', className: 'DynamicBackgrounds-sectionBody' }, children)
+    ]);
+  }
+
+  /* Kachel mit kleiner Vorschau. Die Vorschau steht im Ruhezustand und laeuft,
+     solange die Maus ueber der Kachel liegt, der Fokus per Tastatur darauf steht
+     oder die Kachel gerade gewaehlt wurde (dann einmal kurz). Die Bewegung
+     steckt im CSS, hier wird nur der Zustand als Klasse gesetzt. */
+  function EffectTile({ kind, name, label, selected, onSelect }) {
+    const [frisch, setFrisch] = useState(false);
+    const [fokus, setFokus] = useState(false);
+    // Zaehlt hoch, wenn die Wahl ausgespielt ist; ein neues Vorschauelement steht wieder auf dem Ruhebild.
+    const [lauf, setLauf] = useState(0);
+    const timer = useRef(0);
+    useEffect(() => () => clearTimeout(timer.current), []);
+    const waehle = () => {
+      onSelect(name);
+      setFrisch(true);
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => { setFrisch(false); setLauf(n => n + 1); }, 2000);
+    };
+    const an = frisch || fokus;
+    let vorschau;
+    if (kind === 'hover' && name !== HOVER_RANDOM) {
+      // Derselbe Aufbau wie ein echter Stapel, damit die Regeln der Hover-Effekte dieselben sind.
+      vorschau = jsx('div', { className: 'DynamicBackgrounds-categoryStack DynamicBackgrounds-fxStack' + (an ? ' is-fresh' : ''), 'data-hover': name, style: { '--n': 3 } },
+        jsx('div', { className: 'DynamicBackgrounds-stackFan' },
+          [2, 1, 0].map(d => jsx('div', { key: d, className: 'DynamicBackgrounds-stackCard DynamicBackgrounds-fxCard d' + d, style: { '--depth': d } }))));
+    } else if (kind === 'hover') {
+      vorschau = jsx('span', { className: 'DynamicBackgrounds-fxDice', 'aria-hidden': 'true' },
+        jsx('svg', { width: 34, height: 34, viewBox: '0 0 24 24', fill: 'currentColor' },
+          jsx('path', { d: 'M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2zm3 4a1.4 1.4 0 100 2.8A1.4 1.4 0 008 7zm8 0a1.4 1.4 0 100 2.8A1.4 1.4 0 0016 7zm-4 4.6a1.4 1.4 0 100 2.8 1.4 1.4 0 000-2.8zM8 14.2a1.4 1.4 0 100 2.8 1.4 1.4 0 000-2.8zm8 0a1.4 1.4 0 100 2.8 1.4 1.4 0 000-2.8z' })));
+    } else if (kind === 'transition') {
+      vorschau = [jsx('span', { key: 'a', className: 'DynamicBackgrounds-pv a' }), jsx('span', { key: 'b', className: 'DynamicBackgrounds-pv b' })];
+    } else {
+      vorschau = [jsx('span', { key: 'a', className: 'DynamicBackgrounds-pv a' }), name === 'none' ? null : jsx('span', { key: 'o', className: 'DynamicBackgrounds-pv over' })];
+    }
+    return jsx('button', {
+      type: 'button',
+      role: 'radio',
+      'aria-checked': !!selected,
+      className: 'DynamicBackgrounds-fxTile' + (selected ? ' on' : '') + (frisch ? ' is-fresh' : ''),
+      'data-kind': kind,
+      'data-fx': name,
+      onClick: waehle,
+      onFocus: e => setFokus(!!e.target.matches?.(':focus-visible')),
+      onBlur: () => setFokus(false)
+    }, [
+      jsx('span', {
+        key: 's' + (kind === 'hover' ? '' : lauf),
+        className: 'DynamicBackgrounds-fxStage',
+        // Name der Keyframes der Vorschau; Dauereffekte animieren das Bild (pv) oder die Ueberlagerung (pvo).
+        style: kind === 'transition' ? { '--pv': 'DynamicBackgrounds-pv-' + name }
+          : kind === 'ambient' ? {
+              '--pv': ['kenburns', 'drift', 'pulse', 'glitch'].includes(name) ? 'DynamicBackgrounds-pva-' + name : 'none',
+              '--pvo': ['grain', 'scanlines'].includes(name) ? 'DynamicBackgrounds-pva-' + name : 'none'
+            }
+          : undefined
+      }, vorschau),
+      jsx('span', { key: 'l', className: 'DynamicBackgrounds-fxLabel' }, label),
+      selected ? jsx('svg', { key: 'c', className: 'DynamicBackgrounds-fxCheck', width: 16, height: 16, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, jsx('path', { d: BAR_ICONS.check })) : null
+    ]);
+  }
+
+  function EffectGrid({ label, kind, effects, value, onSelect }) {
+    return jsx('div', { className: 'DynamicBackgrounds-fxGrid', role: 'radiogroup', 'aria-label': label },
+      effects.map(([name, text]) => jsx(EffectTile, { key: name, kind, name, label: text, selected: value === name, onSelect })));
+  }
+
+  function SettingsView({ categories, onBack }) {
+    const [settings] = useSettings();
+    const tr = settings.transition || {};
+    const sl = settings.slideshow || {};
+    const adj = settings.adjustment || {};
+    const filter = diashowKategorien(sl);
+
+    // Esc geht einen Schritt zurueck; das Schliessen des Managers ueberspringt es, solange diese Ansicht offen ist.
+    useEffect(() => {
+      const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); onBack(); } };
+      document.addEventListener('keydown', onKey);
+      return () => document.removeEventListener('keydown', onKey);
+    }, [onBack]);
+
+    const regler = (schluessel, label) => {
+      const a = ANPASSUNGEN[schluessel];
+      return jsx(SliderRow, {
+        key: schluessel,
+        label,
+        value: adj[schluessel] ?? defaultSettings.adjustment[schluessel],
+        min: a.min, max: a.max, step: a.nachkomma ? Math.pow(10, -a.nachkomma) : 1,
+        suffix: a.einheit ? ' ' + a.einheit : '',
+        onLive: v => zeigeAnpassung(schluessel, v),
+        onCommit: v => setzeEinstellung('adjustment', schluessel, v)
+      });
+    };
+    const kategorienChip = (key, text, aktiv, onClick) => jsx('button', {
+      key, type: 'button', 'aria-pressed': aktiv,
+      className: 'DynamicBackgrounds-filterChip' + (aktiv ? ' active' : ''),
+      onClick
+    }, text);
+
+    return jsx('div', { className: 'DynamicBackgrounds-settingsView' }, [
+      jsx('div', { key: 'top', className: 'DynamicBackgrounds-settingsTop' }, [
+        jsx('button', {
+          key: 'back',
+          type: 'button',
+          className: 'DynamicBackgrounds-chip back',
+          title: 'Back to the collection',
+          onClick: onBack
+        }, [
+          jsx('svg', { key: 'i', width: 16, height: 16, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, jsx('path', { d: BAR_ICONS.back })),
+          jsx('span', { key: 't' }, 'Back')
+        ]),
+        jsx('h2', { key: 'h', className: 'DynamicBackgrounds-settingsHeading' }, 'Settings')
+      ]),
+      jsx('div', { key: 'body', className: ['DynamicBackgrounds-settingsBody', constants.scrollbar?.thin].filter(Boolean).join(' ') }, [
+        jsx(SettingsSection, { key: 'playback', id: 'playback', title: 'Playback', bereich: 'playback', settings }, [
+          jsx(SwitchRow, { key: 'on', label: 'Slideshow', note: 'Changes the background on its own.', checked: !!sl.enabled, onChange: v => setzeEinstellung('slideshow', 'enabled', v) }),
+          jsx(SliderRow, { key: 'int', label: 'Interval', value: (sl.interval ?? defaultSettings.slideshow.interval) / 1000, min: 1, max: 600, suffix: ' s', onCommit: v => setzeEinstellung('slideshow', 'interval', v * 1000) }),
+          jsx(SwitchRow, { key: 'shuf', label: 'Shuffle', note: 'Picks random images instead of following the collection order.', checked: !!sl.shuffle, onChange: v => setzeEinstellung('slideshow', 'shuffle', v) }),
+          jsx(SwitchRow, { key: 'fav', label: 'Favorites only', note: 'Uses all images while none is marked as favorite.', checked: !!sl.favoritesOnly, onChange: v => setzeEinstellung('slideshow', 'favoritesOnly', v) }),
+          jsx('div', { key: 'cat', className: 'DynamicBackgrounds-row stacked' }, [
+            jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, 'Categories used'),
+            jsx('div', { key: 'c', className: 'DynamicBackgrounds-filterChips' }, [
+              kategorienChip('all', 'All categories', !filter.length, () => setzeKategorienFilter([])),
+              ...[...categories].sort(vergleicheKategorien).map(cat => kategorienChip(cat, cat, filter.includes(cat),
+                () => setzeKategorienFilter(filter.includes(cat) ? filter.filter(c => c !== cat) : [...filter, cat])))
+            ])
+          ])
+        ]),
+        jsx(SettingsSection, { key: 'transition', id: 'transition', title: 'Transition', hint: 'How the background changes from one image to the next.', bereich: 'transition', settings }, [
+          jsx(SwitchRow, { key: 'on', label: 'Animate image changes', checked: !!tr.enabled, onChange: v => setzeEinstellung('transition', 'enabled', v) }),
+          jsx(SliderRow, { key: 'dur', label: 'Duration', value: tr.duration ?? defaultSettings.transition.duration, min: 0, max: 3000, step: 50, suffix: ' ms', disabled: !tr.enabled, onCommit: v => setzeEinstellung('transition', 'duration', v) }),
+          jsx(EffectGrid, { key: 'fx', label: 'Transition effect', kind: 'transition', effects: Object.entries(transitionTypes), value: tr.type || 'fade', onSelect: n => setzeEinstellung('transition', 'type', n) })
+        ]),
+        jsx(SettingsSection, { key: 'ambient', id: 'ambient', title: 'Ambient', hint: 'Slow motion that stays on the image. It works with every transition, even when transitions are off.', bereich: 'ambient', settings }, [
+          jsx(EffectGrid, { key: 'fx', label: 'Ambient effect', kind: 'ambient', effects: Object.entries(ambientTypes), value: tr.ambient || 'none', onSelect: n => setzeEinstellung('transition', 'ambient', n) }),
+          jsx(SliderRow, {
+            key: 'speed', label: 'Speed', value: tr.ambientSpeed ?? defaultSettings.transition.ambientSpeed, min: 10, max: 600, step: 5, suffix: ' %',
+            disabled: (tr.ambient || 'none') === 'none',
+            /* Beim Ziehen nur die CSS-Variable: Die Keyframes des Glitch-Effekts neu zu
+               schreiben wuerde die laufende Animation ununterbrochen neu starten. */
+            onLive: v => viewTransition.bgContainer()?.style.setProperty('--BgManager-ambient-factor', String(100 / (v || 100))),
+            onCommit: v => setzeEinstellung('transition', 'ambientSpeed', v)
+          })
+        ]),
+        jsx(SettingsSection, { key: 'image', id: 'image', title: 'Image', hint: 'Position only moves the image where it is larger than the screen.', bereich: 'image', settings }, [
+          regler('dimming', 'Dimming'),
+          regler('blur', 'Blur'),
+          regler('grayscale', 'Grayscale'),
+          regler('saturate', 'Saturation'),
+          regler('contrast', 'Contrast'),
+          regler('xPosition', 'Position X'),
+          regler('yPosition', 'Position Y')
+        ]),
+        jsx(SettingsSection, { key: 'hover', id: 'hover', title: 'Category hover', hint: 'What a category stack does when the mouse moves over it. Random gives every category its own effect until the manager is closed.', bereich: 'hover', settings }, [
+          jsx(EffectGrid, { key: 'fx', label: 'Category hover effect', kind: 'hover', effects: [...Object.entries(hoverEffects), [HOVER_RANDOM, 'Random']], value: settings.hoverEffect || HOVER_STANDARD, onSelect: n => setzeEinstellung(null, 'hoverEffect', n) })
+        ])
+      ])
+    ]);
   }
 
   // Patching functions
@@ -3507,10 +4521,10 @@ module.exports = meta => {
             } else if ((embed = context.message.embeds?.find(e => e.image?.url === context.target.href))) {
               // linked image
               menu.props.children.props.children.splice(-1, 0, BuildMenuItem(embed.image.proxyURL))
-            } else if ((embed = context.message.messageSnapshots[0].message.embeds?.find(e => e.image?.url === context.target.href))) {
-              // forwarded linked image
+            } else if ((embed = context.message.messageSnapshots?.[0]?.message?.embeds?.find(e => e.image?.url === context.target.href))) {
+              // forwarded linked image (messageSnapshots gibt es nur bei weitergeleiteten Nachrichten, sonst fehlt es)
               menu.props.children.props.children.splice(-1, 0, BuildMenuItem(embed.image.proxyURL))
-            } else if ((embed = context.message.messageSnapshots[0].message.attachments?.find(e => e.url === context.target.href))) {
+            } else if ((embed = context.message.messageSnapshots?.[0]?.message?.attachments?.find(e => e.url === context.target.href))) {
               // forwarded uploaded image
               menu.props.children.props.children.splice(-1, 0, BuildMenuItem(embed.proxy_url))
             }
@@ -3542,15 +4556,11 @@ module.exports = meta => {
             if (!response.ok) throw new Error(response.status);
             if (!response.headers.get('Content-Type').startsWith('image/')) throw new Error('Item is not an image.');
             const blub = await response.blob();
-            const thumb = await makeThumb(blub);
-            const image = new Image();
-            image.onload = () => setImageFromIDB(storedImages => {
-              storedImages.push({ id: naechsteId(storedImages), image: blub, thumb, width: image.width, height: image.height, selected: false, src: null });
-              clearObjectURL(image);
-              UI.showToast("Successfully added to DynamicBackgrounds", { type: 'success' });
-            });
-            image.onerror = () => clearObjectURL(image);
-            setObjectURL(image, blub);
+            // Derselbe Weg wie beim Hinzufuegen im Manager; mit dem Namen aus der Adresse als Originalname.
+            let datei = blub;
+            try { datei = new File([blub], decodeURIComponent(new URL(mediaURL).pathname.split('/').pop() || 'image'), { type: blub.type }); } catch (e) { /* ohne Namen weiter */ }
+            if (await handleFileTransfer(datei)) UI.showToast("Successfully added to DynamicBackgrounds", { type: 'success' });
+            else UI.showToast("Could not add. The image could not be read or the collection is not loaded.", { type: 'error' });
           } catch (err) {
             console.error('Status ', err)
             UI.showToast("Could not add. Status " + err, { type: 'error' });
@@ -3618,22 +4628,9 @@ module.exports = meta => {
     clearTimeout(updateTimer);
     updateTimer = null;
 
-    let db;
-    // On unmount, check if there are any selected images inside the database, and if so, revoke the URL and remove URL from the database.
-    openDB('images').then(database => {
-      db = database;
-      return getAllItems(db, 'images');
-    }).then(storedItems => {
-      storedItems.forEach(e => {
-        clearObjectURL(e);
-        e.src = null;
-      });
-      saveItems(db, 'images', storedItems, storedItems);
-    }).catch(err => {
-      console.error('Error opening database:', err);
-    }).finally(() => {
-      db?.close();
-    });
+    pluginLaeuft = false;
+    // Ein geplanter Lauf der Sicherung faellt weg; beim naechsten Start gleicht sie sich mit der Sammlung ab.
+    sicherung.stopp();
     // destroy any slideshows, mutation observer and image containers
     slideShowManager.stop();
     themeObserver.stop();
@@ -3656,10 +4653,8 @@ module.exports = meta => {
     letzteAccentQuelle = null;
     /* Zwischengespeicherte Zustaende freigeben. _cachedImages haelt sonst alle
        Bilddaten im Speicher, obwohl das Plugin aus ist. */
-    constants._cachedImages?.forEach(releaseSlideSrc);
+    constants._cachedImages?.forEach(e => { releaseSlideSrc(e); clearObjectURL(e); });
     constants._cachedImages = null;
-    constants._slideshowFavoritesOnly = null;
-    constants._slideshowCategoryFilters = null;
   }
 
   /* ---- Eingebauter ZIP-Schreiber ----
@@ -3694,6 +4689,8 @@ module.exports = meta => {
     const central = [];    // Eintraege des Zentralverzeichnisses
     let offset = 0;
 
+    if (entries.length > ZIP_MAX_EINTRAEGE) throw new Error('A ZIP file without ZIP64 holds at most ' + ZIP_MAX_EINTRAEGE + ' entries');
+
     // MS-DOS-Zeitstempel der aktuellen Zeit
     const now = new Date();
     const dosTime = ((now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() / 2)) & 0xFFFF;
@@ -3702,6 +4699,9 @@ module.exports = meta => {
     for (const entry of entries) {
       const nameBytes = encoder.encode(entry.name);
       const data = entry.data;
+      // Groesse und Position stehen als 32 Bit im Kopf; ein groesserer Wert wuerde abgeschnitten und die Datei waere kaputt.
+      if (data.length > ZIP_MAX_BYTES || offset + 30 + nameBytes.length + data.length > ZIP_MAX_BYTES)
+        throw new Error('The export is larger than 4 GiB, which the ZIP format used here cannot hold');
       const crc = crc32(data);
 
       const local = new DataView(new ArrayBuffer(30));
@@ -3885,12 +4885,11 @@ module.exports = meta => {
 
 /* Feste Farben, keine var(--background-*): das Plugin setzt Discords
    Hintergrundvariablen auf transparent, ein Rueckfallwert greift dann nicht.
-   Ein Theme darf diese Variablen am Wurzelelement ueberschreiben. Die
-   Einstellungsseite und das Menue am Zahnrad liegen ausserhalb des Managers
-   und bekommen sie an ihrer eigenen Wurzel. */
+   Ein Theme darf diese Variablen am Wurzelelement ueberschreiben. BetterDiscords
+   Einstellungsseite liegt ausserhalb des Managers und bekommt sie an ihrer
+   eigenen Wurzel. */
 .DynamicBackgrounds-popoutWrap,
-.DynamicBackgrounds-settings,
-.DynamicBackgrounds-menuRow {
+.DynamicBackgrounds-settings {
   --dbm-surface: hsl(232 24% 7%);
   --dbm-surface-raised: hsl(232 20% 11%);
   --dbm-surface-hover: hsl(232 18% 15%);
@@ -4539,9 +5538,21 @@ module.exports = meta => {
   cursor: pointer;
   transition: transform var(--dbm-dur) var(--dbm-ease-spring), background-color var(--dbm-dur-fast) ease;
 }
+.DynamicBackgrounds-chip svg { flex: none; }
 .DynamicBackgrounds-chip:hover {
   background: var(--dbm-surface-hover);
   transform: translateX(-2px);
+}
+/* Loeschen: am rechten Rand, im Ruhezustand neutral, rot erst beim Ueberfahren
+   (feste Farben wie beim Loeschknopf der Kachel). */
+.DynamicBackgrounds-chip.delete {
+  margin-left: auto;
+}
+.DynamicBackgrounds-chip.delete:hover,
+.DynamicBackgrounds-chip.delete:focus-visible {
+  background: #c62828;
+  color: #fff;
+  transform: none;
 }
 
 .DynamicBackgrounds-categoryBar {
@@ -4568,13 +5579,6 @@ module.exports = meta => {
 .DynamicBackgrounds-categoryButton:hover {
   background: var(--dbm-surface-hover);
   transform: scale(1.1);
-}
-.DynamicBackgrounds-categoryButton.delete {
-  background: #c62828;
-  color: #fff;
-}
-.DynamicBackgrounds-categoryButton.delete:hover {
-  background: #d15353;
 }
 .DynamicBackgrounds-categoryInputRow {
   display: flex;
@@ -5004,24 +6008,108 @@ module.exports = meta => {
               0 0 16px 0 color-mix(in srgb, var(--dbm-accent) 30%, transparent);
 }
 
-/* Die Kategorie, aus der das aktuell laufende Bild stammt. Beantwortet auf
-   der Uebersicht die Frage "wo laeuft es gerade her?", ohne ein einziges
-   zusaetzliches Bedienelement. */
-.DynamicBackgrounds-categoryStack.has-active .DynamicBackgrounds-categoryName::after {
-  content: '';
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-left: 7px;
-  vertical-align: middle;
-  border-radius: 50%;
-  background: var(--dbm-accent);
-  box-shadow: 0 0 8px 1px color-mix(in srgb, var(--dbm-accent) 60%, transparent);
+/* Die Kategorie, aus der das aktuell laufende Bild stammt: Rahmen in der
+   Akzentfarbe und die Marke "Now" auf der obersten Karte, wie bei der Kachel
+   in der Kategorie. Der Rahmen liegt als eigenes Element ueber der Karte (190x120,
+   52px ueber dem Boden des Faechers) und blendet erst ein, wenn die Karten
+   nachgerueckt sind. */
+.DynamicBackgrounds-stackNow {
+  position: absolute;
+  left: 50%;
+  bottom: 52px;
+  z-index: 450;
+  width: 190px;
+  height: 120px;
+  margin-left: -95px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  outline: 2px solid var(--dbm-accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 14px 1px color-mix(in srgb, var(--dbm-accent) 35%, transparent);
+  pointer-events: none;
+  animation: DynamicBackgrounds-stackNowIn var(--dbm-dur) var(--dbm-ease-out) 320ms backwards;
+}
+@keyframes DynamicBackgrounds-stackNowIn {
+  from { opacity: 0; transform: scale(1.05); }
 }
 
-.DynamicBackgrounds-categoryStack.has-active img:last-of-type {
-  outline: 1px solid rgba(255, 255, 255, 0.30);
-  outline-offset: -1px;
+/* HOVER-EFFEKTE DER STAPEL
+   Jeder Stapel traegt data-hover mit dem Namen seines Effekts. shuffle macht das
+   Skript (die Karten rotieren), die uebrigen sind reines CSS und bewegen nur
+   transform und opacity. translate, rotate und scale sind eigene Eigenschaften
+   und kommen zum Inline-transform der Karte dazu, ohne es zu ueberschreiben. Die
+   Regeln stehen unter :hover; :is(:hover, .is-fresh) laesst die Vorschau in den
+   Einstellungen denselben Zustand ohne Maus zeigen. --depth steht je Karte inline
+   (0 ist die oberste), --n je Stapel. Der Now-Rahmen geht als oberste Karte mit,
+   sonst bliebe er stehen, wenn sich die Karte bewegt. Im Ruhezustand laeuft nichts. */
+.DynamicBackgrounds-stackCard,
+.DynamicBackgrounds-stackNow {
+  /* spread: -1 bis 1 ueber den Stapel (mittig 0); top: 1 nur fuer die oberste Karte */
+  --spread: calc((var(--n, 3) - 1) / 2 - var(--depth, 0));
+  --top: clamp(0, calc(1 - var(--depth, 0)), 1);
+  --hv-dur: 480ms;
+  --hv-ease: var(--dbm-ease-spring);
+  --hv-delay: 0ms;
+}
+.DynamicBackgrounds-stackNow {
+  --depth: 0;
+  transition: translate var(--hv-dur) var(--hv-ease) var(--hv-delay), rotate var(--hv-dur) var(--hv-ease) var(--hv-delay), scale var(--hv-dur) var(--hv-ease) var(--hv-delay);
+}
+
+/* Fan out: Die Karten spreizen sich wie ein Faecher, die oberste nach rechts. */
+.DynamicBackgrounds-categoryStack[data-hover="fan"]:is(:hover, .is-fresh) :is(.DynamicBackgrounds-stackCard:not(.is-queued), .DynamicBackgrounds-stackNow) {
+  rotate: calc(var(--spread) * 14deg);
+  translate: calc(var(--spread) * 10px + 4px) 0;
+  --hv-delay: calc(var(--depth) * 30ms);
+}
+
+/* Peek: Die oberste Karte rutscht nach unten rechts und gibt den Blick auf die dahinter frei. */
+.DynamicBackgrounds-categoryStack[data-hover="peek"]:is(:hover, .is-fresh) :is(.DynamicBackgrounds-stackCard:not(.is-queued), .DynamicBackgrounds-stackNow) {
+  rotate: calc(var(--top) * 4deg);
+  translate: calc(var(--top) * 26px) calc(var(--top) * 38px);
+}
+
+/* Spotlight: Die oberste Karte tritt vor und waechst, die uebrigen weichen zurueck. */
+.DynamicBackgrounds-categoryStack[data-hover="spotlight"]:is(:hover, .is-fresh) :is(.DynamicBackgrounds-stackCard:not(.is-queued), .DynamicBackgrounds-stackNow) {
+  scale: calc(0.94 + var(--top) * 0.15);
+  translate: calc(var(--top) * 4px - 4px) calc(4px - var(--top) * 14px);
+}
+
+/* Hop: Die Karten huepfen nacheinander, die hinterste zuerst, und landen wieder. */
+.DynamicBackgrounds-categoryStack[data-hover="hop"]:is(:hover, .is-fresh) .DynamicBackgrounds-stackCard:not(.is-queued) {
+  animation: DynamicBackgrounds-hop 560ms var(--dbm-ease-out) calc((var(--n, 3) - 1 - var(--depth)) * 70ms);
+}
+/* Der Rahmen behaelt seine Einblendung in der Liste, sonst startete sie neu. */
+.DynamicBackgrounds-categoryStack[data-hover="hop"]:is(:hover, .is-fresh) .DynamicBackgrounds-stackNow {
+  animation: DynamicBackgrounds-stackNowIn var(--dbm-dur) var(--dbm-ease-out) 320ms backwards,
+             DynamicBackgrounds-hop 560ms var(--dbm-ease-out) calc((var(--n, 3) - 1) * 70ms);
+}
+@keyframes DynamicBackgrounds-hop {
+  0%   { translate: 0 0; animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1); }
+  36%  { translate: 0 -14px; animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.5); }
+  70%  { translate: 0 3px; animation-timing-function: ease-out; }
+  100% { translate: 0 0; }
+}
+
+/* Jelly: Der ganze Stapel wird gestaucht und gedehnt und schwingt aus. */
+.DynamicBackgrounds-categoryStack[data-hover="jelly"]:is(:hover, .is-fresh) > .DynamicBackgrounds-stackFan {
+  animation: DynamicBackgrounds-jelly 780ms var(--dbm-ease-out);
+}
+@keyframes DynamicBackgrounds-jelly {
+  0%, 100% { scale: 1 1; }
+  16%      { scale: 1.1 0.88; }
+  34%      { scale: 0.94 1.08; }
+  52%      { scale: 1.04 0.97; }
+  72%      { scale: 0.99 1.01; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .DynamicBackgrounds-categoryStack[data-hover] :is(.DynamicBackgrounds-stackCard, .DynamicBackgrounds-stackNow, .DynamicBackgrounds-stackFan) {
+    translate: none !important;
+    rotate: none !important;
+    scale: none !important;
+    animation: none !important;
+  }
 }
 
 /* Make stacks keyboard-focusable and show label on focus */
@@ -5359,7 +6447,8 @@ module.exports = meta => {
   .DynamicBackgrounds-emptyCards > span,
   .DynamicBackgrounds-emptyButton,
   .DynamicBackgrounds-imageData { transition: none; }
-  .DynamicBackgrounds-imageSkeleton::after { animation: none; }
+  .DynamicBackgrounds-imageSkeleton::after,
+  .DynamicBackgrounds-stackNow { animation: none; }
   .DynamicBackgrounds-quickMenu,
   .DynamicBackgrounds-dropOverlay.on .DynamicBackgrounds-dropFrame rect,
   .DynamicBackgrounds-dropOverlay.on .DynamicBackgrounds-dropPlus { animation: none; }
@@ -5483,7 +6572,7 @@ module.exports = meta => {
 }
 
 /* ==========================================================================
-   EINSTELLUNGEN (Einstellungsseite und Menue am Zahnrad)
+   EINSTELLUNGEN (BetterDiscords Einstellungsseite und die Ansicht im Manager)
    ======================================================================== */
 
 .DynamicBackgrounds-ResetButton {
@@ -5654,22 +6743,361 @@ input.DynamicBackgrounds-fallbackSlider {
   outline-offset: 2px;
 }
 
-/* Zeile mit Regler im Menue am Zahnrad. */
-.DynamicBackgrounds-menuRow.DynamicBackgrounds-menuRow {
-  display: grid;
-  gap: 0.5rem;
-  max-width: 16rem;
-}
-.DynamicBackgrounds-menuRowHead {
+/* Einstellungsansicht im Manager: Bereiche als dunkle Karten, Regler und Kacheln
+   in der Akzentfarbe. Wie der Rest des Managers steht sie im Ruhezustand still. */
+.DynamicBackgrounds-settingsView {
   display: flex;
-  gap: 0.25rem;
-  align-items: center;
+  flex-direction: column;
+  min-height: 0;
+  animation: DynamicBackgrounds-rise 320ms var(--dbm-ease-out) backwards;
 }
-.DynamicBackgrounds-menuRow .DynamicBackgrounds-menuRowLabel {
-  margin-right: auto;
-  padding-right: 0.75rem;
+.DynamicBackgrounds-settingsTop {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 4px 12px 12px 2px;
+}
+.DynamicBackgrounds-settingsHeading {
+  margin: 0;
+  color: var(--dbm-text);
+  font-size: 17px;
+  font-weight: 800;
+}
+.DynamicBackgrounds-settingsBody {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-sizing: border-box;
+  max-height: min(calc(100vh - 216px), 64vh);
+  overflow-y: auto;
+  padding: 2px 12px 12px 2px;
+}
+.DynamicBackgrounds-settingsSection {
+  padding: 14px 16px 16px;
+  border-radius: var(--dbm-radius-md);
+  background: var(--dbm-surface-raised);
+  box-shadow: inset 0 0 0 1px var(--dbm-line);
+}
+.DynamicBackgrounds-sectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.DynamicBackgrounds-sectionTitle {
+  margin: 0;
+  color: var(--dbm-accent);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.DynamicBackgrounds-sectionHint {
+  margin: 6px 0 0;
+  color: var(--dbm-text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.DynamicBackgrounds-sectionBody {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 14px;
+}
+.DynamicBackgrounds-sectionReset {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border: 0;
+  border-radius: var(--dbm-radius-full);
+  background: var(--dbm-surface);
+  box-shadow: inset 0 0 0 1px var(--dbm-line);
+  color: var(--dbm-text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color var(--dbm-dur-fast) ease, color var(--dbm-dur-fast) ease;
+}
+.DynamicBackgrounds-sectionReset:hover:not(:disabled) {
+  background: var(--dbm-surface-hover);
+  color: var(--dbm-text);
+}
+.DynamicBackgrounds-sectionReset:disabled { opacity: 0.4; cursor: default; }
+
+.DynamicBackgrounds-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.DynamicBackgrounds-row.is-disabled { opacity: 0.45; }
+.DynamicBackgrounds-row.stacked { flex-direction: column; align-items: stretch; gap: 8px; }
+.DynamicBackgrounds-row.slider { display: grid; grid-template-columns: 104px minmax(0, 1fr) 118px; gap: 14px; }
+.DynamicBackgrounds-rowText { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.DynamicBackgrounds-rowLabel { color: var(--dbm-text); font-size: 14px; font-weight: 600; }
+.DynamicBackgrounds-rowNote { color: var(--dbm-text-muted); font-size: 12px; line-height: 1.35; }
+.DynamicBackgrounds-rowValue { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.DynamicBackgrounds-rowUnit { min-width: 20px; color: var(--dbm-text-muted); font-size: 12px; }
+
+/* Schalter: Spur und Knopf, bei "an" in der Akzentfarbe. */
+.DynamicBackgrounds-switch {
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dbm-radius-full);
+  background: var(--dbm-surface-hover);
+  box-shadow: inset 0 0 0 1px var(--dbm-line);
+  cursor: pointer;
+  transition: background-color var(--dbm-dur-fast) ease;
+}
+.DynamicBackgrounds-switch.on { background: var(--dbm-accent); box-shadow: none; }
+.DynamicBackgrounds-switch:disabled { cursor: default; }
+.DynamicBackgrounds-switchKnob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  transition: transform var(--dbm-dur) var(--dbm-ease-spring);
+}
+.DynamicBackgrounds-switch.on .DynamicBackgrounds-switchKnob { transform: translateX(18px); }
+
+/* Regler: gefuellte Spur bis zum Wert (--fill setzt die Komponente), runder Knopf. */
+input.DynamicBackgrounds-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+input.DynamicBackgrounds-range::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: var(--dbm-radius-full);
+  background: linear-gradient(to right, var(--dbm-accent) var(--fill, 0%), var(--dbm-surface-hover) var(--fill, 0%));
+}
+input.DynamicBackgrounds-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -6px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dbm-accent) 55%, transparent), 0 2px 6px rgba(0, 0, 0, 0.5);
+  transition: transform var(--dbm-dur-fast) var(--dbm-ease-spring);
+}
+input.DynamicBackgrounds-range:hover::-webkit-slider-thumb { transform: scale(1.14); }
+input.DynamicBackgrounds-range:disabled { cursor: default; }
+input.DynamicBackgrounds-numField {
+  width: 66px;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--dbm-surface);
+  box-shadow: inset 0 0 0 1px var(--dbm-line);
+  color: var(--dbm-text);
+  font: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.DynamicBackgrounds-switch:focus-visible,
+.DynamicBackgrounds-sectionReset:focus-visible,
+.DynamicBackgrounds-fxTile:focus-visible,
+input.DynamicBackgrounds-range:focus-visible,
+input.DynamicBackgrounds-numField:focus-visible {
+  outline: 2px solid var(--dbm-accent);
+  outline-offset: 2px;
+}
+
+/* Effektkacheln mit kleiner Vorschau. Die Vorschau steht still und bewegt sich
+   nur bei Maus, Tastaturfokus und kurz nach der Wahl (Klasse is-fresh). */
+.DynamicBackgrounds-fxGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 10px;
+}
+.DynamicBackgrounds-fxTile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 6px 8px;
+  border: 0;
+  border-radius: var(--dbm-radius-md);
+  background: var(--dbm-surface);
+  box-shadow: inset 0 0 0 1px var(--dbm-line);
+  color: var(--dbm-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: transform var(--dbm-dur) var(--dbm-ease-spring), box-shadow var(--dbm-dur-fast) ease, background-color var(--dbm-dur-fast) ease;
+}
+.DynamicBackgrounds-fxTile:hover { transform: translateY(-2px); background: var(--dbm-surface-hover); }
+.DynamicBackgrounds-fxTile.on {
+  box-shadow: inset 0 0 0 2px var(--dbm-accent), 0 8px 20px -10px var(--dbm-accent);
+}
+.DynamicBackgrounds-fxStage {
+  position: relative;
+  display: block;
+  height: 76px;
+  overflow: hidden;
+  isolation: isolate;
+  border-radius: 8px;
+  background: #05060d;
+}
+.DynamicBackgrounds-fxTile[data-kind="hover"] .DynamicBackgrounds-fxStage { height: 96px; }
+.DynamicBackgrounds-fxLabel { padding: 0 4px; font-size: 12.5px; font-weight: 700; }
+.DynamicBackgrounds-fxCheck {
+  position: absolute;
+  top: 11px;
+  right: 11px;
+  box-sizing: content-box;
+  padding: 3px;
+  border-radius: 50%;
+  background: var(--dbm-accent);
+  color: var(--dbm-on-accent);
+}
+
+/* Vorschau von Uebergang und Dauereffekt: zwei kleine "Bilder". Die Animation
+   steht angehalten auf einem Zwischenbild (negative Verzoegerung) und laeuft
+   nur, solange die Kachel aktiv ist. alternate spielt sie vor und zurueck. */
+.DynamicBackgrounds-pv { position: absolute; inset: 0; display: block; }
+.DynamicBackgrounds-pv.a {
+  background: radial-gradient(circle at 72% 30%, rgba(255, 255, 255, 0.9) 0 6%, transparent 7%), linear-gradient(135deg, #3b2a7a, #12123a 72%);
+}
+.DynamicBackgrounds-pv.b {
+  background: radial-gradient(circle at 28% 62%, rgba(255, 255, 255, 0.9) 0 8%, transparent 9%), linear-gradient(135deg, var(--dbm-accent), #ffb347);
+  opacity: 0;
+}
+.DynamicBackgrounds-fxTile[data-kind="transition"] .DynamicBackgrounds-pv.b {
+  animation: var(--pv) 1400ms ease-in-out -560ms infinite alternate both paused;
+}
+.DynamicBackgrounds-fxTile[data-kind="ambient"] .DynamicBackgrounds-pv.a {
+  animation: var(--pv, none) 1700ms ease-in-out -500ms infinite alternate both paused;
+}
+.DynamicBackgrounds-fxTile[data-kind="ambient"] .DynamicBackgrounds-pv.over {
+  animation: var(--pvo, none) 1700ms linear -300ms infinite both paused;
+}
+.DynamicBackgrounds-fxTile:is(:hover, :focus-visible, .is-fresh) .DynamicBackgrounds-pv {
+  animation-play-state: running !important;
+}
+/* Ueberlagerungen der Dauereffekte Koernung und Scanlines */
+.DynamicBackgrounds-fxTile[data-fx="grain"] .DynamicBackgrounds-pv.over {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.8) 0.7px, transparent 0.8px), radial-gradient(rgba(0, 0, 0, 0.7) 0.7px, transparent 0.8px);
+  background-size: 4px 4px, 5px 5px;
+  opacity: 0.55;
+  animation-timing-function: steps(5);
+}
+.DynamicBackgrounds-fxTile[data-fx="scanlines"] .DynamicBackgrounds-pv.over {
+  background-image: repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0.5) 0 2px, transparent 2px 6px);
+}
+.DynamicBackgrounds-fxTile[data-fx="none"] .DynamicBackgrounds-pv.a { background: linear-gradient(135deg, #2a2d4a, #12123a 72%); }
+
+@keyframes DynamicBackgrounds-pv-fade     { 0%, 8% { opacity: 0; } 70%, 100% { opacity: 1; } }
+@keyframes DynamicBackgrounds-pv-slide    { 0%, 8% { opacity: 0; transform: translateX(-100%); } 70%, 100% { opacity: 1; transform: none; } }
+@keyframes DynamicBackgrounds-pv-slideup  { 0%, 8% { opacity: 0; transform: translateY(100%); } 70%, 100% { opacity: 1; transform: none; } }
+@keyframes DynamicBackgrounds-pv-zoom     { 0%, 8% { opacity: 0; transform: scale(1.25); } 70%, 100% { opacity: 1; transform: none; } }
+@keyframes DynamicBackgrounds-pv-zoomout  { 0%, 8% { opacity: 0; transform: scale(0.75); } 70%, 100% { opacity: 1; transform: none; } }
+@keyframes DynamicBackgrounds-pv-blur     { 0%, 8% { opacity: 0; filter: blur(8px); } 70%, 100% { opacity: 1; filter: blur(0); } }
+@keyframes DynamicBackgrounds-pv-spin     { 0%, 8% { opacity: 0; transform: rotate(-14deg) scale(1.4); } 70%, 100% { opacity: 1; transform: none; } }
+@keyframes DynamicBackgrounds-pv-curtain  { 0%, 8% { opacity: 0; clip-path: inset(0 50% 0 50%); } 70%, 100% { opacity: 1; clip-path: inset(0 0 0 0); } }
+@keyframes DynamicBackgrounds-pv-wipe     { 0%, 8% { opacity: 0; clip-path: inset(0 100% 0 0); } 70%, 100% { opacity: 1; clip-path: inset(0 0 0 0); } }
+@keyframes DynamicBackgrounds-pv-iris     { 0%, 8% { opacity: 0; clip-path: circle(0% at 50% 50%); } 70%, 100% { opacity: 1; clip-path: circle(80% at 50% 50%); } }
+
+@keyframes DynamicBackgrounds-pva-kenburns { 0% { transform: scale(1.05); } 100% { transform: scale(1.35) translate(-6%, -5%); } }
+@keyframes DynamicBackgrounds-pva-drift    { 0% { transform: scale(1.16) translateX(-8%); } 100% { transform: scale(1.16) translateX(8%); } }
+@keyframes DynamicBackgrounds-pva-pulse    { 0% { transform: scale(1); } 100% { transform: scale(1.14); } }
+@keyframes DynamicBackgrounds-pva-glitch {
+  0%, 50% { transform: translate(0, 0); }
+  56% { transform: translate(-7px, 0); }
+  62% { transform: translate(6px, 2px); }
+  68% { transform: translate(-3px, -2px); }
+  74%, 100% { transform: translate(0, 0); }
+}
+@keyframes DynamicBackgrounds-pva-grain    { 0% { background-position: 0 0, 1px 2px; } 100% { background-position: 9px 6px, 4px 8px; } }
+@keyframes DynamicBackgrounds-pva-scanlines { 0% { background-position-y: 0; } 100% { background-position-y: 6px; } }
+
+/* Vorschau der Hover-Effekte: derselbe Aufbau wie ein Stapel in der Uebersicht, damit
+   die Regeln der Effekte dieselben sind. Der Stapel fuellt die ganze Kachel, die Karten
+   sitzen ueber --depth statt ueber Inline-Werte und sind verkleinert. */
+.DynamicBackgrounds-fxStack {
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+  border-radius: 0;
+  animation: none;
   cursor: inherit;
-  flex: 1 0 calc(55% - .5rem);
+}
+.DynamicBackgrounds-fxStack:hover { transform: none; }
+.DynamicBackgrounds-fxStack .DynamicBackgrounds-stackFan { zoom: 0.46; margin-top: 12px; }
+.DynamicBackgrounds-fxStack .DynamicBackgrounds-stackFan::after { display: none; }
+.DynamicBackgrounds-fxCard {
+  transform: translate3d(calc(-50% - var(--depth) * 11px), calc((var(--depth) - 2) * 26px), 0) rotate(calc(var(--depth) * -2.6deg));
+  z-index: calc(152 - var(--depth));
+  filter: brightness(calc(1 - var(--depth) * 0.22));
+  transition: translate var(--hv-dur) var(--hv-ease) var(--hv-delay), rotate var(--hv-dur) var(--hv-ease) var(--hv-delay), scale var(--hv-dur) var(--hv-ease) var(--hv-delay);
+}
+.DynamicBackgrounds-fxCard.d0 { background: linear-gradient(135deg, var(--dbm-accent), var(--dbm-accent-2)); }
+.DynamicBackgrounds-fxCard.d1 { background: linear-gradient(135deg, #2dd4bf, #3b82f6); }
+.DynamicBackgrounds-fxCard.d2 { background: linear-gradient(135deg, #f59e0b, #ef4444); }
+/* Hop und Jelly spielen in der Vorschau fortlaufend, solange sie aktiv ist. */
+.DynamicBackgrounds-fxStack[data-hover="hop"]:is(:hover, .is-fresh) .DynamicBackgrounds-fxCard,
+.DynamicBackgrounds-fxStack[data-hover="jelly"]:is(:hover, .is-fresh) > .DynamicBackgrounds-stackFan {
+  animation-iteration-count: infinite;
+}
+/* Shuffle ist im Manager ein Skript; die Vorschau zeigt die Bewegung nach: oberste Karte nach hinten, die anderen rutschen nach. */
+.DynamicBackgrounds-fxStack[data-hover="shuffle"]:is(:hover, .is-fresh) .DynamicBackgrounds-fxCard.d0 {
+  animation: DynamicBackgrounds-pvShuffleBack 1300ms ease-in-out infinite alternate;
+}
+.DynamicBackgrounds-fxStack[data-hover="shuffle"]:is(:hover, .is-fresh) .DynamicBackgrounds-fxCard:is(.d1, .d2) {
+  animation: DynamicBackgrounds-pvShuffleUp 1300ms ease-in-out infinite alternate;
+}
+@keyframes DynamicBackgrounds-pvShuffleBack {
+  0%, 10% { translate: 0 0; rotate: 0deg; z-index: 152; }
+  30% { translate: 14px -10px; rotate: 6deg; z-index: 152; }
+  34% { z-index: 149; }
+  70%, 100% { translate: -22px 52px; rotate: -5.2deg; z-index: 149; }
+}
+@keyframes DynamicBackgrounds-pvShuffleUp {
+  0%, 30% { translate: 0 0; rotate: 0deg; }
+  70%, 100% { translate: 11px -26px; rotate: 2.6deg; }
+}
+.DynamicBackgrounds-fxDice {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: var(--dbm-accent);
+}
+.DynamicBackgrounds-fxTile:is(:hover, :focus-visible, .is-fresh) .DynamicBackgrounds-fxDice svg {
+  animation: DynamicBackgrounds-pvDice 700ms ease-in-out infinite;
+}
+@keyframes DynamicBackgrounds-pvDice {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-14deg); }
+  75% { transform: rotate(14deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .DynamicBackgrounds-settingsView,
+  .DynamicBackgrounds-fxTile .DynamicBackgrounds-pv,
+  .DynamicBackgrounds-fxDice svg,
+  .DynamicBackgrounds-fxStack .DynamicBackgrounds-fxCard { animation: none !important; }
+  .DynamicBackgrounds-switchKnob,
+  .DynamicBackgrounds-fxTile,
+  input.DynamicBackgrounds-range::-webkit-slider-thumb { transition: none; }
 }
 
 /* ==========================================================================
@@ -5802,9 +7230,21 @@ input.DynamicBackgrounds-fallbackSlider {
      transform den Container zum Bezugsrahmen, womit fixed sich ohnehin wie
      scroll verhaelt. */
   background: calc(50% - var(--BgManager-position-x, 0%)) calc(50% - var(--BgManager-position-y, 0%)) / cover no-repeat;
-  transition: var(--BgManager-transition-duration, 0ms) ease-out;
-  transition-property: opacity, transform, filter;
+  /* Nur der Bildwechsel (opacity, transform) laeuft ueber die eingestellte Dauer.
+     filter hat Dauer 0, damit die Bildregler sofort wirken statt ueber die
+     Uebergangsdauer (3 s liessen Grayscale und Co. so lange nachlaufen). Die
+     Position steht in background und hat keinen Uebergang, weil background-position
+     hier nicht in der Liste steht. Der Blur-Uebergang holt sich filter unten
+     ausdruecklich zurueck. */
+  transition: opacity var(--BgManager-transition-duration, 0ms) ease-out, transform var(--BgManager-transition-duration, 0ms) ease-out, filter 0s;
   transform: scale(1) translateX(0);
+}
+/* Beim Ziehen eines Reglers auch fuer den Blur-Uebergang ohne Nachlauf: Die
+   Filterkette dort enthaelt die Regler-Werte, und eine Aenderung von ihnen
+   liefe sonst ueber die Dauer des Uebergangs. Das Attribut setzt zeigeAnpassung
+   fuer eine Viertelsekunde. */
+.DynamicBackgrounds-bgContainer[data-adjusting] .DynamicBackgrounds-bg {
+  transition-duration: 0s;
 }
 .DynamicBackgrounds-bgContainer[data-fx] .DynamicBackgrounds-bg {
   filter: grayscale(var(--BgManager-grayscale, 0%)) contrast(var(--BgManager-contrast, 100%)) saturate(var(--BgManager-saturation, 100%));
@@ -5870,8 +7310,11 @@ input.DynamicBackgrounds-fallbackSlider {
 
 /* Die Filter-Kette wird komplett neu geschrieben, weil filter keine einzelnen
    Funktionen ueberschreiben kann. Die Regler-Variablen muessen deshalb mit. */
+/* Dieser Uebergang arbeitet selbst ueber filter und holt sich deshalb die
+   eingestellte Dauer fuer filter zurueck (Grundregel: filter 0s). */
 .DynamicBackgrounds-bgContainer[data-transition="blur"] .DynamicBackgrounds-bg {
   filter: grayscale(var(--BgManager-grayscale, 0%)) contrast(var(--BgManager-contrast, 100%)) saturate(var(--BgManager-saturation, 100%)) blur(24px);
+  transition-property: opacity, filter;
 }
 .DynamicBackgrounds-bgContainer[data-transition="blur"] .DynamicBackgrounds-bg.active {
   filter: grayscale(var(--BgManager-grayscale, 0%)) contrast(var(--BgManager-contrast, 100%)) saturate(var(--BgManager-saturation, 100%)) blur(0px);
@@ -6041,28 +7484,6 @@ input.DynamicBackgrounds-fallbackSlider {
     return num.toString();
   }
 
-  /**
-   * Accessing the database and either sets the selected image as a background, or calls the callback with all items.
-   * @param {undefined | (storedItems: ImageItem[]) => void} callback Callback when the items have been loaded from the database
-   */
-  async function setImageFromIDB(callback) {
-    let db;
-    return openDB('images')
-      .then(database => {
-        db = database;
-        return getAllItems(db, 'images');
-      })
-      .then(storedItems => {
-        callback(storedItems);
-        saveItems(db, 'images', storedItems, storedItems);
-      })
-      .catch(err => {
-        console.error('Error opening database:', err);
-      }).finally(() => {
-        db?.close();
-      });
-  }
-
   class ErrorBoundary extends React.Component {
     constructor(props) {
       super(props);
@@ -6145,13 +7566,12 @@ input.DynamicBackgrounds-fallbackSlider {
     return '';
   }
 
-  /**
-   * Optimize a newly uploaded image by re-encoding it to WebP at the same resolution.
-   * Skips animated GIFs, SVG and ICO. Returns the new Blob/File (keeps name if possible).
-   * @param {Blob} blob
-   * @param {string} [filename]
-   * @returns {Promise<Blob|File>}
-   */
+  /** Dateiendung nach dem tatsaechlichen Inhalt des Blobs; der Typ des Blobs gilt nur, wenn die Kopfbytes nichts verraten. */
+  async function bildEndung(blob) {
+    const kopf = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+    return endungFuer(getImageType(kopf) || blob.type);
+  }
+
   /**
    * Erzeugt die verkleinerte Fassung fuer die Rasteransicht.
    * Gibt null zurueck, wenn sich das nicht lohnt oder nicht geht - dann zeigt
@@ -6203,30 +7623,23 @@ input.DynamicBackgrounds-fallbackSlider {
     if (!fehlend.length) return;
 
     thumbBackfillLaeuft = true;
-    const fertig = new Map();
-    let db;
+    let erzeugt = 0;
     try {
       for (const item of fehlend) {
         const thumb = await makeThumb(item.image);
-        if (thumb) { item.thumb = thumb; fertig.set(item.id, thumb); }
+        if (thumb) { item.thumb = thumb; erzeugt++; }
         await new Promise(res => setTimeout(res, 16));
       }
-      if (!fertig.size) return;
+      if (!erzeugt) return;
 
-      /* Frisch aus der Datenbank lesen und nur .thumb ergaenzen. Die Objekte im
-         React-Zustand tragen fluechtige Felder wie _thumbObjectURL mit sich -
-         die haben in der Datenbank nichts verloren. */
-      db = await openDB('images');
-      const gespeichert = await getAllItems(db, 'images');
-      gespeichert.forEach(e => { const t = fertig.get(e.id); if (t) e.thumb = t; });
-      await saveItems(db, 'images', gespeichert, gespeichert);
-
-      console.log('%c[DynamicBackgrounds] %cThumbnails generated for ' + fertig.size + ' image(s).', "color:#DBDCA6;font-weight:bold", "");
+      /* Die Vorschauen stehen jetzt an den Objekten im Zustand. onDone loest ein
+         Speichern aus, und das schreibt als Aenderung genau diese Datensaetze;
+         einen eigenen Schreibweg gibt es dafuer nicht. */
+      console.log('%c[DynamicBackgrounds] %cThumbnails generated for ' + erzeugt + ' image(s).', "color:#DBDCA6;font-weight:bold", "");
       onDone?.();
     } catch (e) {
       console.warn('[DynamicBackgrounds] Thumbnail backfill failed:', e);
     } finally {
-      db?.close();
       thumbBackfillLaeuft = false;
     }
   }
@@ -6470,6 +7883,13 @@ input.DynamicBackgrounds-fallbackSlider {
     `);
   }
 
+  /**
+   * Optimize a newly uploaded image by re-encoding it to WebP at the same resolution.
+   * Skips animated GIFs, SVG and ICO. Returns the new Blob/File (keeps name if possible).
+   * @param {Blob} blob
+   * @param {string} [filename]
+   * @returns {Promise<Blob|File>}
+   */
   async function optimizeNewUpload(blob, filename) {
     try {
       if (!blob || !blob.type || !blob.type.startsWith('image/')) return blob;
@@ -6573,76 +7993,11 @@ input.DynamicBackgrounds-fallbackSlider {
           else triggeredWhileHidden = true;
         }
         try {
-          const mounted = document.querySelector('.DynamicBackgrounds-gridWrapper');
-          // Use cached images if available to avoid DB hits
-          const storedImages = Array.isArray(constants._cachedImages) ? constants._cachedImages : [];
-          let availableImages = storedImages.slice();
-          if (constants._slideshowFavoritesOnly) {
-            const favs = availableImages.filter(img => img.favorite);
-            availableImages = favs.length ? favs : storedImages.slice();
-          }
-          const scf = constants._slideshowCategoryFilters;
-          if (Array.isArray(scf) && scf.length) {
-            availableImages = availableImages.filter(img => scf.includes((img.category || FALLBACK_CATEGORY)));
-          } else if (typeof scf === 'string' && scf) {
-            availableImages = availableImages.filter(img => (img.category || FALLBACK_CATEGORY) === scf);
-          }
-          if (availableImages.length === 0) return;
-
-          /* Reihenfolge festlegen, BEVOR currentIndex bestimmt wird - der ist
-             ein Index in genau diese Liste. Wer danach sortiert, springt an
-             eine willkuerliche Stelle.
-
-             Ohne die Sortierung lief der sequenzielle Modus in
-             Hochladereihenfolge: getAll() liefert nach Schluessel, also nach
-             der autoIncrement-id. Begruendung in vergleicheNachKategorie. */
-          availableImages.sort(vergleicheNachKategorie);
-          const currentIndex = availableImages.reduce((p, c, i) => c.selected ? i : p, null);
-          if (constants.settings.slideshow.shuffle && availableImages.length > 2) {
-            let x, counter = 0;
-            do x = Math.floor(Math.random() * availableImages.length)
-            while (x === currentIndex && counter++ < 25)
-            // deselect all
-            storedImages.forEach(e => {
-              releaseSlideSrc(e);
-              if (!mounted) {
-                clearObjectURL(e);
-                e.src = null;
-              }
-              e.selected = false;
-            });
-            const selectedImage = availableImages[x];
-            selectedImage.selected = true;
-            !mounted && setObjectURL(selectedImage, selectedImage.image);
-            viewTransition.setImage(ensureSlideSrc(selectedImage));
-            // persist changes
-            try {
-              const db = await openDB('images');
-              await saveItems(db, 'images', storedImages, storedImages);
-              db.close();
-            } catch (err) { console.error(err) }
-            console.log('%c[DynamicBackgrounds] %cBackground changed:', "color:#DBDCA6;font-weight:bold", "", new Date())
-          } else if (availableImages.length) {
-            const nextIndex = ((currentIndex ?? -1) + 1) % availableImages.length;
-            storedImages.forEach(e => {
-              releaseSlideSrc(e);
-              if (!mounted) {
-                clearObjectURL(e);
-                e.src = null;
-              }
-              e.selected = false;
-            });
-            const selectedImage = availableImages[nextIndex];
-            selectedImage.selected = true;
-            !mounted && setObjectURL(selectedImage, selectedImage.image);
-            viewTransition.setImage(ensureSlideSrc(selectedImage));
-            try {
-              const db = await openDB('images');
-              await saveItems(db, 'images', storedImages, storedImages);
-              db.close();
-            } catch (err) { console.error(err) }
-            console.log('%c[DynamicBackgrounds] %cBackground changed:', "color:#DBDCA6;font-weight:bold", "", new Date())
-          }
+          // Der Zwischenspeicher vermeidet Zugriffe auf die Datenbank. Die Auswahl teilt sich der Takt mit dem Knopf "Next background", siehe diashowBilder.
+          const pool = diashowBilder(constants._cachedImages, constants.settings.slideshow);
+          const naechstes = waehleNaechstes(pool, constants.settings.slideshow.shuffle);
+          if (!naechstes) return;
+          if (wechsleBild(naechstes.id)) console.log('%c[DynamicBackgrounds] %cBackground changed:', "color:#DBDCA6;font-weight:bold", "", new Date());
         } catch (err) { console.error(err) }
       } finally {
         // zweite Meldung, wenn das neue Bild im Zwischenspeicher steht
@@ -6901,14 +8256,14 @@ input.DynamicBackgrounds-fallbackSlider {
       }
       if (!foundProperties.length) return (property = null);
       property = foundProperties;
-      overwrite && setImageFromIDB(storedImages => {
-        storedImages.forEach(image => {
-          if (image.selected && image.src) {
-            DOM.removeStyle('DynamicBackgrounds-background');
-            DOM.addStyle('DynamicBackgrounds-background', property.map(e => `${e.selector} {${e.property}: url('${image.src}') !important;}`).join('\n'));
-          }
-        })
-      });
+      if (overwrite) {
+        // Aus dem Zwischenspeicher: Nur dort hat das laufende Bild eine Quelle, die in dieser Sitzung noch lebt.
+        const image = (constants._cachedImages || []).find(e => e.selected && e.src);
+        if (image) {
+          DOM.removeStyle('DynamicBackgrounds-background');
+          DOM.addStyle('DynamicBackgrounds-background', property.map(e => `${e.selector} {${e.property}: url('${image.src}') !important;}`).join('\n'));
+        }
+      }
     }
     return { create, setImage, removeImage, destroy, bgContainer: () => bgContainer, setProperty, previewImage, endPreview, commitPreview, setFxFlags }
   }();
@@ -7055,15 +8410,22 @@ input.DynamicBackgrounds-fallbackSlider {
         const configs = Data.load(meta.slug, "settings");
         // Gespeicherte Uebergaenge umbiegen, siehe legacyTransitionMap
         if (configs?.transition) configs.transition = migrateTransition(configs.transition);
-        // Auffang-Kategorie in der Liste umbenennen, Duplikate vermeiden
-        if (Array.isArray(configs?.categories) && configs.categories.includes(LEGACY_FALLBACK_CATEGORY)) {
-          configs.categories = [...new Set(configs.categories.map(c => c === LEGACY_FALLBACK_CATEGORY ? FALLBACK_CATEGORY : c))];
+        /* Auffang-Kategorie in den Einstellungen umbenennen, Duplikate vermeiden.
+           Nur einmal: Der Merker steht in BdApi.Data und wird erst gesetzt, wenn
+           auch die Bilder umgestellt sind. Danach ist 'Standard' eine Kategorie
+           des Nutzers und bleibt unberuehrt. */
+        const migrationen = Data.load(meta.slug, 'migrationen') || {};
+        const standardOffen = !migrationen.standardKategorie;
+        if (standardOffen) {
+          if (Array.isArray(configs?.categories) && configs.categories.includes(LEGACY_FALLBACK_CATEGORY)) {
+            configs.categories = [...new Set(configs.categories.map(c => c === LEGACY_FALLBACK_CATEGORY ? FALLBACK_CATEGORY : c))];
+          }
+          if (configs?.selectedCategory === LEGACY_FALLBACK_CATEGORY) configs.selectedCategory = FALLBACK_CATEGORY;
+          if (Array.isArray(configs?.slideshow?.categoryFilters)) {
+            configs.slideshow.categoryFilters = configs.slideshow.categoryFilters.map(c => c === LEGACY_FALLBACK_CATEGORY ? FALLBACK_CATEGORY : c);
+          }
+          if (configs?.slideshow?.categoryFilter === LEGACY_FALLBACK_CATEGORY) configs.slideshow.categoryFilter = FALLBACK_CATEGORY;
         }
-        if (configs?.selectedCategory === LEGACY_FALLBACK_CATEGORY) configs.selectedCategory = FALLBACK_CATEGORY;
-        if (Array.isArray(configs?.slideshow?.categoryFilters)) {
-          configs.slideshow.categoryFilters = configs.slideshow.categoryFilters.map(c => c === LEGACY_FALLBACK_CATEGORY ? FALLBACK_CATEGORY : c);
-        }
-        if (configs?.slideshow?.categoryFilter === LEGACY_FALLBACK_CATEGORY) configs.slideshow.categoryFilter = FALLBACK_CATEGORY;
         // Migrate legacy single slideshow.categoryFilter -> slideshow.categoryFilters (array)
         if (configs?.slideshow && configs.slideshow.categoryFilter && !configs.slideshow.categoryFilters) {
           try { configs.slideshow.categoryFilters = [configs.slideshow.categoryFilter]; } catch (e) {}
@@ -7139,15 +8501,13 @@ input.DynamicBackgrounds-fallbackSlider {
             FocusRing: safeLookup('nativeUI.FocusRing', () => Webpack.getModule(Filters.byStrings("FocusRing was given a focusTarget"), { searchExports: true })),
             MenuSliderControl: safeLookup('nativeUI.MenuSliderControl', () => Webpack.getModule(Filters.byStrings("moveGrabber"), { searchExports: true })),
             Popout: safeLookup('nativeUI.Popout', () => Webpack.getModule(Filters.byStrings("Unsupported animation config:"), { searchExports: true })),
-            Spinner: safeLookup('nativeUI.Spinner', () => Webpack.getModule(Filters.byStrings(".stopAnimation]:"), { searchExports: true })),
             Tooltip: safeLookup('nativeUI.Tooltip', () => Webpack.getModule(Filters.byStrings("this.renderTooltip()]"), { searchExports: true })),
-            useFocusLock: safeLookup('nativeUI.useFocusLock', () => Webpack.getModule(Filters.byStrings("disableReturnRef:"), { searchExports: true })),
           },
         }
         Object.assign(modules.nativeUI, {
           Button: safeLookup('nativeUI.Button', () => Webpack.getModule(Filters.byStrings(",submittingFinishedLabel:"), { searchExports: true })),
         })
-        const requiredNativeUI = ["Popout", "Tooltip", "Spinner", "FocusRing"];
+        const requiredNativeUI = ["Popout", "Tooltip", "FocusRing"];
         const missingNativeUI = requiredNativeUI.filter(key => !modules.nativeUI[key]);
         if (!modules.baseLayer || missingNativeUI.length) {
           const missingList = [
@@ -7162,29 +8522,39 @@ input.DynamicBackgrounds-fallbackSlider {
         lazyLookup(constants.nativeUI, 'FormTitle', 'nativeUI.FormTitle', () => Webpack.getModule(Filters.byStrings(".errorSeparator"), { searchExports: true }));
         generateCSS();
         // On startup, refresh objectURL of stored selected image and populate in-memory cache.
-        {
-          let db;
-          await openDB('images').then(database => {
-            db = database;
-            return getAllItems(db, 'images');
-          }).then(storedItems => {
-            storedItems.forEach(e => {
-              clearObjectURL(e);
-              e.src = e.selected ? ensureObjectURL(e) : null;
-            });
-
-            /* Einmalige Umbenennung der Auffang-Kategorie. Der Name steht an
-               jedem Bild, deshalb muessen die Datensaetze mitgezogen werden -
-               sonst blieben sie in einer Gruppe zurueck, die es nicht mehr gibt. */
-            const toMigrate = storedItems.filter(e => e.category === LEGACY_FALLBACK_CATEGORY);
-            if (toMigrate.length) {
-              toMigrate.forEach(e => { e.category = FALLBACK_CATEGORY; });
-              console.log('%c[DynamicBackgrounds] %c' + toMigrate.length + ' image(s) moved from "' + LEGACY_FALLBACK_CATEGORY + '" to "' + FALLBACK_CATEGORY + '".', "color:#DBDCA6;font-weight:bold", "");
-              try { saveItems(db, 'images', storedItems, storedItems); } catch (e) { console.error(e); }
-            }
-
-            try { constants._cachedImages = storedItems.map(e => ({ ...e })); } catch (e) { /* ignore */ }
-          }).catch(err => console.error(err)).finally(() => db?.close());
+        pluginLaeuft = true;
+        sicherung.entsperren();
+        speicher.abmelden();   // nach einem Neustart gilt nur, was dieses Laden bestaetigt
+        try {
+          /* Die Umstellungen der Datensaetze (Reihenfolge, einmalig die
+             Auffang-Kategorie) laufen beim Laden in einer Transaktion. Der Name
+             der Kategorie steht an jedem Bild, deshalb muessen die Datensaetze
+             mitgezogen werden - sonst blieben sie in einer Gruppe zurueck, die
+             es nicht mehr gibt. */
+          const { records, verschoben, migrationGeschrieben } = await speicher.lade({ standard: standardOffen });
+          records.forEach(e => {
+            clearObjectURL(e);
+            e.src = e.selected ? ensureObjectURL(e) : null;
+          });
+          constants._cachedImages = records;
+          if (verschoben) console.log('%c[DynamicBackgrounds] %c' + verschoben + ' image(s) moved from "' + LEGACY_FALLBACK_CATEGORY + '" to "' + FALLBACK_CATEGORY + '".', "color:#DBDCA6;font-weight:bold", "");
+          /* Der Merker wird nach jedem erfolgreichen Laden gesetzt, auch wenn das
+             Schreiben der Umstellung scheiterte: Im Speicher sind Bilder und
+             Einstellungen umgestellt, und die Basis haelt den alten Stand, also
+             holt das naechste Schreiben es nach (unten angestossen). So laeuft
+             die Umstellung nie ein zweites Mal ueber eine Kategorie 'Standard',
+             die der Nutzer inzwischen selbst angelegt hat. Im schlimmsten Fall
+             steht nach einem Abbruch davor ein Bild noch in 'Standard'; es geht
+             keins verloren. */
+          if (standardOffen) {
+            Data.save(meta.slug, 'migrationen', { ...migrationen, standardKategorie: true });
+            if (configs) Data.save(meta.slug, 'settings', { ...constants.settings });
+            if (!migrationGeschrieben) speicher.schreiben(() => constants._cachedImages);
+          }
+          // Gesichert wird, wenn kein Stand existiert oder der neueste nicht zur Sammlung passt; der Lauf prueft das und ueberspringt eine leere Sammlung.
+          sicherung.beimStart();
+        } catch (err) {
+          speicher.meldeLadefehler(err);
         }
         // create image containers
         viewTransition.create();
@@ -7192,10 +8562,8 @@ input.DynamicBackgrounds-fallbackSlider {
         constants.settings.overwriteCSS && viewTransition.setProperty();
         applySurfaceTransparency();
         // finally, set the selected image, if any, as background. A bit convoluted, but order is important.
-        await setImageFromIDB(storedImages => {
-          const img = storedImages.find(image => image.selected);
-          img && viewTransition.setImage(img.src)
-        });
+        const laufendes = (constants._cachedImages || []).find(image => image.selected);
+        laufendes && viewTransition.setImage(laufendes.src);
         // Start Slideshow if enabled
         constants.settings.slideshow.enabled && slideShowManager.start();
         constants.settings.overwriteCSS && themeObserver.start();

@@ -13,7 +13,158 @@ major release.
 
 ---
 
-## 3.12.1
+## 3.13.0
+
+### Added
+
+- **Automatic backup outside Discord's storage.** The collection is copied to
+  `DynamicBackgrounds-backup` inside the BetterDiscord folder. Each image is
+  stored once as a file named after its content, and a state is a small list
+  with name, category, favorite and position of every image plus the
+  categories. At most three states are kept; when a fourth is made, the oldest
+  goes, and image files that no state uses any more are deleted. A backup is
+  made one minute after the last change to images, categories, favorites or
+  order, never because the slideshow switched the image. At startup one is made
+  if there is none or the newest one does not match the collection. An empty
+  collection or a failed load is never backed up, so a bad state cannot push
+  out the good ones. Before writing, the free disk space is checked and a
+  warning appears if it is not enough.
+- **Restore backup.** The manager menu lists the available states with date
+  and number of images. After a confirmation the collection becomes exactly
+  that state, including categories and favorites. Missing or damaged files
+  stop the restore before anything is replaced.
+- **Saving problems are reported.** If saving fails, a message names the cause:
+  storage full, database blocked, database missing or recreated, or the error
+  text. The save queue can no longer get stuck after a failed save.
+- **Warning for a recreated database.** If the image database turns up empty
+  after it once held images, a message points to Restore backup.
+- **The overview shows where the running image comes from.** The category
+  stack that holds the current image gets a frame in the accent colour and the
+  Now label, like the image card inside a category, and its top card is the
+  current image. It follows every change, including the slideshow while the
+  manager is open. The small dot next to the category name is gone. If you
+  browse that stack with the mouse, the current image returns to the top when
+  the pointer leaves.
+- **Settings view in the manager.** The gear opens a view with Back button and
+  five sections: Playback, Transition, Ambient, Image and Category hover. Each
+  has its own reset to the defaults. Transition and ambient effects are tiles
+  with a small preview that plays only while the mouse is over the tile or
+  right after you pick it. Position X and Y now have sliders.
+- **Category hover effects.** Besides Shuffle (the cards move to the back) there
+  are Fan out, Peek, Spotlight, Hop and Jelly, and Random, which gives every
+  category its own effect until the manager is closed. They use only transform
+  and opacity and respect reduced motion.
+
+### Changed
+
+- **Saving writes only what changed.** Images are written when they are new or
+  changed, and deleted only when you delete them. Closing the manager saves
+  through the same queue as everything else.
+- **Images keep their ID for good.** Deleting and reordering no longer renumber
+  them; the position is a separate field. Existing images get their current
+  position once when the plugin starts. Reordering by drag and drop now moves
+  the image you drag, also inside a category.
+- **Adding from the Discord context menu uses the same path as adding in the
+  manager.** The image is converted to WebP like any other and has a preview,
+  and it appears in an open manager at once.
+- **Back and Delete category are easy to tell apart.** Inside a category, Back
+  has an arrow and a label and sits on the left. Delete category has a bin icon
+  and a label, sits at the right edge, is neutral until you point at it and
+  turns red only then. The confirmation before deleting stays.
+- **Next background follows the slideshow's selection.** The button and the
+  slideshow timer now share one selection, so favorites and category filters
+  apply to the button as well, with the same order and the same shuffle rules.
+- **Exported files are named after the original file.** The extension matches
+  the image data, so a picture converted to WebP is exported as `.webp` instead of
+  keeping a misleading `.png`. Images without an original name are called
+  `background_<id>`. Duplicate names in the ZIP get `(2)`, `(3)` and so on, and
+  names that differ only in capitals count as duplicates.
+- **The slideshow updates an open manager.** The highlighted image and the list
+  can no longer disagree.
+- **Dropping or pasting files that are not images shows a message** instead of
+  doing nothing.
+- **The migration from the old Standard category runs once.** A category named
+  Standard that you create yourself is left alone.
+
+### Fixed
+
+- **Image sliders act at once.** Grayscale, saturation, contrast and position
+  no longer follow the transition duration; only the image change itself uses
+  it. The blur transition keeps working.
+- **Images could disappear.** Adding through the context menu while the manager
+  was open, and the slideshow switching the image, could remove other images
+  from storage. Saving never deletes images that merely are not in the list
+  any more.
+- **Reordering inside a category moved the wrong images.** The drop used the
+  position in the filtered list as a position in the whole collection.
+- **The context menu on messages could throw an error** on messages without
+  forwarded content.
+- **Favorites and category filters were ignored by the slideshow until the
+  manager had been opened once after a start.** The slideshow now reads them
+  from the settings.
+- **The speed field of the ambient effects accepts nothing above its maximum.**
+  A larger number is limited while you type, not only when you leave the field,
+  and the arrow keys and the mouse wheel stop at the limit too. Other number
+  fields in the settings menu and the settings panel stop at their maximum the
+  same way.
+- **An export larger than 4 GiB** is refused with a message. The built-in ZIP
+  writer has no ZIP64 support and would have produced a broken file.
+- **Restoring a backup no longer depends on the manager staying open.** The new
+  images are written and the old ones removed in one transaction. If it fails,
+  the old collection stays as it was and a message says so; the success message
+  appears only after the write. Closing the manager during a restore can no
+  longer leave the old images deleted without the restored ones.
+- **Restoring a backup read the image files wrongly inside Discord**, so every
+  file counted as damaged. They are read as bytes now.
+- **A backup that matches the collection is checked against its files.** A
+  missing or truncated image file is written again instead of being skipped.
+  States now record the file size.
+- **Damaged backup states no longer block cleaning up.** A state file that is
+  not valid is moved to `stands-defekt` next to the `stands` folder and is
+  never deleted automatically.
+- **A failed save is not lost when the manager is opened later.** Pending
+  additions and deletions are taken over when the manager loads, and the next
+  save tries again.
+- **A recreated database found while saving pauses the automatic backup**, as it
+  already did while loading.
+- **Opening the database has a time limit** with a clear message if it is
+  blocked or does not answer; a connection that arrives too late is closed.
+- **The Standard to Uncategorized migration cannot run twice**, even if writing
+  the converted images failed once; the next save repeats the write.
+- **Deleting an image while the manager closes cannot bring it back.** The image
+  also leaves the in-memory copy, so no later save or load writes it again.
+- **A backup state that is briefly locked is not treated as damaged.** It is
+  read a second time before being moved, and a run that moved a state deletes no
+  image files.
+- **Images are rescued if Discord empties its storage during a session.** When
+  the manager opens on a freshly recreated, empty database while images are
+  still in memory, they are written back and a message says so. Automatic
+  backups stay paused.
+
+### Notes
+
+- The settings have one source now. The manager, the slideshow and
+  BetterDiscord's settings page read and write the same values, so a change in
+  one place shows up in the others at once. BetterDiscord's page stays as it was
+  and gained the category hover effect. Options that exist only there: enable
+  drop area, override theme CSS variable, context menu entry and Delete Database.
+- The old settings menu on the gear is gone; everything it offered is on the
+  new settings view.
+- The backup folder is created next to the plugins folder, for example
+  `%APPDATA%\BetterDiscord\DynamicBackgrounds-backup`. It holds an `images`
+  and a `stands` folder and can be deleted at any time; the next change makes
+  a new backup.
+- When a new state has fewer than half the images of the largest existing one,
+  the largest is kept and the oldest of the others is dropped instead. If the
+  image database turns up recreated, automatic backups are paused until you
+  restore a backup or restart Discord.
+- Internal cleanup: unused module lookups (spinner, focus lock) and unused
+  upload bookkeeping are gone, the two preload routines are one, and the
+  context menu and the category list are no longer rebuilt on every render. A
+  real change of the background (slideshow, Next, clicking an image) now goes
+  through a single function, separate from the hover preview.
+- The new `order` field is added to the stored images automatically. Older
+  versions ignore it, so going back keeps all images.
 
 ### Changed
 
