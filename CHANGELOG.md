@@ -50,10 +50,31 @@ major release.
   has its own reset to the defaults. Transition and ambient effects are tiles
   with a small preview that plays only while the mouse is over the tile or
   right after you pick it. Position X and Y now have sliders.
-- **Category hover effects.** Besides Shuffle (the cards move to the back) there
-  are Fan out, Peek, Spotlight, Hop and Jelly, and Random, which gives every
-  category its own effect until the manager is closed. They use only transform
-  and opacity and respect reduced motion.
+- **Category hover effects.** Every time the mouse moves over a stack, it
+  turns one image further: the top card goes to the back and the others move up.
+  The effect decides how: Shuffle (lift and dive behind), Swing out (a sideways
+  arc with a turn), Slide (flat, down and to the right), Spotlight (rises, grows
+  and holds, then sinks), Hop (a quick jump that lands with a bounce) and Jelly
+  (squash and stretch, the whole stack wobbles). Random gives every category
+  its own effect until the manager is closed. A category with a single image
+  only twitches. After the move all cards sit in their normal places, the new
+  top card is never covered longer than the way to the back takes, and the
+  effects respect reduced motion. The previews in the settings turn three
+  cards the same way.
+- **The holographic shine and the Now frame belong to the card.** A stack card
+  is now an element that holds its image, so the shine and the frame move with
+  it instead of staying behind. The shine appears only on the top card and the
+  card that is travelling, only while the mouse is over the stack, and follows
+  the pointer across that card. The frame stays on the card of the running image.
+- **Reset for single values.** Every slider in the settings has a small reset
+  button next to its number field. It sets just that value back to its default,
+  takes effect at once and is disabled when the value already is the default.
+- **A menu of its own for the three dots.** It matches the manager instead of
+  Discord's context menu, with icons, a scrolling list that stays inside the
+  window, Backup states and Open category as a second level with a Back entry,
+  and the same confirmations as before. It closes on a click elsewhere, on Esc
+  (the manager stays open), on a second click on the button and after an
+  action, and works with the keyboard.
 
 ### Changed
 
@@ -88,6 +109,12 @@ major release.
 
 ### Fixed
 
+- **Switching the image while the settings were open could release the images
+  of the open manager.** The code took the missing grid for a closed manager.
+  It now asks whether the manager is open.
+- **After the settings the window could not receive pasted images, and the new
+  category field had no focus.** The focus is given back to the window when the
+  settings close.
 - **Image sliders act at once.** Grayscale, saturation, contrast and position
   no longer follow the transition duration; only the image change itself uses
   it. The blur transition keeps working.

@@ -31,13 +31,22 @@ const DATA_BASE_NAME = 'DynamicBackgrounds';
    und ERST DANN ruecken die anderen nach. Laufen beide gleichzeitig los,
    ist die zweite Karte schon oben, bevor die erste weg ist - dann sieht es
    aus, als wuerde sie einfach erscheinen. */
-const STACK_TRAVEL_MS      = 800;  // Reise der obersten Karte (anheben, hinter den Stapel, einreihen, nachfedern)
-const STACK_SHIFT_MS       = 480;  // wie lange die uebrigen Karten zum Nachruecken brauchen (federnde Kurve)
-const STACK_SHIFT_DELAY_MS = 300;  // warten, bis die Karte angehoben UND hinter dem Stapel ist
-                                   // (der z-index-Wechsel liegt bei 38% von STACK_TRAVEL_MS)
-
-/* Sperre gegen erneutes Ausloesen: so lange, wie die laengste Bewegung dauert. */
-const STACK_ANIM_MS = Math.max(STACK_TRAVEL_MS, STACK_SHIFT_MS + STACK_SHIFT_DELAY_MS);
+/* Je Effekt: travel ist die Reise der obersten Karte nach hinten (Keyframes
+   DynamicBackgrounds-cardToBack-<effekt>), shift die Dauer des Nachrueckens der
+   uebrigen, delay die Wartezeit dafuer (die Karte muss angehoben UND hinter dem
+   Stapel sein, der z-index-Wechsel liegt in den Keyframes bei 24 bis 38 Prozent),
+   stagger der zusaetzliche Versatz je Tiefe. Die Sperre gegen erneutes Ausloesen
+   dauert so lange wie die laengste Bewegung (stapelDauer). */
+const stapelBewegung = {
+  shuffle:   { travel: 800, shift: 480, delay: 300, stagger: 0,  ease: 'var(--dbm-ease-spring)' },
+  fan:       { travel: 720, shift: 420, delay: 240, stagger: 45, ease: 'var(--dbm-ease-out)' },
+  peek:      { travel: 600, shift: 320, delay: 200, stagger: 0,  ease: 'cubic-bezier(0.4, 0, 0.2, 1)' },
+  spotlight: { travel: 900, shift: 460, delay: 420, stagger: 0,  ease: 'var(--dbm-ease-out)' },
+  hop:       { travel: 640, shift: 360, delay: 180, stagger: 60, ease: 'var(--dbm-ease-spring)' },
+  jelly:     { travel: 900, shift: 560, delay: 300, stagger: 40, ease: 'var(--dbm-ease-spring)' }
+};
+const STAPEL_BUMP_MS = 380;   // Reaktion einer Kategorie mit nur einem Bild
+const STAPEL = { maxKarten: 3, ueberlapp: 26, versatzX: 11, neigung: 2.6 };
 
 /* Flug beim Oeffnen und Schliessen einer Kategorie: wie viele Kacheln fliegen,
    Versatz zwischen ihnen und Dauer. Die Kurve ist die federnde des Managers. */
@@ -76,14 +85,14 @@ const ambientTypes = {
   glitch:    'Glitch'
 };
 
-/* HOVER-EFFEKTE der Kategoriestapel im Manager. Sie laufen nur, solange die
-   Maus ueber einem Stapel liegt. shuffle ist die urspruengliche Bewegung (die
-   Karten rotieren nach hinten), die uebrigen sind reines CSS und haengen an
-   data-hover am Stapel. */
+/* HOVER-EFFEKTE der Kategoriestapel im Manager. Jedes Ueberfahren blaettert um
+   ein Bild weiter (rotateStack); ein Effekt bestimmt nur, wie die oberste Karte
+   nach hinten kommt (Keyframes cardToBack-<effekt>) und wie die uebrigen
+   nachruecken (stapelBewegung). */
 const hoverEffects = {
   shuffle:   'Shuffle',
-  fan:       'Fan out',
-  peek:      'Peek',
+  fan:       'Swing out',
+  peek:      'Slide',
   spotlight: 'Spotlight',
   hop:       'Hop',
   jelly:     'Jelly'
@@ -100,6 +109,95 @@ function hoverEffektFuer(einstellung, kategorie, tabelle, zufall = Math.random) 
   if (einstellung !== HOVER_RANDOM) return namen.includes(einstellung) ? einstellung : HOVER_STANDARD;
   if (!tabelle.has(kategorie)) tabelle.set(kategorie, namen[Math.min(namen.length - 1, Math.floor(zufall() * namen.length))]);
   return tabelle.get(kategorie);
+}
+
+/* Wie lange eine Bewegung dauert und damit die Sperre gegen erneutes
+   Ausloesen: vorwaerts bis die Reise der obersten Karte und das gestaffelte
+   Nachruecken fertig sind, rueckwaerts nur das gleichzeitige Nachruecken, bei
+   einem einzigen Bild die kurze Reaktion, bei keinem 0. */
+function stapelDauer(effekt, bilder, rueckwaerts) {
+  if (!(bilder >= 1)) return 0;
+  if (bilder === 1) return STAPEL_BUMP_MS;
+  const b = stapelBewegung[effekt] || stapelBewegung.shuffle;
+  if (rueckwaerts) return b.shift;
+  const n = Math.min(bilder, STAPEL.maxKarten);
+  return Math.max(b.travel, b.delay + (n - 1) * b.stagger + b.shift);
+}
+
+/* Lage einer Karte im Stapel nach Slot (n = sichtbare Karten): Versatz, Hoehe,
+   Drehung, Abdunklung und Tiefe (0 ist die oberste). */
+function stapelLage(geomSlot, n) {
+  const tiefe = n - 1 - geomSlot;
+  return {
+    x: -tiefe * STAPEL.versatzX,
+    y: -(STAPEL.maxKarten - n + geomSlot) * STAPEL.ueberlapp,
+    rot: -tiefe * STAPEL.neigung,
+    dim: Math.max(0, 1 - tiefe * 0.22),
+    depth: tiefe
+  };
+}
+
+/* SLOT-MODELL: Jedes Bild bekommt einen Slot; der Slot allein bestimmt Lage,
+   Tiefe und Sichtbarkeit. Eine Rotation erhoeht bei jedem Bild den Slot um 1.
+
+     Slot -1  "auf Abruf": unter dem Stapel, unsichtbar
+     Slot 0   unterste sichtbare Karte
+     Slot n-1 oberste sichtbare Karte
+     Slot n   "ausscheidend": rechnerisch ueber dem Stapel, geometrisch aber auf
+              Slot -1. So faehrt die oberste Karte beim Rotieren nach hinten.
+
+   Die Extra-Slots entstehen nur bei genug Bildern, sonst gaebe es doppelte
+   React-keys. Bei hoechstens drei Bildern ist das Fenster die ganze Gruppe: Die
+   oberste Karte wandert dort auf Slot 0 und endet sichtbar. Wandern darf nur
+   waehrend einer laufenden Rotation (rotating) und erst ab zwei Bildern.
+   Ergebnis: je Karte index (Platz in der Gruppe), slot, visible, traveling, top,
+   lage, z. */
+function stapelPlan(m, offset, rotating) {
+  const n = Math.min(m, STAPEL.maxKarten);
+  if (!(n >= 1)) return [];
+  const ausscheidend = m > n, aufAbruf = m > n + 1;
+  const ganzeGruppe = m === n;
+  const plan = [];
+  for (let slot = aufAbruf ? -1 : 0; slot <= (ausscheidend ? n : n - 1); slot++) {
+    const visible = slot >= 0 && slot <= n - 1;
+    const traveling = !!rotating && m > 1 && (slot === n || (ganzeGruppe && slot === 0));
+    plan.push({
+      index: (((offset + n - 1 - slot) % m) + m) % m,
+      slot, visible, traveling,
+      top: slot === n - 1,
+      lage: stapelLage(slot === n ? -1 : slot, n),
+      z: traveling ? 400 : (visible ? slot + 150 : 1)
+    });
+  }
+  return plan;
+}
+
+/* Inline-Style einer Karte aus ihrem Plan-Eintrag. modus: 'vor', 'zurueck',
+   'bump' (ein einziges Bild) oder 'ruhe'. Position, Tiefe und Bewegung stehen
+   inline, weil sie je Karte berechnet werden; die Deckkraft setzt der Aufrufer. */
+function stapelKartenStil(effekt, k, modus, reduziert) {
+  const name = stapelBewegung[effekt] ? effekt : 'shuffle';
+  const b = stapelBewegung[name];
+  const l = k.lage;
+  const verz = modus === 'zurueck' ? 0 : b.delay + l.depth * b.stagger;
+  return {
+    transform: `translate3d(calc(-50% + ${l.x}px), ${l.y}px, 0) rotate(${l.rot}deg)`,
+    filter: `brightness(${l.dim})`,
+    zIndex: k.z,
+    // Keyframe-Koordinaten: Start ist der oberste Slot, Ziel die Ruheposition dieser Karte.
+    '--bm-x-from': '0px',
+    '--bm-y-from': `${-(STAPEL.maxKarten - 1) * STAPEL.ueberlapp}px`,
+    '--bm-x-to': `${l.x}px`,
+    '--bm-y-to': `${l.y}px`,
+    '--bm-rot-to': `${l.rot}deg`,
+    '--bm-op-end': k.visible ? '1' : '0',
+    animation: reduziert ? undefined
+      : k.traveling ? `DynamicBackgrounds-cardToBack-${name} ${b.travel}ms linear forwards`
+      : modus === 'bump' && k.top ? `DynamicBackgrounds-cardBump ${STAPEL_BUMP_MS}ms var(--dbm-ease-out)`
+      : undefined,
+    transition: reduziert || k.traveling ? 'none'
+      : `transform ${b.shift}ms ${b.ease} ${verz}ms, opacity ${b.shift}ms ease ${verz}ms, box-shadow ${b.shift}ms ease ${verz}ms`
+  };
 }
 
 /* Die Bereiche der Einstellungsseite und welche Felder zu jedem gehoeren
@@ -946,7 +1044,8 @@ module.exports = meta => {
     const eintraege = Array.isArray(constants._cachedImages) ? constants._cachedImages : [];
     const ziel = eintraege.find(e => e.id === id);
     if (!ziel) return false;
-    const mounted = document.querySelector('.DynamicBackgrounds-gridWrapper');
+    // Nicht am Raster im DOM ablesen: Auf der Einstellungsseite fehlt es, der Manager ist trotzdem offen und braucht seine Quellen.
+    const mounted = !!offenerManager;
     eintraege.forEach(e => {
       releaseSlideSrc(e);
       if (!mounted) {
@@ -1196,11 +1295,40 @@ module.exports = meta => {
       Data.save(meta.slug, 'hatteBilder', false);
     }
 
+    /**
+     * Loescht auf Wunsch des Nutzers die ganze Datenbank. Als Schritt der Kette,
+     * damit kein eingereihtes Schreiben dazwischenlaeuft; die bisherigen ids
+     * bleiben als geloescht gemerkt, damit ein spaeteres aus einem veralteten
+     * Zustand die Bilder nicht zurueckbringt.
+     * @param {{geleert: (alte: Set<number>) => void, blockiert: () => void, fehler: (e: any) => void}} melder
+     */
+    function leeren({ geleert, blockiert, fehler }) {
+      return einreihen(() => new Promise(fertig => {
+        const req = indexedDB.deleteDatabase(DATA_BASE_NAME);
+        const bisherige = () => new Set([...basis.keys(), ...(constants._cachedImages || []).map(e => e.id)]);
+        let alte = null;
+        req.onsuccess = () => {
+          alte ??= bisherige();
+          zuruecksetzen();
+          merkeLoeschung(alte);
+          constants._cachedImages = (constants._cachedImages || []).filter(e => !alte.has(e.id));
+          geleert(alte);
+          fertig();
+          // Nach einer Blockade kann es neue Bilder geben; die Datenbank ist jetzt leer, also muessen sie hinein.
+          if (constants._cachedImages.length) schreiben(() => constants._cachedImages);
+        };
+        /* Geloescht wird erst, wenn die andere Verbindung schliesst; bis dahin darf
+           die Kette nicht haengen. Bilder, die ab jetzt dazukommen, sind nicht gemeint. */
+        req.onblocked = () => { alte = bisherige(); blockiert(); fertig(); };
+        req.onerror = e => { fehler(e.target?.error); fertig(); };
+      }));
+    }
+
     /* Naechste id, die hinter allen ausdruecklich geloeschten liegt: Eine id, deren Loeschung noch offen ist, darf nicht an ein neues Bild gehen. */
     const naechsteNachGeloeschten = () => Math.max(0, ...geloescht) + 1;
     const abmelden = () => { geladen = false; };
 
-    return { lade, schreiben, ersetzen, loesche, merkeLoeschung, zuruecksetzen, naechsteNachGeloeschten, abmelden, istGeladen: () => geladen, meldeLadefehler };
+    return { lade, schreiben, ersetzen, loesche, merkeLoeschung, zuruecksetzen, leeren, naechsteNachGeloeschten, abmelden, istGeladen: () => geladen, meldeLadefehler };
   })();
 
   /* SICHERUNG ----------------------------------------------------------------
@@ -1698,8 +1826,8 @@ module.exports = meta => {
         onRequestClose();
       }, ctrl);
       addEventListener('keydown', e => {
-        // offene Loesch-Rueckfrage: Esc bricht nur diese ab; in der Einstellungsansicht geht Esc einen Schritt zurueck, das macht die Ansicht selbst
-        e.key === 'Escape' && !document.querySelector('.DynamicBackgrounds-confirm, .DynamicBackgrounds-settingsView') && layerContainer.childElementCount === 1 && (onRequestClose(), e.stopPropagation())
+        // offene Loesch-Rueckfrage oder offenes Menue der drei Punkte: Esc bricht nur diese ab; in der Einstellungsansicht geht Esc einen Schritt zurueck, das macht die Ansicht selbst
+        e.key === 'Escape' && !document.querySelector('.DynamicBackgrounds-confirm, .DynamicBackgrounds-settingsView, .DynamicBackgrounds-moreMenu') && layerContainer.childElementCount === 1 && (onRequestClose(), e.stopPropagation())
       }, { capture: true, signal: ctrl.signal });
 
       return () => {
@@ -1926,10 +2054,10 @@ module.exports = meta => {
      nicht, ein Rendern setzt sie also nicht zurueck. */
   /* Dieselbe Logik fuer Stapel und Kacheln, nur unterschiedlich stark. Mit
      der Neigung setzt sie die Lichtreflex-Position (--holo-x/--holo-y in
-     Prozent der Karte), die der Holo-Glanz im CSS auswertet. Beim Stapel ist
-     die vorderste Karte das Bezugsmass (190x120, 52px ueber dem Boden des
-     Faechers), sonst bewegte sich der Reflex mit der Stapelflaeche statt mit
-     der Karte. */
+     Prozent der Karte), die der Holo-Glanz im CSS auswertet. Beim Stapel setzt
+     sie die Werte auf der obersten und der wandernden Karte, jeweils nach deren
+     eigenem Kasten, sonst bewegte sich der Reflex mit der Stapelflaeche statt
+     mit der Karte. */
   function makeTilt(maxY, maxX, frontCard) {
     return {
       onMouseMove(e) {
@@ -1946,15 +2074,18 @@ module.exports = meta => {
           const ny = Math.max(-1, Math.min(1, ((p.y - r.top) / r.height - 0.5) * 2));
           el.style.setProperty('--tilt-y', (nx * maxY).toFixed(2) + 'deg');
           el.style.setProperty('--tilt-x', (-ny * maxX).toFixed(2) + 'deg');
-          let hx = (p.x - r.left) / r.width, hy = (p.y - r.top) / r.height;
+          const setzeHolo = (ziel, box) => {
+            const hx = (p.x - box.left) / box.width, hy = (p.y - box.top) / box.height;
+            ziel.style.setProperty('--holo-x', (Math.max(-0.2, Math.min(1.2, hx)) * 100).toFixed(1) + '%');
+            ziel.style.setProperty('--holo-y', (Math.max(-0.2, Math.min(1.2, hy)) * 100).toFixed(1) + '%');
+          };
           if (frontCard) {
-            const fan = el.querySelector('.DynamicBackgrounds-stackFan');
-            const top = r.top + (fan ? fan.offsetHeight : 176) - 52 - 120;
-            hx = (p.x - (r.left + r.width / 2 - 95)) / 190;
-            hy = (p.y - top) / 120;
-          }
-          el.style.setProperty('--holo-x', (Math.max(-0.2, Math.min(1.2, hx)) * 100).toFixed(1) + '%');
-          el.style.setProperty('--holo-y', (Math.max(-0.2, Math.min(1.2, hy)) * 100).toFixed(1) + '%');
+            // Der Glanz sitzt auf der Karte selbst und misst sich an ihrem Kasten.
+            el.querySelectorAll('.DynamicBackgrounds-stackCard.is-top, .DynamicBackgrounds-stackCard.is-travel').forEach(card => {
+              const kb = card.getBoundingClientRect();
+              if (kb.width && kb.height) setzeHolo(card, kb);
+            });
+          } else setzeHolo(el, r);
         });
       },
       onMouseLeave(e) {
@@ -2028,7 +2159,7 @@ module.exports = meta => {
   /** Sichtbare Karten eines Stapels, hinterste zuerst. */
   function stackCardsOf(grid, cat) {
     const stack = Array.from(grid.querySelectorAll('[data-cat]')).find(e => e.dataset.cat === cat);
-    return stack ? Array.from(stack.querySelectorAll('img.DynamicBackgrounds-stackCard:not(.is-queued)')) : [];
+    return stack ? Array.from(stack.querySelectorAll('.DynamicBackgrounds-stackCard:not(.is-queued)')) : [];
   }
 
   function flyBetween(el, from, to, delay, fadeIn) {
@@ -2100,20 +2231,22 @@ module.exports = meta => {
     const stackLen = useRef({});        // Bildanzahl je Kategorie, vom Rendern gepflegt
     /* Mischt einen Stapel um einen Schritt (dir 1 vor, -1 zurueck). Waehrend
        einer laufenden Mischung wird hoechstens ein Schritt vorgemerkt. */
+    const stackEffect = useRef({});     // Effekt je Kategorie, vom Rendern gepflegt
     const rotateStack = useCallback((cat, dir) => {
       const st = stackLock.current[cat] || (stackLock.current[cat] = { busy: false, pending: 0 });
       if (st.busy) { st.pending = dir; return; }
       const m = stackLen.current[cat] || 0;
       if (m < 1) return;
       st.busy = true;
-      setStackAnimating(prev => ({ ...prev, [cat]: dir > 0 ? true : 'back' }));
-      setStackOffsets(prev => ({ ...prev, [cat]: (((prev[cat] || 0) + dir) % m + m) % m }));
-      // Sperre gegen erneutes Ausloesen waehrend der Bewegung
+      // Bei einem einzigen Bild gibt es nichts zu blaettern: nur eine kleine Reaktion der Karte
+      setStackAnimating(prev => ({ ...prev, [cat]: m === 1 ? 'bump' : dir > 0 ? true : 'back' }));
+      if (m > 1) setStackOffsets(prev => ({ ...prev, [cat]: (((prev[cat] || 0) + dir) % m + m) % m }));
+      // Sperre gegen erneutes Ausloesen waehrend der Bewegung, so lang wie der Effekt dauert
       setTimeout(() => {
         st.busy = false;
         setStackAnimating(prev => ({ ...prev, [cat]: false }));
         if (st.pending) { const d = st.pending; st.pending = 0; rotateStack(cat, d); }
-      }, STACK_ANIM_MS);
+      }, stapelDauer(stackEffect.current[cat], m, dir < 0));
     }, []);
     const cancelFlight = () => {
       flightAnims.current.forEach(a => a.cancel());
@@ -2127,6 +2260,13 @@ module.exports = meta => {
     const [showExportOverlay, setShowExportOverlay] = useState(false);
     // Einstellungsansicht im Manager, geoeffnet ueber das Zahnrad
     const [showSettings, setShowSettings] = useState(false);
+    // Menue der drei Punkte: offen/zu und der Wrapper um Knopf und Menue
+    const [moreOffen, setMoreOffen] = useState(false);
+    const moreRef = useRef(null);
+    const schliesseMore = useCallback(zumKnopf => {
+      setMoreOffen(false);
+      if (zumKnopf) moreRef.current?.querySelector('button')?.focus();
+    }, []);
     /* Je Oeffnen des Managers neu: Die Tabelle lebt in diesem Bauteil, das mit
        dem Manager entsteht und vergeht. So bleibt ein gewuerfelter Effekt bis zum
        Schliessen gleich und wird beim naechsten Oeffnen neu gewuerfelt. */
@@ -2699,7 +2839,13 @@ module.exports = meta => {
       };
     }, []);
 
-    useEffect(() => { if (showCategoryInput) categoryInputRef.current?.focus(); }, [showCategoryInput]);
+    // Auch nach der Einstellungsseite: Das Eingabefeld ist dann neu aufgebaut und hat noch keinen Fokus.
+    useEffect(() => { if (showCategoryInput && !showSettings) categoryInputRef.current?.focus(); }, [showCategoryInput, showSettings]);
+    /* Beim Verlassen der Einstellungsseite war der Fokus auf deren Knopf und liegt danach
+       auf dem body; Strg+V erreicht das Fenster dann nicht mehr, weil es am Fenster haengt. */
+    useEffect(() => {
+      if (!showSettings && !showCategoryInput) contentRef.current?.closest('[role="dialog"]')?.focus({ preventScroll: true });
+    }, [showSettings]);
 
     /* Jeder Wechsel zwischen Uebersicht und Kategorie laeuft hier durch: erst
        laufende Fluege abbrechen (damit ein Klick mitten im Flug nichts
@@ -2820,64 +2966,78 @@ module.exports = meta => {
                       path: BAR_ICONS.addImage,
                       onClick: upload.handleUpload
                     }),
-                    jsx(BarButton, {
-                      key: 'more',
-                      label: 'More actions',
-                      path: 'M5 10.3a1.7 1.7 0 100 3.4 1.7 1.7 0 000-3.4zm7 0a1.7 1.7 0 100 3.4 1.7 1.7 0 000-3.4zm7 0a1.7 1.7 0 100 3.4 1.7 1.7 0 000-3.4z',
-                      onClick: e => {
-                        e.preventDefault();
-                        const cats = allCategories;
-                        const gesamt = images.reduce((p, c) => p + (c.image?.size || 0) + (c.thumb?.size || 0), 0);
-                        ContextMenu.open(e, ContextMenu.buildMenu([
-                          { label: 'New category', action: () => setShowCategoryInput(s => !s) },
-                          { label: 'Export ZIP', action: () => setShowExportOverlay(true) },
-                          { label: 'Import ZIP', action: handleImportZip },
-                          {
-                            label: 'Restore backup',
-                            type: 'submenu',
-                            items: sicherung.staende().length
-                              ? sicherung.staende().map(s => ({ label: formatStand(s), action: () => handleRestoreBackup(s) }))
-                              : [{ label: 'No backups yet', disabled: true }]
-                          },
-                          { type: 'separator' },
-                          {
-                            label: 'Open category',
-                            type: 'submenu',
-                            items: [
-                              { label: 'All categories', action: () => setSettings(prev => ({ ...prev, selectedCategory: null })) },
-                              { type: 'separator' },
-                              ...cats.map(cat => ({
-                                label: cat + (groupedByCategory[cat] && groupedByCategory[cat].length
-                                  ? ' (' + groupedByCategory[cat].length + ')' : ' (empty)'),
-                                action: () => setSettings(prev => ({ ...prev, selectedCategory: cat }))
-                              }))
-                            ]
-                          },
-                          { type: 'separator' },
-                          {
-                            label: 'Remove all favorites',
-                            danger: true,
-                            action: () => {
-                              try {
-                                if (!images || !images.some(i => i.favorite)) return UI.showToast('No favorites present.', { type: 'info' });
-                                if (confirm('Remove all favorites?')) {
-                                  setImages(prev => prev.map(i => ({ ...i, favorite: false })));
-                                  UI.showToast('All favorites removed.', { type: 'success' });
-                                }
-                              } catch (err) { console.error(err); UI.showToast('Error removing favorites.', { type: 'error' }); }
+                    jsx('span', { key: 'more', ref: moreRef, className: 'DynamicBackgrounds-moreWrap' }, [
+                      jsx(BarButton, {
+                        key: 'btn',
+                        label: 'More actions',
+                        path: 'M5 10.3a1.7 1.7 0 100 3.4 1.7 1.7 0 000-3.4zm7 0a1.7 1.7 0 100 3.4 1.7 1.7 0 000-3.4zm7 0a1.7 1.7 0 100 3.4 1.7 1.7 0 000-3.4z',
+                        'aria-haspopup': 'menu',
+                        'aria-expanded': moreOffen,
+                        className: moreOffen ? 'open' : undefined,
+                        onClick: e => { e.preventDefault(); setMoreOffen(o => !o); }
+                      }),
+                      moreOffen ? jsx(ActionMenu, {
+                        key: 'menu',
+                        wrapRef: moreRef,
+                        onClose: schliesseMore,
+                        items: (() => {
+                          const cats = allCategories;
+                          const gesamt = images.reduce((p, c) => p + (c.image?.size || 0) + (c.thumb?.size || 0), 0);
+                          return [
+                            { label: 'New category', icon: BAR_ICONS.newFolder, action: () => setShowCategoryInput(s => !s) },
+                            { label: 'Export ZIP', icon: BAR_ICONS.download, action: () => setShowExportOverlay(true) },
+                            { label: 'Import ZIP', icon: BAR_ICONS.upload, action: handleImportZip },
+                            {
+                              label: 'Restore backup',
+                              icon: BAR_ICONS.restore,
+                              type: 'submenu',
+                              items: sicherung.staende().length
+                                ? sicherung.staende().map(s => ({ label: formatStand(s), action: () => handleRestoreBackup(s) }))
+                                : [{ label: 'No backups yet', disabled: true }]
+                            },
+                            { type: 'separator' },
+                            {
+                              label: 'Open category',
+                              icon: BAR_ICONS.folderOpen,
+                              type: 'submenu',
+                              items: [
+                                { label: 'All categories', action: () => setSettings(prev => ({ ...prev, selectedCategory: null })) },
+                                { type: 'separator' },
+                                ...cats.map(cat => ({
+                                  label: cat + (groupedByCategory[cat] && groupedByCategory[cat].length
+                                    ? ' (' + groupedByCategory[cat].length + ')' : ' (empty)'),
+                                  action: () => setSettings(prev => ({ ...prev, selectedCategory: cat }))
+                                }))
+                              ]
+                            },
+                            { type: 'separator' },
+                            {
+                              label: 'Remove all favorites',
+                              icon: BAR_ICONS.starOff,
+                              danger: true,
+                              action: () => {
+                                try {
+                                  if (!images || !images.some(i => i.favorite)) return UI.showToast('No favorites present.', { type: 'info' });
+                                  if (confirm('Remove all favorites?')) {
+                                    setImages(prev => prev.map(i => ({ ...i, favorite: false })));
+                                    UI.showToast('All favorites removed.', { type: 'success' });
+                                  }
+                                } catch (err) { console.error(err); UI.showToast('Error removing favorites.', { type: 'error' }); }
+                              }
+                            },
+                            { type: 'separator' },
+                            /* Vorschauen zaehlen mit: Die Zeile soll den Platzbedarf des
+                               Plugins nennen, und seit 3.8.0 liegt neben jedem Original
+                               eine kleine Fassung. Ohne sie waere die Zahl zu niedrig. */
+                            {
+                              label: 'Total storage size: ' + formatNumber(gesamt) + (settings.selectedCategory ? ` (${filteredImages.length} of ${images.length})` : ''),
+                              icon: BAR_ICONS.storage,
+                              disabled: true
                             }
-                          },
-                          { type: 'separator' },
-                          /* Vorschauen zaehlen mit: Die Zeile soll den Platzbedarf des
-                             Plugins nennen, und seit 3.8.0 liegt neben jedem Original
-                             eine kleine Fassung. Ohne sie waere die Zahl zu niedrig. */
-                          {
-                            label: 'Total storage size: ' + formatNumber(gesamt) + (settings.selectedCategory ? ` (${filteredImages.length} of ${images.length})` : ''),
-                            disabled: true
-                          }
-                        ]));
-                      }
-                    }),
+                          ];
+                        })()
+                      }) : null
+                    ]),
                     jsx(BarButton, {
                       key: 'settings',
                       label: 'Open Settings',
@@ -2966,13 +3126,12 @@ module.exports = meta => {
                       // Enthaelt diese Kategorie das Bild, das gerade laeuft? Dieselbe Quelle wie die Kacheln (currentId).
                       const hasActive = currentId != null && cat === currentCat;
                       const hoverEffekt = hoverEffektFuer(hoverEinstellung, cat, hoverZufall.current);
+                      stackEffect.current[cat] = hoverEffekt;
                       return jsx('div', {
                       key: cat,
                       className: 'DynamicBackgrounds-categoryStack' + (items.length ? '' : ' is-empty'),
                       'data-cat': cat,
                       'data-hover': hoverEffekt,
-                      // Anzahl sichtbarer Karten; die Hover-Effekte rechnen damit die Mitte des Stapels aus.
-                      style: { '--n': Math.min(items.length, 3) },
                       onMouseMove: stackTilt.onMouseMove,
                       // Nach dem Blaettern mit der Maus kehrt die Karte des laufenden Bildes nach oben zurueck.
                       onMouseLeave: e => { stackTilt.onMouseLeave(e); if (hasActive) bringeNachOben(currentId); },
@@ -2984,157 +3143,53 @@ module.exports = meta => {
                         children: [jsx('div', {
                           key: 'stack',
                           className: 'DynamicBackgrounds-stackFan',
-                          // Die Choreografie ergibt sich aus den Slot-Positionen unten und
-                          // laeuft als eine Transition.
-                          // Nur der Effekt "shuffle" mischt die Karten; die anderen sind reines CSS (data-hover am Stapel).
-                          onMouseEnter: hoverEffekt === 'shuffle' ? () => rotateStack(cat, 1) : undefined,
+                          // Die Bewegung ergibt sich aus dem Slot-Modell (stapelPlan) und dem Effekt
+                          // des Stapels; jedes Ueberfahren blaettert um ein Bild weiter.
+                          onMouseEnter: () => rotateStack(cat, 1),
                           children: [(() => {
-                            /* Drei Karten statt fuenf; die Rotation macht die Faecherung. */
-                            const maxCount = 3;
-                            const overlap = 26;   // vertikaler Versatz je Tiefe
-                            const shiftX = 11;    // seitlicher Versatz je Tiefe
-                            const tiltDeg = 2.6;  // Drehung je Tiefe
                             const m = previews.length;
-                            const n = Math.min(m, maxCount);
                             const offset = stackOffsets[cat] || 0;
                             // Leere Kategorie: nur ein gestrichelter Umriss, damit sie sich oeffnen laesst
-                            if (n === 0) return jsx('span', { key: 'ghost', className: 'DynamicBackgrounds-addFace stack' });
-
-                            /* SLOT-MODELL
-                               Jedes Bild bekommt einen Slot; der Slot allein bestimmt Position,
-                               Tiefe und Sichtbarkeit. Eine Rotation erhoeht bei JEDEM Bild den
-                               Slot um genau 1 - und weil alle Slot-Eigenschaften animierbar
-                               sind, gleitet der komplette Stapel in einem Zug.
-
-                                 Slot -1  "auf Abruf": unter dem Stapel, unsichtbar
-                                 Slot 0   unterste sichtbare Karte
-                                 Slot n-1 oberste sichtbare Karte
-                                 Slot n   "ausscheidend": geometrisch auf Slot -1 gesetzt
-
-                               Der Trick steckt in Slot n. Rein rechnerisch laege das Bild ueber
-                               dem Stapel, wir platzieren es aber bewusst dort, wo Slot -1 liegt.
-                               Dadurch faehrt die oberste Karte beim Rotieren nach UNTEN, rutscht
-                               hinter die anderen und blendet aus - genau die Bewegung, die du
-                               wolltest, nur eben als Teil derselben Transition statt als
-                               vorgeschaltete Show-Einlage.
-
-                               Die Extra-Slots werden nur gerendert, wenn genug Bilder vorhanden
-                               sind. Sonst wuerde dasselbe Bild zweimal auftauchen und React
-                               haette doppelte keys. */
-                            // Die ausscheidende Karte (Slot n) hat Vorrang vor der
-                            // Abruf-Karte (Slot -1): ihre Reise ist der eigentliche Effekt.
-                            // Bei genau einem Bild Reserve reicht es nur fuer eine von beiden,
-                            // sonst gaebe es doppelte React-keys.
-                            const renderExiting = m > n;
-                            const renderOnDeck  = m > n + 1;
-                            const fromSlot = renderOnDeck ? -1 : 0;
-                            const toSlot   = renderExiting ? n : n - 1;
-
-                            // Startpunkt der Reise = Position des obersten Slots.
-                            // Das Ziel ist immer die RUHEPOSITION der jeweiligen Karte, wird
-                            // also weiter unten pro Karte berechnet.
-                            const yFrom = -(maxCount - 1) * overlap;
-                            const xFrom = 0;
-
-                            /* Wer macht die Reise?
-                               - Normalfall (mehr Bilder als Slots): die Karte auf Slot n, also
-                                 die gerade oben hinausgeschobene. Sie endet unsichtbar.
-                               - Kategorien mit hoechstens 5 Bildern: hier gibt es keinen Slot n,
-                                 das Fenster IST die ganze Gruppe. Die oberste Karte wandert
-                                 direkt auf den untersten Slot 0 - und uebernimmt die Reise
-                                 selbst, endet aber SICHTBAR. Genau dieser Fall fehlte vorher,
-                                 deshalb ist die Karte dort einfach verschwunden.
-                               Nur waehrend einer laufenden Rotation, sonst wuerde die Animation
-                               schon beim ersten Rendern losspielen. */
-                            const rotating = stackAnimating[cat] === true && !prefersReducedMotion();
-                            // Zurueckblaettern: die Karte, die nach vorn kommt, fliegt ueber die
-                            // normale Transition ohne Wartezeit (kein Reise-Keyframe)
-                            const reverse = stackAnimating[cat] === 'back';
-                            const windowIsWholeGroup = (m === n);
-
-                            const nodes = [];
-                            for (let slot = fromSlot; slot <= toSlot; slot++) {
-                              const p = previews[(((offset + n - 1 - slot) % m) + m) % m];
-                              if (!p) continue;
-
-                              const visible = slot >= 0 && slot <= n - 1;
-                              // Slot n uebernimmt die Geometrie von Slot -1 (siehe oben)
-                              const geomSlot = (slot === n) ? -1 : slot;
-                              const isTraveling = rotating &&
-                                (slot === n || (windowIsWholeGroup && slot === 0));
-
-                              const baseBottom = (maxCount - n + geomSlot) * overlap;
-                              const depth = n - 1 - geomSlot;
-                              const horizontalOffset = -depth * shiftX;
-                              const rotation = -depth * tiltDeg;
-                              /* Abdunklung statt Schatten als Tiefenhinweis - funktioniert auf
-                                 hellen wie dunklen Motiven. */
-                              const dim = Math.max(0, 1 - depth * 0.22);
-
-                              const targetOpacity = visible ? 1 : 0;
-                              // Die Reise-Karte startet VORN (400). Wann sie nach hinten
-                              // wechselt, steuern die Keyframes - nicht dieser Wert.
-                              const z = isTraveling ? 400 : (visible ? slot + 150 : 1);
-
-                              nodes.push(jsx('img', {
+                            if (m === 0) return jsx('span', { key: 'ghost', className: 'DynamicBackgrounds-addFace stack' });
+                            const modus = stackAnimating[cat] === true ? 'vor' : stackAnimating[cat] === 'back' ? 'zurueck' : stackAnimating[cat] === 'bump' ? 'bump' : 'ruhe';
+                            const reduziert = prefersReducedMotion();
+                            const plan = stapelPlan(m, offset, modus === 'vor' && !reduziert);
+                            return plan.map(k => {
+                              const p = previews[k.index];
+                              if (!p) return null;
+                              const zielOpacity = k.visible ? 1 : 0;
+                              const stil = stapelKartenStil(hoverEffekt, k, modus, reduziert);
+                              // Der Rahmen liegt auf der Karte des laufenden Bildes und wandert mit ihr.
+                              const istJetzt = hasActive && p.id === currentId;
+                              return jsx('div', {
                                 key: p.id,
-                                src: ensureThumbURL(p),
-                                alt: '',
                                 'data-img-id': p.id,
-                                onLoad: e => {
-                                  try {
-                                    // auf den Zielwert setzen, nicht pauschal auf 1 - sonst
-                                    // wuerden die unsichtbaren Slots sichtbar
-                                    e.currentTarget.style.opacity = String(isTraveling ? 1 : targetOpacity);
-                                    preloadCache.current.add(p.id);
-                                  } catch (err) {}
-                                },
-                                className: 'DynamicBackgrounds-stackCard' + (visible ? '' : ' is-queued'),
+                                className: 'DynamicBackgrounds-stackCard' + (k.visible ? '' : ' is-queued') + (k.top ? ' is-top' : '') + (k.traveling ? ' is-travel' : ''),
                                 style: {
-                                  // Stapelhoehe steckt im transform, nicht in bottom: nur so
-                                  // laeuft die gesamte Bewegung ueber eine einzige animierbare
-                                  // Eigenschaft. (bottom positiv = hoch, translateY negativ =
-                                  // hoch, daher das Minus.)
-                                  transform: `translate3d(calc(-50% + ${horizontalOffset}px), ${-baseBottom}px, 0) rotate(${rotation}deg)`,
-                                  filter: `brightness(${dim})`,
-                                  zIndex: z,
-                                  opacity: isTraveling ? 1 : (preloadCache.current.has(p.id) ? targetOpacity : 0),
-                                  // Keyframe-Koordinaten: Start ist der oberste Slot, Ziel ist
-                                  // die Ruheposition dieser Karte.
-                                  '--bm-x-from': `${xFrom}px`,
-                                  '--bm-y-from': `${yFrom}px`,
-                                  '--bm-x-to': `${horizontalOffset}px`,
-                                  '--bm-y-to': `${-baseBottom}px`,
-                                  '--bm-rot-to': `${rotation}deg`,
-                                  '--bm-op-end': String(targetOpacity),
-                                  // Tiefe der Karte im Stapel (0 ist die oberste); die Hover-Effekte staffeln danach.
-                                  '--depth': depth,
-                                  // Die wandernde Karte laeuft ueber Keyframes mit
-                                  // Zwischenstationen. Alle anderen interpolieren schlicht von
-                                  // Slot zu Slot - aber mit Verzoegerung, damit sie erst
-                                  // nachruecken, wenn die oberste Karte angehoben ist.
-                                  // Ohne Wert gilt die Animation des Hover-Effekts aus dem CSS.
-                                  animation: isTraveling
-                                    ? `DynamicBackgrounds-cardToBack ${STACK_TRAVEL_MS}ms linear forwards`
-                                    : undefined,
-                                  transition: isTraveling
-                                    ? 'none'
-                                    : prefersReducedMotion()
-                                      ? 'none'
-                                      /* Federnde Kurve: die aufrueckenden Karten schwingen leicht nach.
-                                         translate, rotate und scale sind die Eigenschaften der Hover-Effekte;
-                                         sie stehen hier, weil ein Inline-Wert die Regeln aus dem CSS ersetzt. */
-                                      : `transform ${STACK_SHIFT_MS}ms var(--dbm-ease-spring) ${reverse ? 0 : STACK_SHIFT_DELAY_MS}ms, opacity ${STACK_SHIFT_MS}ms ease ${reverse ? 0 : STACK_SHIFT_DELAY_MS}ms, box-shadow ${STACK_SHIFT_MS}ms ease ${reverse ? 0 : STACK_SHIFT_DELAY_MS}ms, translate var(--hv-dur, 0ms) var(--hv-ease, ease) var(--hv-delay, 0ms), rotate var(--hv-dur, 0ms) var(--hv-ease, ease) var(--hv-delay, 0ms), scale var(--hv-dur, 0ms) var(--hv-ease, ease) var(--hv-delay, 0ms)`
-                                }
-                              }));
-                            }
-                            return nodes;
+                                  ...stil,
+                                  opacity: k.traveling ? 1 : (preloadCache.current.has(p.id) ? zielOpacity : 0)
+                                },
+                                children: [
+                                  jsx('img', {
+                                    key: 'img',
+                                    className: 'DynamicBackgrounds-stackImg',
+                                    src: ensureThumbURL(p),
+                                    alt: '',
+                                    draggable: false,
+                                    onLoad: e => {
+                                      try {
+                                        // auf den Zielwert setzen, nicht pauschal auf 1, sonst wuerden die unsichtbaren Slots sichtbar
+                                        e.currentTarget.parentNode.style.opacity = String(k.traveling ? 1 : zielOpacity);
+                                        preloadCache.current.add(p.id);
+                                      } catch (err) {}
+                                    }
+                                  }),
+                                  istJetzt ? jsx('div', { key: 'now' + currentId, className: 'DynamicBackgrounds-stackNow', 'aria-hidden': 'true' },
+                                    jsx('span', { className: 'DynamicBackgrounds-nowBadge' }, 'Now')) : null
+                                ]
+                              });
+                            });
                           })(),
-                          // Rahmen und Marke, solange die Karte des laufenden Bildes oben liegt. Der key erneuert sie bei jedem Bildwechsel.
-                          hasActive && items.length > 0 && items[(stackOffsets[cat] || 0) % items.length]?.id === currentId
-                            ? jsx('div', { key: 'now' + currentId, className: 'DynamicBackgrounds-stackNow', 'aria-hidden': 'true' },
-                                jsx('span', { className: 'DynamicBackgrounds-nowBadge' }, 'Now'))
-                            : null,
                           jsx('span', { key: 'badge', className: 'DynamicBackgrounds-stackBadge' }, String(items.length))]
                         }),
                         /* Unter dem Stapel statt darauf: auf beliebigen Motiven waere ein Label
@@ -3720,6 +3775,15 @@ module.exports = meta => {
     trash: 'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z',
     folder: 'M10 4H2v16h20V6H12l-2-2z',
     chevron: 'M7 10l5 5 5-5z',
+    chevronRight: 'M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z',
+    newFolder: 'M20 6h-8l-2-2H4c-1.11 0-1.99.89-1.99 2L2 18c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2zm-1 8h-3v3h-2v-3h-3v-2h3V9h2v3h3v2z',
+    download: 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z',
+    upload: 'M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z',
+    restore: 'M13 3a9 9 0 00-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0013 21a9 9 0 000-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z',
+    folderOpen: 'M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 12H4V8h16v10z',
+    starOff: 'M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24zM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4z',
+    storage: 'M2 20h20v-4H2v4zm2-3h2v2H4v-2zM2 4v4h20V4H2zm4 3H4V5h2v2zm-4 7h20v-4H2v4zm2-3h2v2H4v-2z',
+    reset: 'M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z',
     check: 'M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z',
     star: 'M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z',
     gear: 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6'
@@ -3756,6 +3820,108 @@ module.exports = meta => {
           children: jsx('path', { d: path }) })
       })
     });
+  }
+
+  /** Eigenes Menue der drei Punkte, statt Discords Kontextmenue, damit es zum Manager passt.
+   *  Eintraege wie bei ContextMenu.buildMenu (label, action, icon, danger, disabled, type 'separator'
+   *  oder 'submenu' mit items). Ein Untermenue ersetzt die Liste im selben Menue, oben steht ein
+   *  Zurueck-Eintrag. Es haengt am Wrapper (wrapRef) um den Knopf, damit ein Klick auf den Knopf
+   *  nicht als Klick daneben zaehlt. */
+  function ActionMenu({ items, onClose, wrapRef }) {
+    const [stufe, setStufe] = useState(null);
+    const [grenze, setGrenze] = useState(null);
+    const menuRef = useRef(null);
+    const closeRef = useRef(onClose);
+    closeRef.current = onClose;
+
+    // Hoehe und Breite begrenzen, damit das Menue im Manager bleibt; lange Listen scrollen.
+    useLayoutEffect(() => {
+      const wrap = wrapRef.current;
+      if (!wrap) return;
+      const rahmen = (wrap.closest('.DynamicBackgrounds-popoutWrap') || document.documentElement).getBoundingClientRect();
+      const knopf = wrap.getBoundingClientRect();
+      setGrenze({
+        maxHeight: Math.max(160, Math.min(rahmen.bottom, window.innerHeight) - knopf.bottom - 20),
+        maxWidth: Math.max(200, Math.min(340, knopf.right - Math.max(rahmen.left, 0) - 8))
+      });
+    }, [stufe]);
+
+    // Fokus auf den ersten bedienbaren Eintrag, auch nach dem Wechsel der Stufe.
+    useEffect(() => {
+      menuRef.current?.querySelector('[role="menuitem"]:not([aria-disabled="true"])')?.focus();
+    }, [stufe]);
+
+    // Klick daneben und Esc schliessen nur das Menue; Esc darf den Manager nicht mitnehmen.
+    useEffect(() => {
+      const aussen = e => { if (!wrapRef.current?.contains(e.target)) closeRef.current(false); };
+      const taste = e => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation();
+        closeRef.current(true);
+      };
+      document.addEventListener('mousedown', aussen, true);
+      document.addEventListener('keydown', taste, true);
+      return () => {
+        document.removeEventListener('mousedown', aussen, true);
+        document.removeEventListener('keydown', taste, true);
+      };
+    }, []);
+
+    const onKeyDown = e => {
+      const liste = Array.from(menuRef.current?.querySelectorAll('[role="menuitem"]:not([aria-disabled="true"])') || []);
+      if (e.key === 'Tab') { closeRef.current(false); return; }
+      if (!liste.length) return;
+      const i = liste.indexOf(document.activeElement);
+      let ziel = null;
+      if (e.key === 'ArrowDown') ziel = liste[(i + 1) % liste.length];
+      else if (e.key === 'ArrowUp') ziel = liste[(i - 1 + liste.length) % liste.length];
+      else if (e.key === 'Home') ziel = liste[0];
+      else if (e.key === 'End') ziel = liste[liste.length - 1];
+      else if (e.key === 'ArrowRight' && document.activeElement?.getAttribute('aria-haspopup')) document.activeElement.click();
+      else if (e.key === 'ArrowLeft' && stufe !== null) setStufe(null);
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+      ziel?.focus();
+    };
+
+    const eintraege = stufe === null ? items
+      : [{ label: 'Back', icon: BAR_ICONS.back, zurueck: true }, { type: 'separator' }, ...(items[stufe]?.items || [])];
+    const symbol = (pfad, key) => jsx('svg', { key, className: 'DynamicBackgrounds-moreIcon', width: 18, height: 18, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, jsx('path', { d: pfad }));
+    return jsx('div', {
+      ref: menuRef,
+      role: 'menu',
+      'aria-label': stufe === null ? 'More actions' : items[stufe]?.label,
+      tabIndex: -1,
+      className: 'DynamicBackgrounds-moreMenu',
+      style: grenze || undefined,
+      onKeyDown
+    }, eintraege.map((it, i) => {
+      if (it.type === 'separator') return jsx('div', { key: i, role: 'separator', className: 'DynamicBackgrounds-moreSep' });
+      const untermenue = it.type === 'submenu';
+      return jsx('button', {
+        key: i,
+        type: 'button',
+        role: 'menuitem',
+        tabIndex: -1,
+        'aria-disabled': !!it.disabled,
+        'aria-haspopup': untermenue ? 'menu' : undefined,
+        className: 'DynamicBackgrounds-moreItem' + (it.danger ? ' danger' : '') + (it.disabled ? ' disabled' : ''),
+        onClick: () => {
+          if (it.disabled) return;
+          if (it.zurueck) return setStufe(null);
+          if (untermenue) return setStufe(i);
+          closeRef.current(true);
+          it.action && it.action();
+        },
+        children: [
+          it.icon ? symbol(it.icon, 'i') : jsx('span', { key: 'i', className: 'DynamicBackgrounds-moreIcon' }),
+          jsx('span', { key: 't', className: 'DynamicBackgrounds-moreText' }, it.label),
+          untermenue ? symbol(BAR_ICONS.chevronRight, 'c') : null
+        ]
+      });
+    }));
   }
 
   /** Umschalter mit zwei Segmenten. Der Daumen gleitet zum gewaehlten Segment. */
@@ -4061,17 +4227,12 @@ module.exports = meta => {
                   viewTransition.removeImage();
                   slideShowManager.stop();
                   setzeEinstellung('slideshow', 'enabled', false);
-                  const deleteReq = indexedDB.deleteDatabase(DATA_BASE_NAME);
-                  /* Gewollt geleert: Der Speicher darf das weder als Verlust melden
-                     noch die Bilder aus dem Zustand wieder schreiben. Die Sicherung
-                     bleibt, eine leere Sammlung wird nie gesichert. */
-                  deleteReq.onsuccess = () => {
-                    speicher.zuruecksetzen();
-                    constants._cachedImages = [];
-                    offenerManager?.setImages([]);
-                  };
-                  deleteReq.onblocked = () => UI.showToast("Database could not be deleted right away (a connection is still open). Please restart Discord and try again.", { type: 'warning' });
-                  deleteReq.onerror = (ev) => { console.error(ev.target?.error); UI.showToast("Failed to delete the database.", { type: 'error' }); };
+                  // Die Sicherung bleibt, eine leere Sammlung wird nie gesichert.
+                  speicher.leeren({
+                    geleert: alte => offenerManager?.setImages(prev => prev.filter(e => !alte.has(e.id))),
+                    blockiert: () => UI.showToast("Database could not be deleted right away (a connection is still open). Please restart Discord and try again.", { type: 'warning' }),
+                    fehler: err => { console.error(err); UI.showToast("Failed to delete the database.", { type: 'error' }); }
+                  });
                 }
               }
             );
@@ -4243,7 +4404,7 @@ module.exports = meta => {
   /* Regler mit Zahlenfeld. Beim Ziehen wirkt onLive sofort (nur anzeigen), gespeichert
      wird einmal nach einer kurzen Pause, beim Loslassen im Feld und beim Verlassen der
      Ansicht, damit nicht jeder Zwischenschritt auf die Platte geschrieben wird. */
-  function SliderRow({ label, value, min, max, step = 1, suffix = '', disabled, onLive, onCommit }) {
+  function SliderRow({ label, value, min, max, step = 1, suffix = '', standard, disabled, onLive, onCommit }) {
     const nachkomma = (String(step).split('.')[1] || '').length;
     const runde = v => Number(Math.min(max, Math.max(min, v)).toFixed(nachkomma));
     const [live, setLive] = useState(value);
@@ -4278,7 +4439,27 @@ module.exports = meta => {
     };
     const uebernimmText = () => {
       const n = text.trim() === '' ? NaN : Number(text);
-      if (Number.isFinite(n)) { setze(n); speichere(); } else setText(String(live));
+      if (!Number.isFinite(n)) return setText(String(live));
+      // Nichts Neues eingegeben: nicht noch einmal schreiben (etwa nach dem Zuruecksetzen mit Fokus im Feld)
+      if (offen.current === null && runde(n) === value) return setText(String(value));
+      setze(n);
+      speichere();
+    };
+    /* Setzt genau diesen Wert auf die Voreinstellung: sofort und einmal. Ein noch
+       offener Reglerwert wird verworfen, damit er nicht nach dem Zuruecksetzen
+       gespeichert wird. */
+    const hatStandard = standard !== undefined;
+    const aufStandard = hatStandard && runde(live) === runde(standard);
+    const zuruecksetzen = () => {
+      if (!hatStandard) return;
+      clearTimeout(timer.current);
+      timer.current = 0;
+      offen.current = null;
+      const v = runde(standard);
+      setLive(v);
+      setText(String(v));
+      onLive?.(v);
+      commitRef.current(v);
     };
     const anteil = max > min ? (live - min) / (max - min) * 100 : 0;
     return jsx('div', { className: 'DynamicBackgrounds-row slider' + (disabled ? ' is-disabled' : '') }, [
@@ -4307,8 +4488,20 @@ module.exports = meta => {
           onBlur: uebernimmText,
           onKeyDown: e => { if (e.key === 'Enter') e.target.blur(); }
         }),
-        suffix ? jsx('span', { key: 's', className: 'DynamicBackgrounds-rowUnit' }, suffix.trim()) : null
-      ])
+        // Die Einheit steht immer da (auch leer), damit Feld und Knopf in allen Zeilen untereinander sitzen
+        jsx('span', { key: 's', className: 'DynamicBackgrounds-rowUnit' }, suffix.trim())
+      ]),
+      hatStandard ? jsx('button', {
+        key: 'x',
+        type: 'button',
+        className: 'DynamicBackgrounds-valueReset',
+        disabled: disabled || aufStandard,
+        title: aufStandard ? 'Already the default' : 'Reset to default (' + runde(standard) + suffix + ')',
+        'aria-label': 'Reset ' + label + ' to default',
+        // Kein Fokuswechsel: Sonst wuerde der Regler beim Anklicken noch seinen offenen Wert speichern.
+        onMouseDown: e => e.preventDefault(),
+        onClick: zuruecksetzen
+      }, jsx('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, jsx('path', { d: BAR_ICONS.reset }))) : jsx('span', { key: 'x', 'aria-hidden': 'true' })
     ]);
   }
 
@@ -4353,13 +4546,33 @@ module.exports = meta => {
       clearTimeout(timer.current);
       timer.current = setTimeout(() => { setFrisch(false); setLauf(n => n + 1); }, 2000);
     };
-    const an = frisch || fokus;
+    const [maus, setMaus] = useState(false);
+    const an = frisch || fokus || maus;
+    /* Die Vorschau eines Hover-Effekts blaettert drei Karten in Dauerschleife, mit
+       demselben Plan und denselben Keyframes wie der echte Stapel. Endet die
+       Vorschau, kehren die Karten ins Ruhebild zurueck. */
+    const [stapel, setStapel] = useState({ offset: 0, rot: false });
+    useEffect(() => {
+      if (kind !== 'hover' || name === HOVER_RANDOM || !an || prefersReducedMotion()) return undefined;
+      const dauer = stapelDauer(name, 3, false);
+      let tm = 0;
+      const schritt = () => {
+        setStapel(p => ({ offset: (p.offset + 1) % 3, rot: true }));
+        tm = setTimeout(() => { setStapel(p => ({ ...p, rot: false })); tm = setTimeout(schritt, 450); }, dauer);
+      };
+      tm = setTimeout(schritt, 150);
+      return () => { clearTimeout(tm); setStapel({ offset: 0, rot: false }); };
+    }, [an, kind, name]);
     let vorschau;
     if (kind === 'hover' && name !== HOVER_RANDOM) {
-      // Derselbe Aufbau wie ein echter Stapel, damit die Regeln der Hover-Effekte dieselben sind.
-      vorschau = jsx('div', { className: 'DynamicBackgrounds-categoryStack DynamicBackgrounds-fxStack' + (an ? ' is-fresh' : ''), 'data-hover': name, style: { '--n': 3 } },
+      // Derselbe Aufbau wie ein echter Stapel, damit die Regeln dieselben sind.
+      vorschau = jsx('div', { className: 'DynamicBackgrounds-categoryStack DynamicBackgrounds-fxStack' + (an ? ' is-fresh' : ''), 'data-hover': name },
         jsx('div', { className: 'DynamicBackgrounds-stackFan' },
-          [2, 1, 0].map(d => jsx('div', { key: d, className: 'DynamicBackgrounds-stackCard DynamicBackgrounds-fxCard d' + d, style: { '--depth': d } }))));
+          stapelPlan(3, stapel.offset, stapel.rot).map(k => jsx('div', {
+            key: k.index,
+            className: 'DynamicBackgrounds-stackCard DynamicBackgrounds-fxCard c' + k.index,
+            style: { ...stapelKartenStil(name, k, stapel.rot ? 'vor' : 'ruhe', prefersReducedMotion()), opacity: 1 }
+          }))));
     } else if (kind === 'hover') {
       vorschau = jsx('span', { className: 'DynamicBackgrounds-fxDice', 'aria-hidden': 'true' },
         jsx('svg', { width: 34, height: 34, viewBox: '0 0 24 24', fill: 'currentColor' },
@@ -4377,6 +4590,8 @@ module.exports = meta => {
       'data-kind': kind,
       'data-fx': name,
       onClick: waehle,
+      onMouseEnter: () => setMaus(true),
+      onMouseLeave: () => setMaus(false),
       onFocus: e => setFokus(!!e.target.matches?.(':focus-visible')),
       onBlur: () => setFokus(false)
     }, [
@@ -4423,6 +4638,7 @@ module.exports = meta => {
         value: adj[schluessel] ?? defaultSettings.adjustment[schluessel],
         min: a.min, max: a.max, step: a.nachkomma ? Math.pow(10, -a.nachkomma) : 1,
         suffix: a.einheit ? ' ' + a.einheit : '',
+        standard: defaultSettings.adjustment[schluessel],
         onLive: v => zeigeAnpassung(schluessel, v),
         onCommit: v => setzeEinstellung('adjustment', schluessel, v)
       });
@@ -4450,7 +4666,7 @@ module.exports = meta => {
       jsx('div', { key: 'body', className: ['DynamicBackgrounds-settingsBody', constants.scrollbar?.thin].filter(Boolean).join(' ') }, [
         jsx(SettingsSection, { key: 'playback', id: 'playback', title: 'Playback', bereich: 'playback', settings }, [
           jsx(SwitchRow, { key: 'on', label: 'Slideshow', note: 'Changes the background on its own.', checked: !!sl.enabled, onChange: v => setzeEinstellung('slideshow', 'enabled', v) }),
-          jsx(SliderRow, { key: 'int', label: 'Interval', value: (sl.interval ?? defaultSettings.slideshow.interval) / 1000, min: 1, max: 600, suffix: ' s', onCommit: v => setzeEinstellung('slideshow', 'interval', v * 1000) }),
+          jsx(SliderRow, { key: 'int', label: 'Interval', value: (sl.interval ?? defaultSettings.slideshow.interval) / 1000, min: 1, max: 600, suffix: ' s', standard: defaultSettings.slideshow.interval / 1000, onCommit: v => setzeEinstellung('slideshow', 'interval', v * 1000) }),
           jsx(SwitchRow, { key: 'shuf', label: 'Shuffle', note: 'Picks random images instead of following the collection order.', checked: !!sl.shuffle, onChange: v => setzeEinstellung('slideshow', 'shuffle', v) }),
           jsx(SwitchRow, { key: 'fav', label: 'Favorites only', note: 'Uses all images while none is marked as favorite.', checked: !!sl.favoritesOnly, onChange: v => setzeEinstellung('slideshow', 'favoritesOnly', v) }),
           jsx('div', { key: 'cat', className: 'DynamicBackgrounds-row stacked' }, [
@@ -4464,13 +4680,13 @@ module.exports = meta => {
         ]),
         jsx(SettingsSection, { key: 'transition', id: 'transition', title: 'Transition', hint: 'How the background changes from one image to the next.', bereich: 'transition', settings }, [
           jsx(SwitchRow, { key: 'on', label: 'Animate image changes', checked: !!tr.enabled, onChange: v => setzeEinstellung('transition', 'enabled', v) }),
-          jsx(SliderRow, { key: 'dur', label: 'Duration', value: tr.duration ?? defaultSettings.transition.duration, min: 0, max: 3000, step: 50, suffix: ' ms', disabled: !tr.enabled, onCommit: v => setzeEinstellung('transition', 'duration', v) }),
+          jsx(SliderRow, { key: 'dur', label: 'Duration', value: tr.duration ?? defaultSettings.transition.duration, min: 0, max: 3000, step: 50, suffix: ' ms', standard: defaultSettings.transition.duration, disabled: !tr.enabled, onCommit: v => setzeEinstellung('transition', 'duration', v) }),
           jsx(EffectGrid, { key: 'fx', label: 'Transition effect', kind: 'transition', effects: Object.entries(transitionTypes), value: tr.type || 'fade', onSelect: n => setzeEinstellung('transition', 'type', n) })
         ]),
         jsx(SettingsSection, { key: 'ambient', id: 'ambient', title: 'Ambient', hint: 'Slow motion that stays on the image. It works with every transition, even when transitions are off.', bereich: 'ambient', settings }, [
           jsx(EffectGrid, { key: 'fx', label: 'Ambient effect', kind: 'ambient', effects: Object.entries(ambientTypes), value: tr.ambient || 'none', onSelect: n => setzeEinstellung('transition', 'ambient', n) }),
           jsx(SliderRow, {
-            key: 'speed', label: 'Speed', value: tr.ambientSpeed ?? defaultSettings.transition.ambientSpeed, min: 10, max: 600, step: 5, suffix: ' %',
+            key: 'speed', label: 'Speed', value: tr.ambientSpeed ?? defaultSettings.transition.ambientSpeed, min: 10, max: 600, step: 5, suffix: ' %', standard: defaultSettings.transition.ambientSpeed,
             disabled: (tr.ambient || 'none') === 'none',
             /* Beim Ziehen nur die CSS-Variable: Die Keyframes des Glitch-Effekts neu zu
                schreiben wuerde die laufende Animation ununterbrochen neu starten. */
@@ -5473,6 +5689,64 @@ module.exports = meta => {
 .DynamicBackgrounds-quickMenuItem.on { color: var(--dbm-accent); font-weight: 700; }
 .DynamicBackgrounds-quickMenuItem.on .DynamicBackgrounds-quickCheck { opacity: 1; }
 
+/* Menue der drei Punkte: eigene Flaeche wie die Kategorieliste, rechtsbuendig am
+   Knopf. Hoehe und Breite begrenzt das Skript auf den Manager, lange Listen
+   scrollen. Feste Farben, damit weder Discord noch ein Theme es umfaerbt. */
+.DynamicBackgrounds-moreWrap { position: relative; display: inline-flex; }
+.DynamicBackgrounds-barBtn.open { background: var(--dbm-surface-hover); color: var(--dbm-text); }
+.DynamicBackgrounds-moreMenu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 232px;
+  max-width: 340px;
+  max-height: 360px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+  padding: 6px;
+  box-sizing: border-box;
+  border-radius: var(--dbm-radius-lg);
+  background: hsl(232 20% 11%);
+  color: #f4f5fa;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 18px 40px -8px rgba(0, 0, 0, 0.75);
+  z-index: 40;
+  font-size: 14px;
+  outline: none;
+  transform-origin: calc(100% - 19px) 0;
+  animation: DynamicBackgrounds-menuIn 260ms var(--dbm-ease-out);
+}
+.DynamicBackgrounds-moreItem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: var(--dbm-radius-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: background-color var(--dbm-dur-fast) ease, color var(--dbm-dur-fast) ease;
+}
+.DynamicBackgrounds-moreItem:hover,
+.DynamicBackgrounds-moreItem:focus-visible { background: hsl(232 18% 15%); }
+.DynamicBackgrounds-moreItem:focus-visible { box-shadow: inset 0 0 0 2px var(--dbm-accent); }
+.DynamicBackgrounds-moreIcon { flex: 0 0 18px; width: 18px; height: 18px; color: rgba(244, 245, 250, 0.6); }
+.DynamicBackgrounds-moreItem:is(:hover, :focus-visible) .DynamicBackgrounds-moreIcon { color: var(--dbm-accent); }
+.DynamicBackgrounds-moreText { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.DynamicBackgrounds-moreItem[aria-haspopup] > svg:last-child { color: rgba(244, 245, 250, 0.6); }
+.DynamicBackgrounds-moreItem.danger,
+.DynamicBackgrounds-moreItem.danger .DynamicBackgrounds-moreIcon { color: #e0626b; }
+.DynamicBackgrounds-moreItem.danger:is(:hover, :focus-visible) { background: rgba(209, 83, 83, 0.18); }
+.DynamicBackgrounds-moreItem.disabled { cursor: default; opacity: 0.6; }
+.DynamicBackgrounds-moreItem.disabled:hover { background: transparent; }
+.DynamicBackgrounds-moreItem.disabled .DynamicBackgrounds-moreIcon { color: rgba(244, 245, 250, 0.6); }
+.DynamicBackgrounds-moreSep { height: 1px; margin: 6px 8px; background: rgba(255, 255, 255, 0.07); }
+
 /* Rechts die runden Knoepfe. Der erste (Bilder hinzufuegen) ist gefuellt. */
 .DynamicBackgrounds-toolEnd {
   display: flex;
@@ -5739,15 +6013,24 @@ module.exports = meta => {
   display: block;
   width: 190px;
   height: 120px;
-  object-fit: cover;
   border-radius: 10px;
-  /* Deutlich sichtbar, sonst verschwimmen aehnliche Bilder zu Streifen */
-  border: 1px solid rgba(255,255,255,0.13);
   box-shadow: 0 10px 26px rgba(0,0,0,0.45);
   pointer-events: auto;
   will-change: transform;
   backface-visibility: hidden;
   transform-style: preserve-3d;
+}
+/* Die Karte ist ein Element mit dem Bild darin; Glanz (::after) und Now-Rahmen
+   liegen in ihr und bewegen sich dadurch mit, ohne eigene Transformationen. */
+.DynamicBackgrounds-stackImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  object-fit: cover;
+  border-radius: inherit;
+  /* Deutlich sichtbar, sonst verschwimmen aehnliche Bilder zu Streifen */
+  border: 1px solid rgba(255,255,255,0.13);
 }
 .DynamicBackgrounds-stackCard.is-queued {
   box-shadow: 0 4px 12px rgba(0,0,0,0.3);
@@ -6003,26 +6286,21 @@ module.exports = meta => {
 }
 
 /* Beim Ueberfahren leuchten alle Karten des Stapels, auch die verdeckten. */
-.DynamicBackgrounds-categoryStack:hover img {
+.DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackCard {
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45),
               0 0 16px 0 color-mix(in srgb, var(--dbm-accent) 30%, transparent);
 }
 
 /* Die Kategorie, aus der das aktuell laufende Bild stammt: Rahmen in der
-   Akzentfarbe und die Marke "Now" auf der obersten Karte, wie bei der Kachel
-   in der Kategorie. Der Rahmen liegt als eigenes Element ueber der Karte (190x120,
-   52px ueber dem Boden des Faechers) und blendet erst ein, wenn die Karten
-   nachgerueckt sind. */
+   Akzentfarbe und die Marke "Now" auf der Karte dieses Bildes, wie bei der
+   Kachel in der Kategorie. Der Rahmen ist Kind der Karte und liegt ueber ihrer
+   ganzen Flaeche; er blendet ein, wenn das Bild zum laufenden wird. */
 .DynamicBackgrounds-stackNow {
   position: absolute;
-  left: 50%;
-  bottom: 52px;
-  z-index: 450;
-  width: 190px;
-  height: 120px;
-  margin-left: -95px;
+  inset: 0;
+  z-index: 2;
   box-sizing: border-box;
-  border-radius: 10px;
+  border-radius: inherit;
   outline: 2px solid var(--dbm-accent);
   outline-offset: 2px;
   box-shadow: 0 0 14px 1px color-mix(in srgb, var(--dbm-accent) 35%, transparent);
@@ -6034,64 +6312,14 @@ module.exports = meta => {
 }
 
 /* HOVER-EFFEKTE DER STAPEL
-   Jeder Stapel traegt data-hover mit dem Namen seines Effekts. shuffle macht das
-   Skript (die Karten rotieren), die uebrigen sind reines CSS und bewegen nur
-   transform und opacity. translate, rotate und scale sind eigene Eigenschaften
-   und kommen zum Inline-transform der Karte dazu, ohne es zu ueberschreiben. Die
-   Regeln stehen unter :hover; :is(:hover, .is-fresh) laesst die Vorschau in den
-   Einstellungen denselben Zustand ohne Maus zeigen. --depth steht je Karte inline
-   (0 ist die oberste), --n je Stapel. Der Now-Rahmen geht als oberste Karte mit,
-   sonst bliebe er stehen, wenn sich die Karte bewegt. Im Ruhezustand laeuft nichts. */
-.DynamicBackgrounds-stackCard,
-.DynamicBackgrounds-stackNow {
-  /* spread: -1 bis 1 ueber den Stapel (mittig 0); top: 1 nur fuer die oberste Karte */
-  --spread: calc((var(--n, 3) - 1) / 2 - var(--depth, 0));
-  --top: clamp(0, calc(1 - var(--depth, 0)), 1);
-  --hv-dur: 480ms;
-  --hv-ease: var(--dbm-ease-spring);
-  --hv-delay: 0ms;
-}
-.DynamicBackgrounds-stackNow {
-  --depth: 0;
-  transition: translate var(--hv-dur) var(--hv-ease) var(--hv-delay), rotate var(--hv-dur) var(--hv-ease) var(--hv-delay), scale var(--hv-dur) var(--hv-ease) var(--hv-delay);
-}
+   Jedes Ueberfahren blaettert einen Stapel um ein Bild weiter (rotateStack). Der
+   Effekt (data-hover am Stapel, stapelBewegung im Skript) bestimmt nur die Reise
+   der obersten Karte nach hinten, die Keyframes DynamicBackgrounds-cardToBack-<effekt>
+   weiter unten, und das Nachruecken der uebrigen, das inline als transition an den
+   Karten steht. Nach der Bewegung liegen alle Karten in ihren Slot-Positionen.
+   Im Ruhezustand laeuft nichts. */
 
-/* Fan out: Die Karten spreizen sich wie ein Faecher, die oberste nach rechts. */
-.DynamicBackgrounds-categoryStack[data-hover="fan"]:is(:hover, .is-fresh) :is(.DynamicBackgrounds-stackCard:not(.is-queued), .DynamicBackgrounds-stackNow) {
-  rotate: calc(var(--spread) * 14deg);
-  translate: calc(var(--spread) * 10px + 4px) 0;
-  --hv-delay: calc(var(--depth) * 30ms);
-}
-
-/* Peek: Die oberste Karte rutscht nach unten rechts und gibt den Blick auf die dahinter frei. */
-.DynamicBackgrounds-categoryStack[data-hover="peek"]:is(:hover, .is-fresh) :is(.DynamicBackgrounds-stackCard:not(.is-queued), .DynamicBackgrounds-stackNow) {
-  rotate: calc(var(--top) * 4deg);
-  translate: calc(var(--top) * 26px) calc(var(--top) * 38px);
-}
-
-/* Spotlight: Die oberste Karte tritt vor und waechst, die uebrigen weichen zurueck. */
-.DynamicBackgrounds-categoryStack[data-hover="spotlight"]:is(:hover, .is-fresh) :is(.DynamicBackgrounds-stackCard:not(.is-queued), .DynamicBackgrounds-stackNow) {
-  scale: calc(0.94 + var(--top) * 0.15);
-  translate: calc(var(--top) * 4px - 4px) calc(4px - var(--top) * 14px);
-}
-
-/* Hop: Die Karten huepfen nacheinander, die hinterste zuerst, und landen wieder. */
-.DynamicBackgrounds-categoryStack[data-hover="hop"]:is(:hover, .is-fresh) .DynamicBackgrounds-stackCard:not(.is-queued) {
-  animation: DynamicBackgrounds-hop 560ms var(--dbm-ease-out) calc((var(--n, 3) - 1 - var(--depth)) * 70ms);
-}
-/* Der Rahmen behaelt seine Einblendung in der Liste, sonst startete sie neu. */
-.DynamicBackgrounds-categoryStack[data-hover="hop"]:is(:hover, .is-fresh) .DynamicBackgrounds-stackNow {
-  animation: DynamicBackgrounds-stackNowIn var(--dbm-dur) var(--dbm-ease-out) 320ms backwards,
-             DynamicBackgrounds-hop 560ms var(--dbm-ease-out) calc((var(--n, 3) - 1) * 70ms);
-}
-@keyframes DynamicBackgrounds-hop {
-  0%   { translate: 0 0; animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1); }
-  36%  { translate: 0 -14px; animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.5); }
-  70%  { translate: 0 3px; animation-timing-function: ease-out; }
-  100% { translate: 0 0; }
-}
-
-/* Jelly: Der ganze Stapel wird gestaucht und gedehnt und schwingt aus. */
+/* Jelly: Zusaetzlich zur Reise der Karte wackelt der ganze Stapel einmal. */
 .DynamicBackgrounds-categoryStack[data-hover="jelly"]:is(:hover, .is-fresh) > .DynamicBackgrounds-stackFan {
   animation: DynamicBackgrounds-jelly 780ms var(--dbm-ease-out);
 }
@@ -6101,6 +6329,13 @@ module.exports = meta => {
   34%      { scale: 0.94 1.08; }
   52%      { scale: 1.04 0.97; }
   72%      { scale: 0.99 1.01; }
+}
+
+/* Ein einziges Bild: nichts zu blaettern, die Karte reagiert nur kurz. */
+@keyframes DynamicBackgrounds-cardBump {
+  0%, 100% { scale: 1; rotate: 0deg; }
+  35%      { scale: 1.05; rotate: -1.6deg; }
+  70%      { scale: 0.98; rotate: 0.8deg; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -6191,11 +6426,13 @@ module.exports = meta => {
 /* Holo-Glanz: weicher Lichtfleck an der Mausposition plus schwacher
    diagonaler Regenbogenschimmer, beide als Verlaeufe. Das Overlay existiert
    nur beim Hover (content: none sonst), im Ruhezustand gibt es keine Ebene.
-   Ohne mix-blend-mode: geringe Deckkraft reicht. */
+   Ohne mix-blend-mode: geringe Deckkraft reicht. Beim Stapel ist es das
+   ::after der obersten und der wandernden Karte und bewegt sich mit ihr. */
 .DynamicBackgrounds-imageWrapper:hover::after,
-.DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackFan::after {
+.DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackCard:is(.is-top, .is-travel)::after {
   content: '';
   position: absolute;
+  inset: 0;
   z-index: 4;
   border-radius: inherit;
   pointer-events: none;
@@ -6205,19 +6442,6 @@ module.exports = meta => {
   background-size: 100% 100%, 260% 260%;
   background-position: 0 0, var(--holo-x, 50%) var(--holo-y, 50%);
   animation: DynamicBackgrounds-holoIn 220ms ease-out;
-}
-.DynamicBackgrounds-imageWrapper:hover::after {
-  inset: 0;
-}
-/* Beim Stapel liegt das Overlay auf der vordersten Karte (190x120, 52px ueber dem Boden) */
-.DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackFan::after {
-  left: 50%;
-  bottom: 52px;
-  width: 190px;
-  height: 120px;
-  margin-left: -95px;
-  border-radius: 10px;
-  z-index: 600;
 }
 @keyframes DynamicBackgrounds-holoIn {
   from { opacity: 0; }
@@ -6299,9 +6523,6 @@ module.exports = meta => {
   border-color: color-mix(in srgb, var(--dbm-accent) 55%, transparent);
 }
 .DynamicBackgrounds-addTile .DynamicBackgrounds-categoryName { color: inherit; }
-/* Der Glanz der Stapel liegt auf Karten; ein leerer Stapel hat keine. */
-.DynamicBackgrounds-categoryStack.is-empty .DynamicBackgrounds-stackFan::after { display: none; }
-
 /* Leere Sammlung und leere Kategorie: eine Ansicht ueber die ganze
    Rasterbreite. Die drei Umrisse haben die Form der Stapelkarten; im Ruhezustand
    steht alles still, beim Ueberfahren faechern sie sich auf. */
@@ -6834,12 +7055,31 @@ input.DynamicBackgrounds-fallbackSlider {
 }
 .DynamicBackgrounds-row.is-disabled { opacity: 0.45; }
 .DynamicBackgrounds-row.stacked { flex-direction: column; align-items: stretch; gap: 8px; }
-.DynamicBackgrounds-row.slider { display: grid; grid-template-columns: 104px minmax(0, 1fr) 118px; gap: 14px; }
+.DynamicBackgrounds-row.slider { display: grid; grid-template-columns: 104px minmax(0, 1fr) 118px 26px; gap: 14px; }
 .DynamicBackgrounds-rowText { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .DynamicBackgrounds-rowLabel { color: var(--dbm-text); font-size: 14px; font-weight: 600; }
 .DynamicBackgrounds-rowNote { color: var(--dbm-text-muted); font-size: 12px; line-height: 1.35; }
 .DynamicBackgrounds-rowValue { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
-.DynamicBackgrounds-rowUnit { min-width: 20px; color: var(--dbm-text-muted); font-size: 12px; }
+.DynamicBackgrounds-rowUnit { flex: 0 0 22px; width: 22px; color: var(--dbm-text-muted); font-size: 12px; }
+/* Zuruecksetzen eines einzelnen Werts, in der vierten Spalte jeder Reglerzeile */
+.DynamicBackgrounds-valueReset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--dbm-surface);
+  box-shadow: inset 0 0 0 1px var(--dbm-line);
+  color: var(--dbm-text-muted);
+  cursor: pointer;
+  transition: background-color var(--dbm-dur-fast) ease, color var(--dbm-dur-fast) ease;
+}
+.DynamicBackgrounds-valueReset:hover:not(:disabled) { background: var(--dbm-surface-hover); color: var(--dbm-accent); }
+.DynamicBackgrounds-valueReset:disabled { opacity: 0.3; cursor: default; }
+.DynamicBackgrounds-valueReset:focus-visible { outline: 2px solid var(--dbm-accent); outline-offset: 2px; }
 
 /* Schalter: Spur und Knopf, bei "an" in der Akzentfarbe. */
 .DynamicBackgrounds-switch {
@@ -7032,7 +7272,7 @@ input.DynamicBackgrounds-numField:focus-visible {
 
 /* Vorschau der Hover-Effekte: derselbe Aufbau wie ein Stapel in der Uebersicht, damit
    die Regeln der Effekte dieselben sind. Der Stapel fuellt die ganze Kachel, die Karten
-   sitzen ueber --depth statt ueber Inline-Werte und sind verkleinert. */
+   laufen ueber denselben Plan und dieselben Keyframes und sind verkleinert. */
 .DynamicBackgrounds-fxStack {
   position: absolute;
   inset: 0;
@@ -7043,38 +7283,13 @@ input.DynamicBackgrounds-numField:focus-visible {
 }
 .DynamicBackgrounds-fxStack:hover { transform: none; }
 .DynamicBackgrounds-fxStack .DynamicBackgrounds-stackFan { zoom: 0.46; margin-top: 12px; }
-.DynamicBackgrounds-fxStack .DynamicBackgrounds-stackFan::after { display: none; }
 .DynamicBackgrounds-fxCard {
-  transform: translate3d(calc(-50% - var(--depth) * 11px), calc((var(--depth) - 2) * 26px), 0) rotate(calc(var(--depth) * -2.6deg));
-  z-index: calc(152 - var(--depth));
-  filter: brightness(calc(1 - var(--depth) * 0.22));
-  transition: translate var(--hv-dur) var(--hv-ease) var(--hv-delay), rotate var(--hv-dur) var(--hv-ease) var(--hv-delay), scale var(--hv-dur) var(--hv-ease) var(--hv-delay);
+  /* Lage, Tiefe und Bewegung stehen inline (stapelKartenStil), wie am echten Stapel */
+  background: #2a2c3a;
 }
-.DynamicBackgrounds-fxCard.d0 { background: linear-gradient(135deg, var(--dbm-accent), var(--dbm-accent-2)); }
-.DynamicBackgrounds-fxCard.d1 { background: linear-gradient(135deg, #2dd4bf, #3b82f6); }
-.DynamicBackgrounds-fxCard.d2 { background: linear-gradient(135deg, #f59e0b, #ef4444); }
-/* Hop und Jelly spielen in der Vorschau fortlaufend, solange sie aktiv ist. */
-.DynamicBackgrounds-fxStack[data-hover="hop"]:is(:hover, .is-fresh) .DynamicBackgrounds-fxCard,
-.DynamicBackgrounds-fxStack[data-hover="jelly"]:is(:hover, .is-fresh) > .DynamicBackgrounds-stackFan {
-  animation-iteration-count: infinite;
-}
-/* Shuffle ist im Manager ein Skript; die Vorschau zeigt die Bewegung nach: oberste Karte nach hinten, die anderen rutschen nach. */
-.DynamicBackgrounds-fxStack[data-hover="shuffle"]:is(:hover, .is-fresh) .DynamicBackgrounds-fxCard.d0 {
-  animation: DynamicBackgrounds-pvShuffleBack 1300ms ease-in-out infinite alternate;
-}
-.DynamicBackgrounds-fxStack[data-hover="shuffle"]:is(:hover, .is-fresh) .DynamicBackgrounds-fxCard:is(.d1, .d2) {
-  animation: DynamicBackgrounds-pvShuffleUp 1300ms ease-in-out infinite alternate;
-}
-@keyframes DynamicBackgrounds-pvShuffleBack {
-  0%, 10% { translate: 0 0; rotate: 0deg; z-index: 152; }
-  30% { translate: 14px -10px; rotate: 6deg; z-index: 152; }
-  34% { z-index: 149; }
-  70%, 100% { translate: -22px 52px; rotate: -5.2deg; z-index: 149; }
-}
-@keyframes DynamicBackgrounds-pvShuffleUp {
-  0%, 30% { translate: 0 0; rotate: 0deg; }
-  70%, 100% { translate: 11px -26px; rotate: 2.6deg; }
-}
+.DynamicBackgrounds-fxCard.c0 { background: linear-gradient(135deg, var(--dbm-accent), var(--dbm-accent-2)); }
+.DynamicBackgrounds-fxCard.c1 { background: linear-gradient(135deg, #2dd4bf, #3b82f6); }
+.DynamicBackgrounds-fxCard.c2 { background: linear-gradient(135deg, #f59e0b, #ef4444); }
 .DynamicBackgrounds-fxDice {
   display: grid;
   place-items: center;
@@ -7122,7 +7337,7 @@ input.DynamicBackgrounds-numField:focus-visible {
      100% unten eingereiht, blendet aus
 
    Ausgeblendet wird erst ab 82%, damit der Weg wirklich sichtbar ist. */
-@keyframes DynamicBackgrounds-cardToBack {
+@keyframes DynamicBackgrounds-cardToBack-shuffle {
   0% {
     transform: translate3d(calc(-50% + var(--bm-x-from)), var(--bm-y-from), 0) rotate(0deg) scale(1);
     opacity: 1;
@@ -7158,6 +7373,195 @@ input.DynamicBackgrounds-numField:focus-visible {
     transform: translate3d(calc(-50% + var(--bm-x-to)), var(--bm-y-to), 0) rotate(var(--bm-rot-to, 0deg)) scale(1);
     /* 0 wenn die Karte aus dem Fenster faellt, 1 wenn sie sichtbar unten
        wieder einreiht (Kategorien mit hoechstens 5 Bildern). */
+    opacity: var(--bm-op-end, 0);
+    z-index: 1;
+  }
+}
+
+/* Swing out (720 ms): Die oberste Karte schwingt seitlich hinaus und dreht dabei auf, wird bei 32 Prozent hinter den Stapel genommen und schwenkt gegen die Drehung von unten zurueck. */
+@keyframes DynamicBackgrounds-cardToBack-fan {
+  0% {
+    transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from)), 0) rotate(0deg) scale(1);
+    opacity: 1;
+    z-index: 400;
+    animation-timing-function: cubic-bezier(0.2, 0.8, 0.3, 1);
+  }
+  30% {
+    transform: translate3d(calc(-50% + var(--bm-x-from) + 84px), calc(var(--bm-y-from) + -14px), 0) rotate(24deg) scale(1.03);
+    opacity: 1;
+    z-index: 400;
+    animation-timing-function: ease-in-out;
+  }
+  32% {
+    z-index: 1;
+  }
+  70% {
+    transform: translate3d(calc(-50% + var(--bm-x-to) + 34px), calc(var(--bm-y-to) + 6px), 0) rotate(calc(var(--bm-rot-to, 0deg) + 12deg)) scale(0.97);
+    opacity: 1;
+    animation-timing-function: ease-out;
+  }
+  84% {
+    transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to)), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to)), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(1);
+    opacity: var(--bm-op-end, 0);
+    z-index: 1;
+  }
+}
+
+/* Slide (600 ms): Die Karte gleitet ohne Drehung nach rechts unten vom Stapel, gibt den Blick auf die dahinter frei und schiebt sich flach unter den Stapel. */
+@keyframes DynamicBackgrounds-cardToBack-peek {
+  0% {
+    transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from)), 0) rotate(0deg) scale(1);
+    opacity: 1;
+    z-index: 400;
+    animation-timing-function: cubic-bezier(0.3, 0, 0.3, 1);
+  }
+  40% {
+    transform: translate3d(calc(-50% + var(--bm-x-from) + 66px), calc(var(--bm-y-from) + 44px), 0) rotate(3deg) scale(1);
+    opacity: 1;
+    z-index: 400;
+    animation-timing-function: ease-in-out;
+  }
+  42% {
+    z-index: 1;
+  }
+  75% {
+    transform: translate3d(calc(-50% + var(--bm-x-to) + -6px), calc(var(--bm-y-to)), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(0.98);
+    opacity: 1;
+    animation-timing-function: ease-out;
+  }
+  88% {
+    transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to)), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to)), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(1);
+    opacity: var(--bm-op-end, 0);
+    z-index: 1;
+  }
+}
+
+/* Spotlight (900 ms): Die Karte steigt senkrecht auf und waechst, haelt einen Moment im Licht (30 bis 36 Prozent), sinkt dann schrumpfend hinter den Stapel. */
+@keyframes DynamicBackgrounds-cardToBack-spotlight {
+  0% {
+    transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from)), 0) rotate(0deg) scale(1);
+    opacity: 1;
+    z-index: 400;
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  30% {
+    transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from) + -84px), 0) rotate(0deg) scale(1.18);
+    opacity: 1;
+    z-index: 400;
+    animation-timing-function: linear;
+  }
+  36% {
+    transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from) + -84px), 0) rotate(0deg) scale(1.18);
+    opacity: 1;
+    z-index: 400;
+    animation-timing-function: cubic-bezier(0.55, 0, 0.35, 1);
+  }
+  38% {
+    z-index: 1;
+  }
+  70% {
+    transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to) + 6px), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(0.92);
+    opacity: 1;
+    animation-timing-function: ease-out;
+  }
+  86% {
+    transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to)), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to)), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(1);
+    opacity: var(--bm-op-end, 0);
+    z-index: 1;
+  }
+}
+
+/* Hop (640 ms): Ein schneller Sprung senkrecht nach oben, bei 24 Prozent hinter den Stapel, dort landet die Karte gestaucht und federt zweimal nach. */
+@keyframes DynamicBackgrounds-cardToBack-hop {
+  0% {
+    transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from)), 0) rotate(0deg) scale(1);
+    opacity: 1;
+    z-index: 400;
+    animation-timing-function: cubic-bezier(0.2, 0.8, 0.4, 1);
+  }
+  22% {
+    transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from) + -72px), 0) rotate(-4deg) scale(1.02);
+    opacity: 1;
+    z-index: 400;
+    animation-timing-function: cubic-bezier(0.6, 0, 0.9, 0.5);
+  }
+  24% {
+    z-index: 1;
+  }
+  58% {
+    transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to) + 8px), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(1.06, 0.9);
+    opacity: 1;
+    animation-timing-function: ease-out;
+  }
+  72% {
+    transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to) + -14px), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(0.97, 1.05);
+    opacity: 1;
+    animation-timing-function: ease-in;
+  }
+  86% {
+    transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to) + 2px), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(1.02, 0.98);
+    opacity: 1;
+    animation-timing-function: ease-out;
+  }
+  100% {
+    transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to)), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(1);
+    opacity: var(--bm-op-end, 0);
+    z-index: 1;
+  }
+}
+
+/* Jelly (900 ms): Die Karte duckt sich gestaucht, schnellt gestreckt und verdreht nach oben (30 Prozent hinter den Stapel) und wackelt hinten in mehreren Schwingungen aus. */
+@keyframes DynamicBackgrounds-cardToBack-jelly {
+  0% {
+    transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from)), 0) rotate(0deg) scale(1);
+    opacity: 1;
+    z-index: 400;
+    animation-timing-function: ease-out;
+  }
+  10% {
+    transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from) + 8px), 0) rotate(0deg) scale(1.14, 0.86);
+    opacity: 1;
+    z-index: 400;
+    animation-timing-function: cubic-bezier(0.2, 0.8, 0.3, 1);
+  }
+  28% {
+    transform: translate3d(calc(-50% + var(--bm-x-from) + -10px), calc(var(--bm-y-from) + -96px), 0) rotate(-8deg) scale(0.86, 1.2);
+    opacity: 1;
+    z-index: 400;
+    animation-timing-function: ease-in-out;
+  }
+  30% {
+    z-index: 1;
+  }
+  56% {
+    transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to) + 14px), 0) rotate(calc(var(--bm-rot-to, 0deg) + 4deg)) scale(1.14, 0.84);
+    opacity: 1;
+    animation-timing-function: ease-out;
+  }
+  72% {
+    transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to) + -6px), 0) rotate(calc(var(--bm-rot-to, 0deg) + -2deg)) scale(0.94, 1.08);
+    opacity: 1;
+    animation-timing-function: ease-in-out;
+  }
+  88% {
+    transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to)), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(1.02, 0.99);
+    opacity: 1;
+    animation-timing-function: ease-out;
+  }
+  100% {
+    transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to)), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(1);
     opacity: var(--bm-op-end, 0);
     z-index: 1;
   }
