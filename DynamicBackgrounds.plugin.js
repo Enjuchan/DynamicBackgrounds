@@ -442,7 +442,7 @@ function rauschfeld(b, h, zx, zy, oktaven, seed, bestand = 0.5) {
    das sich selbst mitnimmt und quellfrei gehalten wird, und darin eine Dichte. Mehrere
    Muender am Rand atmen abwechselnd aus. Greift auf nichts ausserhalb zu, weil der
    Quelltext als Ganzes in einen Worker geht. */
-function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 18, takt: TAKT = 1 / 45 } = {}) {
+function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 28, takt: TAKT = 1 / 45 } = {}) {
   const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, powerPreference: 'low-power' });
   if (!gl || !gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) return null;
   const vs = '#version 300 es\nin vec2 p;out vec2 u;void main(){u=p*.5+.5;gl_Position=vec4(p,0.,1.);}';
@@ -459,16 +459,18 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
   // Geschwindigkeit in Fensterhoehen je Sekunde; s ist das Seitenverhaeltnis, d die Zeit, k eine Staerke.
   const P = {
     trage: programm('void main(){vec2 v=texture(b,u).xy;o=texture(a,u-d*v/vec2(s,1.))*k;}'),
-    // Dichte mit Catmull-Rom statt linear: sonst verschmieren die Schwaden zu Nebel.
-    trageDicht: programm('vec4 cr(vec2 q){vec2 x=q/t-.5,f=fract(x),c=floor(x)+.5;vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f),w=w1+w2;vec2 p0=(c-1.)*t,p1=(c+w2/w)*t,p2=(c+2.)*t;return texture(a,vec2(p1.x,p0.y))*w.x*w0.y+texture(a,vec2(p0.x,p1.y))*w0.x*w.y+texture(a,p1)*w.x*w.y+texture(a,vec2(p2.x,p1.y))*w3.x*w.y+texture(a,vec2(p1.x,p2.y))*w.x*w3.y;}void main(){vec2 v=texture(b,u).xy,q=u-d*v/vec2(s,1.);vec2 h=t*.5;vec4 A=texture(a,q-h),B=texture(a,q+h),C=texture(a,q+vec2(h.x,-h.y)),D=texture(a,q+vec2(-h.x,h.y));vec2 w=t*2.2;vec4 M=(texture(a,q+vec2(w.x,0.))+texture(a,q-vec2(w.x,0.))+texture(a,q+vec2(0.,w.y))+texture(a,q-vec2(0.,w.y)))*.25;o=mix(clamp(cr(q),min(min(A,B),min(C,D)),max(max(A,B),max(C,D))),M,.045)*k*step(0.,q.x)*step(q.x,1.)*step(0.,q.y)*step(q.y,1.);}'),
+    // Dichte mit Catmull-Rom statt linear: sonst verschmieren die Schwaden zu Nebel. Fuenf Abtastungen
+    // ohne die Ecken ergeben nicht 1, deshalb durch die Summe S: sonst verliert jeder Schritt Rauch.
+    trageDicht: programm('vec4 cr(vec2 q){vec2 x=q/t-.5,f=fract(x),c=floor(x)+.5;vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f),w=w1+w2;vec2 p0=(c-1.)*t,p1=(c+w2/w)*t,p2=(c+2.)*t;float S=w.x*w0.y+w0.x*w.y+w.x*w.y+w3.x*w.y+w.x*w3.y;return (texture(a,vec2(p1.x,p0.y))*w.x*w0.y+texture(a,vec2(p0.x,p1.y))*w0.x*w.y+texture(a,p1)*w.x*w.y+texture(a,vec2(p2.x,p1.y))*w3.x*w.y+texture(a,vec2(p1.x,p2.y))*w.x*w3.y)/S;}void main(){vec2 v=texture(b,u).xy,q=u-d*v/vec2(s,1.);vec2 h=t*.5;vec4 A=texture(a,q-h),B=texture(a,q+h),C=texture(a,q+vec2(h.x,-h.y)),D=texture(a,q+vec2(-h.x,h.y));vec2 w=t*2.2;vec4 M=(texture(a,q+vec2(w.x,0.))+texture(a,q-vec2(w.x,0.))+texture(a,q+vec2(0.,w.y))+texture(a,q-vec2(0.,w.y)))*.25;o=mix(clamp(cr(q),min(min(A,B),min(C,D)),max(max(A,B),max(C,D))),M,1.-exp(-d*.3))*k*step(0.,q.x)*step(q.x,1.)*step(0.,q.y)*step(q.y,1.);}'),
     spritze: programm('uniform vec3 m;uniform vec4 v;void main(){vec2 q=(u-m.xy)*vec2(s,1.);float g=exp(-dot(q,q)/(m.z*m.z));o=texture(a,u)+v*g;}'),
-    auftrieb: programm('uniform float f;uniform vec3 m;vec2 g2(vec2 p){float n=sin(dot(p,vec2(127.1,311.7)))*43758.5453;float w=fract(n)*6.2832+m.x*(.6+fract(n*7.3)*1.2);return vec2(cos(w),sin(w));}float N(vec2 p){vec2 i=floor(p),q=fract(p),w=q*q*q*(q*(q*6.-15.)+10.);return mix(mix(dot(g2(i),q),dot(g2(i+vec2(1.,0.)),q-vec2(1.,0.)),w.x),mix(dot(g2(i+vec2(0.,1.)),q-vec2(0.,1.)),dot(g2(i+vec2(1.,1.)),q-vec2(1.,1.)),w.x),w.y);}vec2 K(vec2 p){float e=.04;return vec2(N(p+vec2(0.,e))-N(p-vec2(0.,e)),N(p-vec2(e,0.))-N(p+vec2(e,0.)))/(2.*e);}void main(){vec2 v=texture(a,u).xy;float c=texture(b,u).x;vec2 q=u*vec2(s,1.);vec2 w=K(q*5.)*.5+K(q*11.+3.)*.8+K(q*23.+9.)*.9;o=vec4(v+(vec2(0.,c*f)+w*min(c,1.)*k)*d,0.,1.);}'),
+    auftrieb: programm('uniform float f;uniform vec3 m;vec2 g2(vec2 p){float n=sin(dot(p,vec2(127.1,311.7)))*43758.5453;float w=fract(n)*6.2832+m.x*(.6+fract(n*7.3)*1.2);return vec2(cos(w),sin(w));}float N(vec2 p){vec2 i=floor(p),q=fract(p),w=q*q*q*(q*(q*6.-15.)+10.);return mix(mix(dot(g2(i),q),dot(g2(i+vec2(1.,0.)),q-vec2(1.,0.)),w.x),mix(dot(g2(i+vec2(0.,1.)),q-vec2(0.,1.)),dot(g2(i+vec2(1.,1.)),q-vec2(1.,1.)),w.x),w.y);}vec2 K(vec2 p){float e=.04;return vec2(N(p+vec2(0.,e))-N(p-vec2(0.,e)),N(p-vec2(e,0.))-N(p+vec2(e,0.)))/(2.*e);}void main(){vec2 v=texture(a,u).xy;float c=texture(b,u).x;vec2 q=u*vec2(s,1.);vec2 w=K(q*4.)*.55+K(q*9.+3.)*.6+K(q*19.+9.)*.5,W=K(q*1.7+5.);o=vec4(v+(vec2(0.,min(c,1.5)*f)+W*.11+w*smoothstep(0.,.6,c)*k)*d,0.,1.);}'),
     wirbel: programm('void main(){float l=texture(a,u-vec2(t.x,0.)).y,r2=texture(a,u+vec2(t.x,0.)).y,n=texture(a,u+vec2(0.,t.y)).x,m2=texture(a,u-vec2(0.,t.y)).x;o=vec4((r2-l-n+m2)*.5/t.y,0.,0.,1.);}'),
     verstaerke: programm('void main(){float l=abs(texture(b,u-vec2(t.x,0.)).x),r2=abs(texture(b,u+vec2(t.x,0.)).x),n=abs(texture(b,u+vec2(0.,t.y)).x),m2=abs(texture(b,u-vec2(0.,t.y)).x),c=texture(b,u).x;vec2 g=vec2(n-m2,l-r2);g/=length(g)+1e-3;o=vec4(texture(a,u).xy+g*vec2(1.,1.)*c*k*t.y*d,0.,1.);}'),
     divergenz: programm('void main(){float l=texture(a,u-vec2(t.x,0.)).x,r2=texture(a,u+vec2(t.x,0.)).x,m2=texture(a,u-vec2(0.,t.y)).y,n=texture(a,u+vec2(0.,t.y)).y;o=vec4((r2-l+n-m2)*.5/t.y,0.,0.,1.);}'),
-    loese: programm('void main(){float l=texture(a,u-vec2(t.x,0.)).x,r2=texture(a,u+vec2(t.x,0.)).x,m2=texture(a,u-vec2(0.,t.y)).x,n=texture(a,u+vec2(0.,t.y)).x;o=vec4((l+r2+m2+n-texture(b,u).x*t.y*t.y)*.25,0.,0.,1.);}'),
-    ziehe: programm('void main(){float l=texture(b,u-vec2(t.x,0.)).x,r2=texture(b,u+vec2(t.x,0.)).x,m2=texture(b,u-vec2(0.,t.y)).x,n=texture(b,u+vec2(0.,t.y)).x;o=vec4(texture(a,u).xy-vec2(r2-l,n-m2)*.5/t.y,0.,1.);}'),
-    zeige: programm('float h(vec2 q){return texture(a,q).x;}void main(){float c=h(u);vec2 e=t*7.;float w=(h(u+vec2(e.x,0.))+h(u-vec2(e.x,0.))+h(u+vec2(0.,e.y))+h(u-vec2(0.,e.y)))*.25;float li=clamp((h(u+vec2(e.x,-e.y)*1.5)-h(u+vec2(-e.x,e.y)*1.5))*.55,-1.,1.);float A=(1.-exp(-(c*.75+w*.4)*1.9))*k;vec3 F=mix(vec3(.66,.69,.76),vec3(.95,.96,1.),clamp(.5+li*.5+c*.22,0.,1.));float z=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;A=clamp(A+z/255.*step(.002,A),0.,.92);o=vec4(F*A,A);}')
+    // Druck ausserhalb ist 0: offene Raender. Mit Waenden im Druck und offenen Raendern in der Stroemung ginge Rauch verloren.
+    loese: programm('float Q(vec2 q){return texture(a,q).x*step(0.,q.x)*step(q.x,1.)*step(0.,q.y)*step(q.y,1.);}void main(){float l=Q(u-vec2(t.x,0.)),r2=Q(u+vec2(t.x,0.)),m2=Q(u-vec2(0.,t.y)),n=Q(u+vec2(0.,t.y));o=vec4((l+r2+m2+n-texture(b,u).x*t.y*t.y)*.25,0.,0.,1.);}'),
+    ziehe: programm('float Q(vec2 q){return texture(b,q).x*step(0.,q.x)*step(q.x,1.)*step(0.,q.y)*step(q.y,1.);}void main(){float l=Q(u-vec2(t.x,0.)),r2=Q(u+vec2(t.x,0.)),m2=Q(u-vec2(0.,t.y)),n=Q(u+vec2(0.,t.y));o=vec4(texture(a,u).xy-vec2(r2-l,n-m2)*.5/t.y,0.,1.);}'),
+    zeige: programm('float h(vec2 q){return texture(a,q).x;}void main(){float c=h(u);vec2 e=t*7.;float w=(h(u+vec2(e.x,0.))+h(u-vec2(e.x,0.))+h(u+vec2(0.,e.y))+h(u-vec2(0.,e.y)))*.25;float li=clamp((h(u+vec2(e.x,-e.y)*1.5)-h(u+vec2(-e.x,e.y)*1.5))*.55,-1.,1.);float A=(1.-exp(-pow(c*.7+w*.4+1e-5,.72)*1.75))*k;vec3 F=mix(vec3(.66,.69,.76),vec3(.95,.96,1.),clamp(.5+li*.5+c*.22,0.,1.));float z=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;A=clamp(A+z/255.*step(.002,A),0.,.92);o=vec4(F*A,A);}')
   };
   const puffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, puffer);
@@ -486,7 +488,7 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
     return { tex, fb, b, h };
   };
   const paar = (b, h, zwei) => { const x = { vorn: feld(b, h, zwei), hinten: feld(b, h, zwei), tausche() { [x.vorn, x.hinten] = [x.hinten, x.vorn]; } }; return x; };
-  let v, c, dr, di, wi, seite = 0, staerke = 0.6, zeit = 0, rest = 0;
+  let v, c, dr, di, wi, seite = 0, staerke = 0.6, zeit = 0, dt = TAKT;
   function baue() {
     for (const f of [v?.vorn, v?.hinten, c?.vorn, c?.hinten, dr?.vorn, dr?.hinten, di, wi]) if (f) { gl.deleteTexture(f.tex); gl.deleteFramebuffer(f.fb); }
     const gb = Math.round(GH * seite), db = Math.round(DH * seite);
@@ -499,7 +501,7 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, A.tex); gl.uniform1i(prog.ort.a, 0);
     if (B) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, B.tex); gl.uniform1i(prog.ort.b, 1); }
     const raster = A;
-    gl.uniform2f(prog.ort.t, 1 / raster.b, 1 / raster.h); gl.uniform1f(prog.ort.s, seite); gl.uniform1f(prog.ort.d, TAKT); gl.uniform1f(prog.ort.k, werte.k ?? 1);
+    gl.uniform2f(prog.ort.t, 1 / raster.b, 1 / raster.h); gl.uniform1f(prog.ort.s, seite); gl.uniform1f(prog.ort.d, dt); gl.uniform1f(prog.ort.k, werte.k ?? 1);
     if (werte.m) gl.uniform3f(prog.ort.m, ...werte.m);
     if (werte.v) gl.uniform4f(prog.ort.v, ...werte.v);
     if (werte.f != null) gl.uniform1f(prog.ort.f, werte.f);
@@ -508,10 +510,10 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
   /* Die Muender: Ort, Richtung und Takt des Atmens. dauer ist das Ausatmen, alle der
      Abstand zum naechsten; die Versaetze sorgen dafuer, dass fast immer einer pustet. */
   const muender = [
-    { x: 0.025, y: 0.2, w: 0.5, alle: 8.2, dauer: 3.4, ab: 0.2, kraft: 1 },
-    { x: 0.975, y: 0.26, w: Math.PI - 0.45, alle: 9.6, dauer: 3.6, ab: 2.9, kraft: 1 },
-    { x: 0.42, y: 0.03, w: 1.25, alle: 11.3, dauer: 3.2, ab: 5.4, kraft: 0.85 },
-    { x: 0.74, y: 0.03, w: 2.0, alle: 13.1, dauer: 2.8, ab: 8.3, kraft: 0.75 }
+    { x: 0.025, y: 0.2, w: 0.5, alle: 19, dauer: 4.2, ab: 0.2, kraft: 1 },
+    { x: 0.975, y: 0.26, w: Math.PI - 0.45, alle: 22, dauer: 4.4, ab: 6.5, kraft: 1 },
+    { x: 0.42, y: 0.03, w: 1.25, alle: 26, dauer: 3.8, ab: 12.5, kraft: 0.85 },
+    { x: 0.74, y: 0.03, w: 2.0, alle: 31, dauer: 3.4, ab: 18, kraft: 0.75 }
   ];
   function atme(m) {
     const t = zeit - m.ab;
@@ -521,40 +523,40 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
     const druck = Math.sin(Math.PI * Math.pow(p, 0.6)) * m.kraft;
     const w = m.w + 0.16 * Math.sin(nr * 2.4 + m.x * 9) + 0.26 * Math.sin(zeit * 1.9 + m.x * 7) + 0.13 * Math.sin(zeit * 4.7);
     const breit = 0.03 + 0.034 * p, ort = [m.x + 0.006 * Math.sin(zeit * 3.7), m.y + 0.008 * Math.sin(zeit * 4.9), breit];
-    male(P.spritze, v.hinten, v.vorn, null, { m: ort, v: [Math.cos(w) * druck * 4.6 * TAKT, Math.sin(w) * druck * 4.6 * TAKT, 0, 0] }); v.tausche();
+    male(P.spritze, v.hinten, v.vorn, null, { m: ort, v: [Math.cos(w) * druck * 3.7 * dt, Math.sin(w) * druck * 3.7 * dt, 0, 0] }); v.tausche();
     const stoss = 0.8 + 0.2 * Math.sin(zeit * 8.5 + nr);
-    male(P.spritze, c.hinten, c.vorn, null, { m: [ort[0], ort[1], breit * 1.05], v: [druck * stoss * 24 * TAKT, 0, 0, 0] }); c.tausche();
+    male(P.spritze, c.hinten, c.vorn, null, { m: [ort[0], ort[1], breit * 1.05], v: [druck * stoss * 21 * dt, 0, 0, 0] }); c.tausche();
   }
   function schritt() {
-    zeit += TAKT;
-    male(P.trage, v.hinten, v.vorn, v.vorn, { k: Math.exp(-0.5 * TAKT) }); v.tausche();
+    zeit += dt;
+    male(P.trage, v.hinten, v.vorn, v.vorn, { k: Math.exp(-0.62 * dt) }); v.tausche();
     for (const m of muender) atme(m);
     // Leichte Zugluft, damit auch alter Rauch weiterzieht.
-    male(P.spritze, v.hinten, v.vorn, null, { m: [0.5 + 0.4 * Math.sin(zeit * 0.23), 0.5 + 0.35 * Math.sin(zeit * 0.31 + 1), 0.22], v: [Math.cos(zeit * 0.37) * 0.05 * TAKT, Math.sin(zeit * 0.29) * 0.04 * TAKT, 0, 0] }); v.tausche();
-    male(P.auftrieb, v.hinten, v.vorn, c.vorn, { f: 0.05, k: 1.7, m: [zeit, 0, 0] }); v.tausche();
+    male(P.spritze, v.hinten, v.vorn, null, { m: [0.5 + 0.4 * Math.sin(zeit * 0.23), 0.5 + 0.35 * Math.sin(zeit * 0.31 + 1), 0.22], v: [Math.cos(zeit * 0.37) * 0.05 * dt, Math.sin(zeit * 0.29) * 0.04 * dt, 0, 0] }); v.tausche();
+    male(P.auftrieb, v.hinten, v.vorn, c.vorn, { f: 0.022, k: 1.25, m: [zeit, 0, 0] }); v.tausche();
     male(P.wirbel, wi, v.vorn);
     male(P.verstaerke, v.hinten, v.vorn, wi, { k: 5 }); v.tausche();
     male(P.divergenz, di, v.vorn);
     for (let i = 0; i < DRUCK; i++) { male(P.loese, dr.hinten, dr.vorn, di); dr.tausche(); }
     male(P.ziehe, v.hinten, v.vorn, dr.vorn); v.tausche();
-    male(P.trageDicht, c.hinten, c.vorn, v.vorn, { k: Math.exp(-0.085 * TAKT) }); c.tausche();
+    male(P.trageDicht, c.hinten, c.vorn, v.vorn, { k: Math.exp(-0.03 * dt) }); c.tausche();
   }
   function zeichne() { male(P.zeige, null, c.vorn, null, { k: staerke }); }
   return {
     groesse(b, h) { canvas.width = b; canvas.height = h; const s = b / h; if (Math.abs(s - seite) > 0.01) { seite = s; baue(); } },
     staerke(s) { staerke = s; },
-    weiter(sekunden) { rest += sekunden; while (rest >= TAKT) { rest -= TAKT; schritt(); } zeichne(); },
+    weiter(echt) { const sekunden = echt * 0.75, n = Math.max(1, Math.ceil(sekunden / TAKT - 1e-6)); if (sekunden > 0) { dt = sekunden / n; for (let i = 0; i < n; i++) schritt(); } zeichne(); },
     ende() { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
   };
 }
 
 /* Treibt den Motor an, im Worker wie im Fenster: Befehle hinein, gezeichnet wird mit
-   hoechstens 60 Bildern je Sekunde. Auch dieser Quelltext geht in den Worker. */
+   hoechstens rund 80 Bildern je Sekunde. Auch dieser Quelltext geht in den Worker. */
 function rauchLaeufer(motorBau, planen, abbrechen, melde) {
   let motor = null, raf = 0, zuletzt = 0, tempo = 1, pause = true;
   function bild(jetzt) {
     raf = planen(bild);
-    if (jetzt - zuletzt < 15) return;
+    if (jetzt - zuletzt < 12) return;
     // Nach einer Luecke (Pause, verstecktes Fenster) nicht nachholen.
     const dt = Math.min(0.1, (jetzt - zuletzt) / 1000);
     zuletzt = jetzt;
@@ -5218,6 +5220,7 @@ module.exports = meta => {
         jsx(FormNumberInput, {
           disabled: !setting.transition.enabled,
           min: 1,
+          max: 10000,
           value: setting.transition.duration + '',
           defaultValue: defaultSettings.transition.duration,
           label: 'Transition duration',
@@ -5873,7 +5876,7 @@ module.exports = meta => {
         ]),
         jsx(SettingsSection, { key: 'transition', id: 'transition', title: 'Transition', hint: 'How the background changes from one image to the next.', bereich: 'transition', settings }, [
           jsx(SwitchRow, { key: 'on', label: 'Animate image changes', checked: !!tr.enabled, onChange: v => setzeEinstellung('transition', 'enabled', v) }),
-          jsx(SliderRow, { key: 'dur', label: 'Duration', value: tr.duration ?? defaultSettings.transition.duration, min: 0, max: 3000, step: 50, suffix: ' ms', standard: defaultSettings.transition.duration, disabled: !tr.enabled, onCommit: v => setzeEinstellung('transition', 'duration', v) }),
+          jsx(SliderRow, { key: 'dur', label: 'Duration', value: tr.duration ?? defaultSettings.transition.duration, min: 0, max: 10000, step: 50, suffix: ' ms', standard: defaultSettings.transition.duration, disabled: !tr.enabled, onCommit: v => setzeEinstellung('transition', 'duration', v) }),
           jsx(EffectGrid, { key: 'fx', label: 'Transition effect', kind: 'transition', effects: Object.entries(transitionTypes), value: tr.type || 'fade', onSelect: n => setzeEinstellung('transition', 'type', n) })
         ]),
         jsx(SettingsSection, { key: 'ambient', id: 'ambient', title: 'Ambient', hint: 'Slow motion that stays on the image. It works with every transition, even when transitions are off. Atmosphere adds smoke, glitter, snow or blossoms above the image and combines with any ambient effect.', bereich: 'ambient', settings }, [

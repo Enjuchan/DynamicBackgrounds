@@ -65,8 +65,9 @@ major release.
 - **Atmosphere.** A separate ambient setting with Smoke, Glitter, Snow and
   Cherry blossoms, drawn above the image and below Discord, with strength and
   speed. Smoke is a small fluid simulation on the graphics card: exhaled in
-  breaths from the edges, dense at first, it rolls, swirls and drifts apart. It
-  runs in a worker and needs WebGL 2. Atmosphere combines with Ken Burns and
+  breaths from the edges, dense at first, it rolls, floats and swirls for a
+  long while before it drifts apart. Every frame is computed, so it stays
+  smooth at any speed. It runs in a worker and needs WebGL 2. Atmosphere combines with Ken Burns and
   the other ambient effects, stands still while the window is hidden and, with
   "Pause when Discord is not focused" (off by default), without focus. Reduced
   motion stops the movement. The textures are drawn in code only while needed
@@ -86,6 +87,7 @@ major release.
   the restore backup question says that images in private categories are
   replaced too. While private categories are hidden, neither the backup list
   nor that question shows a total number of images.
+- The transition duration goes up to 10000 ms (3000 ms before).
 - Deleting a private category asks first and says that its images are no longer
   private afterwards; the mark goes with the category.
 
