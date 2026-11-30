@@ -57,9 +57,11 @@ major release.
   box has the focus.
 - **Two new transitions.** Heart opens the new image as a growing heart from
   the middle, undistorted in any window shape and covering every corner at the
-  end. Smoke dissolves the old image into soft, uneven wisps that rise from the
-  bottom, from the first wisps at about 10 percent of the duration to the last
-  remains at about 90 percent. Both follow the set duration and leave no mask
+  end. Smoke turns the old image itself into smoke: a ragged front runs up from
+  the bottom, and what it reaches comes loose in its own colors, rises, swirls,
+  fades to gray and drifts apart, different every time. It is a fluid simulation
+  on the graphics card; without WebGL 2 a simpler smoke mask takes its place.
+  Both follow the set duration and leave no mask
   or clip behind. If you change the image while a Heart is still opening, it
   finishes quickly instead of jumping into view.
 - **Atmosphere.** A separate ambient setting with Smoke, Glitter, Snow and

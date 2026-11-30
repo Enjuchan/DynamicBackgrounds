@@ -585,6 +585,173 @@ function rauchLaeufer(motorBau, planen, abbrechen, melde) {
   };
 }
 
+
+/* DAS BILD WIRD ZU RAUCH: Eine zerfetzte Front laeuft von unten durchs alte Bild. Was sie
+   erreicht, loest sich als farbiger Rauch, wird von einer Stroemung nach oben getragen und
+   verwirbelt, verliert dabei die Farbe und verweht; dahinter liegt das neue Bild. Greift auf
+   nichts ausserhalb zu, weil der Quelltext als Ganzes in einen Worker geht. */
+function bildRauchMotor(canvas, { hoehe: DH = 560, gitter: GH = 144, druck: DRUCK = 22, takt: TAKT = 1 / 50 } = {}) {
+  const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false });
+  if (!gl || !gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) return null;
+  const vs = '#version 300 es\nin vec2 p;out vec2 u;void main(){u=p*.5+.5;gl_Position=vec4(p,0.,1.);}';
+  const kopf = '#version 300 es\nprecision highp float;in vec2 u;out vec4 o;uniform sampler2D a,b,c;uniform vec2 t;uniform vec4 q;uniform float s,d,k,f,g,z;'
+    + 'float in1(vec2 p){return step(0.,p.x)*step(p.x,1.)*step(0.,p.y)*step(p.y,1.);}'
+    + 'vec2 g2(vec2 p){float n=sin(dot(p,vec2(127.1,311.7)))*43758.5453,w=fract(n)*6.2832+z*(.6+fract(n*7.3)*1.2);return vec2(cos(w),sin(w));}'
+    + 'float N(vec2 p){vec2 i=floor(p),r=fract(p),w=r*r*r*(r*(r*6.-15.)+10.);return mix(mix(dot(g2(i),r),dot(g2(i+vec2(1.,0.)),r-vec2(1.,0.)),w.x),mix(dot(g2(i+vec2(0.,1.)),r-vec2(0.,1.)),dot(g2(i+vec2(1.,1.)),r-vec2(1.,1.)),w.x),w.y);}'
+    // Bildstelle wie background-size: cover mit der eingestellten Position; q = Ausschnitt (Breite, Hoehe) und Lage.
+    + 'vec4 B(sampler2D m,vec2 p){vec2 w=vec2(p.x,1.-p.y);return vec4(texture(m,w*q.xy+q.zw*(1.-q.xy)).rgb,1.);}'
+    // Wann die Front eine Stelle erreicht (0 bis 1), unten frueh, mit Zungen.
+    + 'float T(vec2 p){vec2 r=p*vec2(s,1.);float n=.5+.62*(N(r*2.3+f)+.5*N(r*5.1+f*1.7)+.28*N(r*11.+f*2.3));return p.y*.5+n*.5;}'
+    + 'float M(vec2 p,float w){return smoothstep(w-.035,w+.035,T(p));}';
+  const shader = (art, text) => { const x = gl.createShader(art); gl.shaderSource(x, text); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
+  const vert = shader(gl.VERTEX_SHADER, vs);
+  const programm = text => {
+    const p = gl.createProgram();
+    gl.attachShader(p, vert); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, kopf + text)); gl.bindAttribLocation(p, 0, 'p'); gl.linkProgram(p);
+    const ort = {};
+    for (const n of ['a', 'b', 'c', 't', 'q', 's', 'd', 'k', 'f', 'g', 'z']) ort[n] = gl.getUniformLocation(p, n);
+    return { p, ort };
+  };
+  const P = {
+    trage: programm('void main(){o=texture(a,u-d*texture(b,u).xy/vec2(s,1.))*k;}'),
+    // k und g: Front jetzt und vorher. Was dazwischen liegt, wird zu Rauch.
+    loeseAus: programm('void main(){float r=max(0.,M(u,g)-M(u,k));o=texture(a,u)+vec4(B(b,u).rgb*r,r);}'),
+    treibe: programm('vec2 K(vec2 p){float e=.04;return vec2(N(p+vec2(0.,e))-N(p-vec2(0.,e)),N(p-vec2(e,0.))-N(p+vec2(e,0.)))/(2.*e);}void main(){float r=texture(b,u).a,w=smoothstep(0.,.5,r);vec2 p=u*vec2(s,1.);vec2 x=K(p*2.1)*.5+K(p*5.+3.)*.6+K(p*12.+9.)*.75;o=vec4(texture(a,u).xy+(vec2(.12,.62)*w+x*w*1.5)*d,0.,1.);}'),
+    wirbel: programm('void main(){o=vec4((texture(a,u+vec2(t.x,0.)).y-texture(a,u-vec2(t.x,0.)).y-texture(a,u+vec2(0.,t.y)).x+texture(a,u-vec2(0.,t.y)).x)*.5/t.y,0.,0.,1.);}'),
+    verstaerke: programm('void main(){vec2 x=vec2(abs(texture(b,u+vec2(0.,t.y)).x)-abs(texture(b,u-vec2(0.,t.y)).x),abs(texture(b,u-vec2(t.x,0.)).x)-abs(texture(b,u+vec2(t.x,0.)).x));x/=length(x)+1e-3;o=vec4(texture(a,u).xy+x*texture(b,u).x*k*t.y*d,0.,1.);}'),
+    divergenz: programm('void main(){o=vec4((texture(a,u+vec2(t.x,0.)).x-texture(a,u-vec2(t.x,0.)).x+texture(a,u+vec2(0.,t.y)).y-texture(a,u-vec2(0.,t.y)).y)*.5/t.y,0.,0.,1.);}'),
+    loese: programm('float Q(vec2 p){return texture(a,p).x*in1(p);}void main(){o=vec4((Q(u-vec2(t.x,0.))+Q(u+vec2(t.x,0.))+Q(u-vec2(0.,t.y))+Q(u+vec2(0.,t.y))-texture(b,u).x*t.y*t.y)*.25,0.,0.,1.);}'),
+    ziehe: programm('float Q(vec2 p){return texture(b,p).x*in1(p);}void main(){o=vec4(texture(a,u).xy-vec2(Q(u+vec2(t.x,0.))-Q(u-vec2(t.x,0.)),Q(u+vec2(0.,t.y))-Q(u-vec2(0.,t.y)))*.5/t.y,0.,1.);}'),
+    // Rauch mitnehmen; unterwegs verliert er die Farbe (g) und wird duenner (k).
+    trageRauch: programm('void main(){vec2 p=u-d*texture(b,u).xy/vec2(s,1.);vec2 w=t*2.6;vec4 x=texture(a,p),y=(texture(a,p+vec2(w.x,0.))+texture(a,p-vec2(w.x,0.))+texture(a,p+vec2(0.,w.y))+texture(a,p-vec2(0.,w.y)))*.25;x=mix(x,y,(1.-exp(-d*7.))*(1.-.6*smoothstep(.3,1.,x.a)))*in1(p);float l=dot(x.rgb,vec3(.3,.59,.11));o=vec4(mix(x.rgb,vec3(l*.6)+x.a*vec3(.25,.255,.275),g),x.a)*k;}'),
+    // k: Front, g: Ausblenden am Ende, d: Abdunklung.
+    zeige: programm('void main(){float m=M(u,k);vec4 x=texture(b,u);float A=(1.-exp(-x.a*2.5))*g*.96;vec2 e=t*5.;float li=clamp((texture(b,u+vec2(e.x,-e.y)).a-texture(b,u+vec2(-e.x,e.y)).a)*.45,-.5,.5);vec3 R=x.rgb/max(x.a,1e-3)*(1.+li*.5*(1.-m))+smoothstep(.0,.5,1.-m)*smoothstep(0.,.15,x.a)*.05;A*=1.-m;o=vec4((B(a,u).rgb*m+R*A)*(1.-d),m+A);}')
+  };
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  const textur = () => {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    for (const [n, w] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, n, w);
+    return tex;
+  };
+  const feld = (b, h, art) => {
+    const tex = textur();
+    const [innen, form] = { 1: [gl.R16F, gl.RED], 2: [gl.RG16F, gl.RG], 4: [gl.RGBA16F, gl.RGBA] }[art];
+    gl.texImage2D(gl.TEXTURE_2D, 0, innen, b, h, 0, form, gl.HALF_FLOAT, null);
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    return { tex, fb, b, h };
+  };
+  const paar = (b, h, art) => { const x = { vorn: feld(b, h, art), hinten: feld(b, h, art), tausche() { [x.vorn, x.hinten] = [x.hinten, x.vorn]; } }; return x; };
+  let v, c, dr, di, wi, seite = 0, dt = TAKT, zeit = 0, anteil = 1, dauer = 1, samen = 0, dunkel = 0, vorher = 0;
+  let bild = null, ausschnitt = [1, 1, 0.5, 0.5];
+  const alle = () => [v?.vorn, v?.hinten, c?.vorn, c?.hinten, dr?.vorn, dr?.hinten, di, wi].filter(Boolean);
+  function baue() {
+    for (const f of alle()) { gl.deleteTexture(f.tex); gl.deleteFramebuffer(f.fb); }
+    const gb = Math.round(GH * seite), db = Math.round(DH * seite);
+    v = paar(gb, GH, 2); dr = paar(gb, GH, 1); di = feld(gb, GH, 1); wi = feld(gb, GH, 1); c = paar(db, DH, 4);
+    wische();
+  }
+  function wische() {
+    gl.clearColor(0, 0, 0, 0);
+    for (const f of alle()) { gl.bindFramebuffer(gl.FRAMEBUFFER, f.fb); gl.clear(gl.COLOR_BUFFER_BIT); }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+  function male(prog, ziel, A, B, w = {}) {
+    gl.useProgram(prog.p);
+    const z = ziel || { fb: null, b: canvas.width, h: canvas.height }, raster = w.raster || A;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, z.fb); gl.viewport(0, 0, z.b, z.h);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, A.tex); gl.uniform1i(prog.ort.a, 0);
+    if (B) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, B.tex); gl.uniform1i(prog.ort.b, 1); }
+    gl.uniform2f(prog.ort.t, 1 / raster.b, 1 / raster.h); gl.uniform4f(prog.ort.q, ...ausschnitt);
+    gl.uniform1f(prog.ort.s, seite); gl.uniform1f(prog.ort.d, w.d ?? dt); gl.uniform1f(prog.ort.k, w.k ?? 1); gl.uniform1f(prog.ort.g, w.g ?? 0); gl.uniform1f(prog.ort.f, samen); gl.uniform1f(prog.ort.z, w.z ?? 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  // Die Front ist nach zwei Dritteln durch, der Rest gehoert dem Verwehen.
+  const front = () => 0.1 + 0.86 * Math.min(1, anteil / 0.64);
+  function schritt() {
+    zeit += dt;
+    male(P.trage, v.hinten, v.vorn, v.vorn, { k: Math.exp(-0.5 * dt) }); v.tausche();
+    const jetzt = front();
+    male(P.loeseAus, c.hinten, c.vorn, bild, { k: jetzt, g: vorher }); c.tausche();
+    vorher = jetzt;
+    male(P.treibe, v.hinten, v.vorn, c.vorn, { z: zeit * 0.9 }); v.tausche();
+    male(P.wirbel, wi, v.vorn);
+    male(P.verstaerke, v.hinten, v.vorn, wi, { k: 5 }); v.tausche();
+    male(P.divergenz, di, v.vorn);
+    for (let i = 0; i < DRUCK; i++) { male(P.loese, dr.hinten, dr.vorn, di); dr.tausche(); }
+    male(P.ziehe, v.hinten, v.vorn, dr.vorn); v.tausche();
+    male(P.trageRauch, c.hinten, c.vorn, v.vorn, { k: Math.exp(-0.28 * dt), g: 1 - Math.exp(-1.5 * dt) }); c.tausche();
+  }
+  function zeichne() {
+    const x = Math.min(1, Math.max(0, (anteil - 0.7) / 0.3));
+    male(P.zeige, null, bild, c.vorn, { k: front(), g: 1 - x * x * (3 - 2 * x), d: dunkel, raster: c.vorn });
+  }
+  return {
+    groesse(b, h) { canvas.width = b; canvas.height = h; const s = b / h; if (Math.abs(s - seite) > 0.01) { seite = s; baue(); this.halt(); } else if (bild && anteil < 1) zeichne(); },
+    /** Beginnt mit dem alten Bild. x und y: Lage in Prozent wie background-position. */
+    beginne({ bild: quelle, dauer: sekunden, dunkel: ab = 0, x = 50, y = 50 }) {
+      if (!bild) bild = { tex: textur(), b: 1, h: 1 };
+      gl.bindTexture(gl.TEXTURE_2D, bild.tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, quelle);
+      bild.b = quelle.width; bild.h = quelle.height;
+      const sb = bild.b / bild.h;
+      ausschnitt = [Math.min(1, seite / sb), Math.min(1, sb / seite), x / 100, y / 100];
+      dauer = Math.max(0.05, sekunden); dunkel = ab; anteil = 0; vorher = 0; samen = Math.random() * 50; zeit = 0;
+      wische();
+      zeichne();
+    },
+    /** @returns {boolean} ob der Wechsel noch laeuft */
+    weiter(sekunden) {
+      if (anteil >= 1 || !bild) return false;
+      // Die Stroemung braucht fuer jeden Wechsel gleich viel Weg: 5 Sekunden Rauch, verteilt auf die Dauer.
+      const ganz = sekunden / dauer * 5, n = Math.max(1, Math.ceil(ganz / TAKT - 1e-6)), je = sekunden / dauer / n;
+      dt = ganz / n;
+      for (let i = 0; i < n && anteil < 1; i++) { anteil = Math.min(1, anteil + je); schritt(); }
+      if (anteil >= 1) { this.halt(); return false; }
+      zeichne();
+      return true;
+    },
+    /** Sofort nichts mehr zeigen und das Bild vergessen. */
+    halt() { anteil = 1; if (bild) { gl.deleteTexture(bild.tex); bild = null; } if (c) wische(); },
+    ende() { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
+  };
+}
+
+/* Treibt bildRauchMotor im Worker an. "bild" geht erst nach zwei Bildern hinaus: Vorher ist
+   die Flaeche noch nicht zu sehen, und das alte Bild darf darunter nicht schon weg sein. */
+function bildRauchLaeufer(motorBau, planen, abbrechen, melde) {
+  let motor = null, raf = 0, zuletzt = 0, nr = 0;
+  const stopp = () => { if (raf) abbrechen(raf); raf = 0; };
+  function bild(jetzt) {
+    raf = planen(bild);
+    if (jetzt - zuletzt < 6) return;
+    const dt = Math.min(0.1, (jetzt - zuletzt) / 1000);
+    zuletzt = jetzt;
+    if (!motor.weiter(dt)) { stopp(); melde({ nr, was: 'fertig' }); }
+  }
+  return function befehl(m) {
+    if (m.canvas) {
+      motor = motorBau(m.canvas);
+      if (!motor) return melde({ was: 'unmoeglich' });
+      m.canvas.addEventListener?.('webglcontextlost', () => melde({ was: 'verloren' }));
+    }
+    if (!motor) return;
+    if (m.b) motor.groesse(m.b, m.h);
+    if (m.halt) { stopp(); motor.halt(); }
+    if (m.beginne) {
+      stopp();
+      nr = m.nr;
+      motor.beginne(m.beginne);
+      m.beginne.bild.close?.();
+      raf = planen(() => { raf = planen(t => { melde({ nr, was: 'bild' }); zuletzt = t; raf = planen(bild); }); });
+    }
+  };
+}
+
 /* Kachel-Vorschau: ein Standbild aus demselben Motor, grob gerechnet. */
 function zeichneRauchbild(ctx, b, h) {
   const c = document.createElement('canvas');
@@ -1466,9 +1633,11 @@ module.exports = meta => {
     if (gruppe === 'transition') {
       if (schluessel === 'enabled' || schluessel === 'duration') {
         box?.style.setProperty('--BgManager-transition-duration', (s.transition.enabled ? s.transition.duration ?? 0 : 0) + 'ms');
+        if (schluessel === 'enabled') viewTransition.bereiteRauchVor();
       } else if (schluessel === 'type') {
         box?.setAttribute('data-transition', s.transition.type || 'fade');
         uebergangsTextur.anwenden();
+        viewTransition.bereiteRauchVor();
       } else if (schluessel === 'ambient') {
         box?.setAttribute('data-ambient', s.transition.ambient || 'none');
       } else if (schluessel === 'ambientSpeed') {
@@ -6080,6 +6249,7 @@ module.exports = meta => {
     // Atmosphaere, Parallax und Texturen: Ebene, Listener und Objekt-URLs gehen mit.
     atmosphaere.stoppe();
     parallax.stoppe();
+    bildRauch.stoppe();
     uebergangsTextur.stoppe();
     texturen.alleFrei();
     // Ein geplanter Lauf der Sicherung faellt weg; beim naechsten Start gleicht sie sich mit der Sammlung ab.
@@ -9156,6 +9326,35 @@ input.DynamicBackgrounds-numField:focus-visible {
 }
 
 
+/* Laeuft der Rauch als Stroemung (bildRauch), zeigt ihn eine Flaeche ueber den Ebenen und
+   die Maske entfaellt. data-rauch="wartet": Das alte Bild steht noch oben, bis die Flaeche
+   es wirklich zeigt; "laeuft": Darunter liegt nur noch das neue. */
+.DynamicBackgrounds-smokeCanvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+}
+/* Abdunklung und Filter wie bei den Ebenen, als CSS und nicht im Worker: So folgen sie
+   auch dem Photo Mode und den Reglern mitten im Wechsel. Nur solange Rauch zu sehen ist. */
+.DynamicBackgrounds-bgContainer[data-rauch="laeuft"] > .DynamicBackgrounds-smokeCanvas {
+  filter: brightness(calc(1 - var(--BgManager-dimming, 0))) grayscale(var(--BgManager-grayscale, 0%)) contrast(var(--BgManager-contrast, 100%)) saturate(var(--BgManager-saturation, 100%));
+}
+.DynamicBackgrounds-bgContainer:not([data-rauch="laeuft"]) > .DynamicBackgrounds-smokeCanvas {
+  visibility: hidden;
+}
+.DynamicBackgrounds-bgContainer[data-transition="smoke"][data-rauch][data-fading] .DynamicBackgrounds-bg:not(.active) {
+  mask-image: none;
+  transform: none;
+  transition: none;
+  opacity: 1;
+}
+.DynamicBackgrounds-bgContainer[data-transition="smoke"][data-rauch="laeuft"][data-fading] .DynamicBackgrounds-bg:not(.active) {
+  opacity: 0;
+}
+
 /* ============================================================================
    DAUEREFFEKTE  (data-ambient, laufen DURCHGEHEND auf dem aktuellen Bild)
    ----------------------------------------------------------------------------
@@ -10035,6 +10234,146 @@ input.DynamicBackgrounds-numField:focus-visible {
     return { anwenden, stoppe };
   }();
 
+  /* DAS BILD WIRD ZU RAUCH ------------------------------------------------------
+     Der Uebergang Smoke als Stroemung. Waehrend er gewaehlt ist, liegt eine Flaeche im
+     Container, die ein Worker bemalt, und das laufende Bild steht als ImageBitmap bereit,
+     damit der Wechsel ohne Wartezeit beginnt. Fehlt etwas (WebGL 2, Worker, das Bild noch
+     nicht entpackt, Fenster verborgen, Dauer 0), bleibt der Uebergang mit der Maske.
+
+     Flaeche und Bitmap sind Kopien eines Bildes. Deshalb merkt sich beides seine
+     Kategorie, und das Verbergen leert sie wie die Bildebenen. Die Flaeche wird dabei im
+     selben Augenblick unsichtbar, nicht erst, wenn der Worker geantwortet hat. */
+  const bildRauch = function () {
+    const ANLAUF_MS = 600;
+    let ac = null, canvas = null, worker = null, box = null, nr = 0, unmoeglich = false;
+    let bereit = null;       // { src, kat, bitmap } des laufenden Bildes
+    let ladeNr = 0, laufKat = null, anlauf = null;
+    const gewaehlt = () => {
+      const t = constants.settings?.transition;
+      return !unmoeglich && !!t?.enabled && t.type === 'smoke' && !prefersReducedMotion();
+    };
+    function hoere(m) {
+      if (m.was === 'unmoeglich' || m.was === 'fehler') {
+        unmoeglich = true;
+        console.warn('%c[DynamicBackgrounds] %cThe smoke transition falls back to its simple form: ' + (m.text || 'WebGL 2 is not available.'), "color:#DBDCA6;font-weight:bold", "");
+        return stoppe();
+      }
+      // Nach einem Neustart des Grafiktreibers neu aufbauen, beim naechsten Wechsel steht es wieder.
+      if (m.was === 'verloren') { const b = box; haengeAb(); setTimeout(() => { if (b === viewTransition.bgContainer()) anwenden(b); }, 5000); return; }
+      if (m.nr !== nr || laufKat === null) return;
+      if (m.was === 'bild') { clearTimeout(anlauf); anlauf = null; box?.setAttribute('data-rauch', 'laeuft'); }
+      if (m.was === 'fertig') raeume();
+    }
+    function raeume() {
+      clearTimeout(anlauf); anlauf = null;
+      laufKat = null;
+      box?.removeAttribute('data-rauch');
+    }
+    /* Nach dem Container bemessen, nicht nach dem Fenster: Discords Bildebene ist hoeher als
+       das Fenster, und ein anderes Seitenverhaeltnis versetzt den Ausschnitt um ein paar
+       Pixel, das alte Bild ruckt dann beim Umschalten. */
+    let mass = '';
+    function passeAn() {
+      if (!worker || !box) return;
+      const p = window.devicePixelRatio || 1, b = (box.clientWidth || window.innerWidth || 1920) * p, h = (box.clientHeight || window.innerHeight || 1080) * p, f = Math.min(1, 2880 / b);
+      const neu = { b: Math.max(1, Math.round(b * f)), h: Math.max(1, Math.round(h * f)) };
+      if (mass === neu.b + 'x' + neu.h) return;
+      mass = neu.b + 'x' + neu.h;
+      worker.postMessage(neu);
+    }
+    function baue(ziel) {
+      box = ziel;
+      canvas = document.createElement('canvas');
+      canvas.className = 'DynamicBackgrounds-smokeCanvas';
+      ac = new AbortController();
+      try {
+        const quelle = 'const befehl=(' + bildRauchLaeufer + ')(' + bildRauchMotor + ',f=>requestAnimationFrame(f),i=>cancelAnimationFrame(i),m=>postMessage(m));onmessage=e=>befehl(e.data);';
+        const url = URL.createObjectURL(new Blob([quelle], { type: 'text/javascript' }));
+        try { worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
+        const meiner = worker;
+        worker.onmessage = e => { if (worker === meiner) hoere(e.data); };
+        worker.onerror = e => { if (worker === meiner) hoere({ was: 'fehler', text: e.message || 'worker error' }); };
+        const flaeche = canvas.transferControlToOffscreen();
+        worker.postMessage({ canvas: flaeche }, [flaeche]);
+      } catch (err) {
+        return hoere({ was: 'fehler', text: String(err?.message || err) });
+      }
+      let timer = 0;
+      const signal = ac.signal;
+      window.addEventListener('resize', () => { clearTimeout(timer); timer = setTimeout(() => { if (!signal.aborted) passeAn(); }, 300); }, { signal });
+      passeAn();
+      box.appendChild(canvas);
+    }
+    function haengeAb() {
+      raeume();
+      ac?.abort(); ac = null;
+      worker?.terminate(); worker = null;
+      canvas?.remove(); canvas = null;
+      box = null;
+      mass = '';
+    }
+    function vergiss() {
+      ladeNr++;
+      bereit?.bitmap.close?.();
+      bereit = null;
+    }
+    function stoppe() { haengeAb(); vergiss(); }
+    function anwenden(ziel = viewTransition.bgContainer()) {
+      if (!gewaehlt()) return stoppe();
+      if (!ziel) return haengeAb();
+      if (box === ziel && canvas?.parentElement === ziel) return;
+      haengeAb();
+      baue(ziel);
+    }
+    /** Haelt das Bild fuer den naechsten Wechsel bereit. */
+    function merke(src, kat) {
+      vergiss();
+      if (!src || !gewaehlt() || !worker || privacy.sperre(kat)) return;
+      const meine = ladeNr;
+      // Ueber der Grenze der Grafikkarte bliebe die Textur schwarz; mehr als 4096 sieht man ohnehin nicht.
+      const passend = async bitmap => {
+        const gross = Math.max(bitmap.width, bitmap.height);
+        if (!(gross > 4096)) return bitmap;
+        const klein = await createImageBitmap(bitmap, { resizeWidth: Math.max(1, Math.round(bitmap.width * 4096 / gross)), resizeHeight: Math.max(1, Math.round(bitmap.height * 4096 / gross)), resizeQuality: 'medium' });
+        bitmap.close?.();
+        return klein;
+      };
+      fetch(src).then(a => a.blob()).then(b => createImageBitmap(b)).then(passend).then(bitmap => {
+        // Inzwischen anderes Bild, abgewaehlt oder verborgen: nicht behalten.
+        if (meine !== ladeNr || privacy.sperre(kat)) return bitmap.close?.();
+        bereit = { src, kat, bitmap };
+      }).catch(err => console.warn('%c[DynamicBackgrounds] %cThe image could not be prepared for the smoke transition:', "color:#DBDCA6;font-weight:bold", "", err));
+    }
+    /** Beginnt den Wechsel weg von alt, wenn alles da ist; sonst uebernimmt die Maske. */
+    function beginne(alt, dauerMs) {
+      if (!worker || !box || !alt || !gewaehlt() || !(dauerMs > 0) || bereit?.src !== alt || document.visibilityState !== 'visible' || privacy.sperre(bereit.kat)) return halt();
+      const { bitmap, kat } = bereit;
+      bereit = null;
+      const stil = box.style, zahl = name => parseFloat(stil.getPropertyValue(name)) || 0;
+      raeume();
+      passeAn();
+      laufKat = kat ?? FALLBACK_CATEGORY;
+      box.setAttribute('data-rauch', 'wartet');
+      worker.postMessage({ nr: ++nr, beginne: { bild: bitmap, dauer: dauerMs / 1000, x: 50 - zahl('--BgManager-position-x'), y: 50 - zahl('--BgManager-position-y') } }, [bitmap]);
+      // Nie laenger als der Wechsel selbst: Danach steht das neue Bild, und das alte darf nicht noch einmal erscheinen.
+      anlauf = setTimeout(halt, Math.min(ANLAUF_MS, dauerMs));
+    }
+    /** Laufenden Rauch sofort weg. */
+    function halt() {
+      if (laufKat === null) return;
+      nr++;
+      raeume();
+      worker?.postMessage({ halt: true });
+    }
+    /** Verbergen: alles weg, was ein gesperrtes Bild haelt. */
+    function saeubere() {
+      if (laufKat !== null && privacy.sperre(laufKat)) halt();
+      if (bereit && privacy.sperre(bereit.kat)) vergiss();
+    }
+    function leere() { halt(); vergiss(); }
+    return { anwenden, merke, beginne, saeubere, leere, haengeAb, stoppe, stand: () => ({ bereit: bereit?.src ?? null, laufKat, box: !!box }) };
+  }();
+
   /* ATMOSPHAERE ---------------------------------------------------------------
      Eine Ebene neben dem Container des Bildes, im beschnittenen Elternelement:
      unter der Oberflaeche von Discord, ueber dem Bild, ohne Mausereignisse und
@@ -10249,8 +10588,14 @@ input.DynamicBackgrounds-numField:focus-visible {
       setFxFlags();
       // Effekte, die ein eigenes Element oder einen Listener brauchen: nur wenn gewaehlt, und bei jedem Neuaufbau des Containers wieder.
       uebergangsTextur.anwenden();
+      bereiteRauchVor();
       atmosphaere.anwenden(bgContainer);
       parallax.anwenden();
+    }
+    /** Smoke gewaehlt, abgewaehlt oder Container neu: Flaeche und Bild fuer den naechsten Wechsel. */
+    function bereiteRauchVor() {
+      bildRauch.anwenden(bgContainer);
+      if (bildRauch.stand().bereit !== currentSrc) bildRauch.merke(currentSrc, currentKat);
     }
 
     /* Schaltet Filter und Weichzeichnung ueber data-Attribute frei - aber nur,
@@ -10310,6 +10655,7 @@ input.DynamicBackgrounds-numField:focus-visible {
         applyProperties();
         return () => {
           parallax.stoppe();
+          bildRauch.haengeAb();
           atmosphaere.haengeAb();
           bgContainer = null;
           domBG = [];
@@ -10366,6 +10712,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     function restoreAfterPreview() {
       bgContainer?.style.setProperty('--BgManager-transition-duration',
         (constants.settings.transition.enabled ? constants.settings.transition.duration ?? 0 : 0) + 'ms');
+      bereiteRauchVor();
       try { slideShowManager.resume(); } catch (err) {}
     }
 
@@ -10397,6 +10744,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       DOM.removeStyle('DynamicBackgrounds-background');
       verwerfeAccents();
       bgContainer?.removeAttribute('data-fading');
+      bildRauch.leere();
       domBG.forEach(e => { e.style.backgroundImage = ''; e.classList.remove('active'); });
       ebenenKat = [null, null];
       if (warVorschau) { try { slideShowManager.resume(); } catch (err) {} }
@@ -10406,6 +10754,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     /* Leert jede Ebene, die ein inzwischen gesperrtes Bild haelt, auch die
        auslaufende mitten in einem Uebergang. */
     function saeubere() {
+      bildRauch.saeubere();
       domBG.forEach((e, i) => {
         if (ebenenKat[i] == null || !privacy.sperre(ebenenKat[i])) return;
         e.style.backgroundImage = '';
@@ -10419,7 +10768,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       if (!bgContainer) return;
       void bgContainer.offsetWidth;   // rechnet den Stil mit Dauer 0 durch, bevor die Dauer zurueckkehrt
       clearTimeout(sofortTimer);
-      sofortTimer = setTimeout(() => { sofortTimer = null; if (previewBackup === null) setzeDauer(); }, 80);
+      sofortTimer = setTimeout(() => { sofortTimer = null; if (previewBackup === null) { setzeDauer(); bereiteRauchVor(); } }, 80);
     }
 
     /* Klick waehrend der Vorschau: Bild bleibt, Vorschau-Zustand endet.
@@ -10449,6 +10798,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     function setImage(src, kat, optionen = {}) {
       // Letzte Pruefung am Ort des Zeigens: Ein verborgenes privates Bild kommt hier nie durch.
       if (src && privacy.sperre(kat)) return;
+      const vorher = currentSrc;
       currentSrc = src;
       currentKat = src ? (kat || FALLBACK_CATEGORY) : null;
       /* Einziger Punkt, durch den jeder Bildwechsel laeuft: Diashow,
@@ -10460,6 +10810,9 @@ input.DynamicBackgrounds-numField:focus-visible {
         const herz = bgContainer?.getAttribute('data-transition') === 'heart';
         // Das Herz muss am Ende jede Ecke decken: Die noetige Groesse haengt vom Fenster ab und wird je Wechsel gesetzt.
         if (herz) bgContainer.style.setProperty('--bm-herz-r', herzEndgroesse(bgContainer.clientWidth, bgContainer.clientHeight) + 'px');
+        // Die Dauer am Element gilt, nicht die Einstellung: Vorschau und sofortiger Wechsel setzen sie auf 0.
+        const dauerJetzt = parseFloat(bgContainer?.style.getPropertyValue('--BgManager-transition-duration')) || 0;
+        if (src !== vorher) bildRauch.beginne(vorher, dauerJetzt);
         document.visibilityState === 'visible' && (activeIndex ^= 1);
         if (herz) herzStart(domBG[activeIndex]);
         domBG[activeIndex].style.backgroundImage = 'linear-gradient(rgba(0,0,0,var(--BgManager-dimming,0)), rgba(0,0,0,var(--BgManager-dimming,0))), url(' + src + ')';
@@ -10468,6 +10821,8 @@ input.DynamicBackgrounds-numField:focus-visible {
         ebenenKat[activeIndex] = currentKat;
         markiereUeberblendung();
         if (optionen.sofort) sofortEnde();
+        // Nicht fuer Vorschauen: Das Bild wird erst geholt, wenn die Dauer zurueck ist (bereiteRauchVor).
+        if (dauerJetzt > 0 && bildRauch.stand().bereit !== src) bildRauch.merke(src, currentKat);
       }
       if (!property || !constants.settings.overwriteCSS) return;
       if (originalBackground) {
@@ -10483,6 +10838,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       }
     }
     function removeImage() {
+      bildRauch.leere();
       domBG.forEach(e => e.classList.remove('active'));
       originalBackground = true
       DOM.removeStyle('DynamicBackgrounds-background');
@@ -10560,7 +10916,7 @@ input.DynamicBackgrounds-numField:focus-visible {
         }
       }
     }
-    return { create, setImage, removeImage, destroy, bgContainer: () => bgContainer, setProperty, previewImage, endPreview, commitPreview, setFxFlags, leere, saeubere, gezeigteKategorie: () => currentKat, zeigtBild: () => !!currentSrc }
+    return { create, setImage, removeImage, destroy, bereiteRauchVor, bgContainer: () => bgContainer, setProperty, previewImage, endPreview, commitPreview, setFxFlags, leere, saeubere, gezeigteKategorie: () => currentKat, zeigtBild: () => !!currentSrc }
   }();
 
   const themeObserver = function () {
