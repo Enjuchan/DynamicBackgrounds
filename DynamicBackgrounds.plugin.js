@@ -615,7 +615,7 @@ function bildRauchMotor(canvas, { hoehe: DH = 560, gitter: GH = 144, druck: DRUC
   const P = {
     trage: programm('void main(){o=texture(a,u-d*texture(b,u).xy/vec2(s,1.))*k;}'),
     // k und g: Front jetzt und vorher. Was dazwischen liegt, wird zu Rauch.
-    loeseAus: programm('void main(){float r=max(0.,M(u,g)-M(u,k));o=texture(a,u)+vec4(B(b,u).rgb*r,r);}'),
+    loeseAus: programm('void main(){float r=max(0.,M(u,g)-M(u,k));o=texture(a,u)+vec4(B(b,u).rgb*r*(1.-d),r);}'),
     treibe: programm('vec2 K(vec2 p){float e=.04;return vec2(N(p+vec2(0.,e))-N(p-vec2(0.,e)),N(p-vec2(e,0.))-N(p+vec2(e,0.)))/(2.*e);}void main(){float r=texture(b,u).a,w=smoothstep(0.,.5,r);vec2 p=u*vec2(s,1.);vec2 x=K(p*2.1)*.5+K(p*5.+3.)*.6+K(p*12.+9.)*.75;o=vec4(texture(a,u).xy+(vec2(.12,.62)*w+x*w*1.5)*d,0.,1.);}'),
     wirbel: programm('void main(){o=vec4((texture(a,u+vec2(t.x,0.)).y-texture(a,u-vec2(t.x,0.)).y-texture(a,u+vec2(0.,t.y)).x+texture(a,u-vec2(0.,t.y)).x)*.5/t.y,0.,0.,1.);}'),
     verstaerke: programm('void main(){vec2 x=vec2(abs(texture(b,u+vec2(0.,t.y)).x)-abs(texture(b,u-vec2(0.,t.y)).x),abs(texture(b,u-vec2(t.x,0.)).x)-abs(texture(b,u+vec2(t.x,0.)).x));x/=length(x)+1e-3;o=vec4(texture(a,u).xy+x*texture(b,u).x*k*t.y*d,0.,1.);}'),
@@ -623,9 +623,9 @@ function bildRauchMotor(canvas, { hoehe: DH = 560, gitter: GH = 144, druck: DRUC
     loese: programm('float Q(vec2 p){return texture(a,p).x*in1(p);}void main(){o=vec4((Q(u-vec2(t.x,0.))+Q(u+vec2(t.x,0.))+Q(u-vec2(0.,t.y))+Q(u+vec2(0.,t.y))-texture(b,u).x*t.y*t.y)*.25,0.,0.,1.);}'),
     ziehe: programm('float Q(vec2 p){return texture(b,p).x*in1(p);}void main(){o=vec4(texture(a,u).xy-vec2(Q(u+vec2(t.x,0.))-Q(u-vec2(t.x,0.)),Q(u+vec2(0.,t.y))-Q(u-vec2(0.,t.y)))*.5/t.y,0.,1.);}'),
     // Rauch mitnehmen; unterwegs verliert er die Farbe (g) und wird duenner (k).
-    trageRauch: programm('void main(){vec2 p=u-d*texture(b,u).xy/vec2(s,1.);vec2 w=t*2.6;vec4 x=texture(a,p),y=(texture(a,p+vec2(w.x,0.))+texture(a,p-vec2(w.x,0.))+texture(a,p+vec2(0.,w.y))+texture(a,p-vec2(0.,w.y)))*.25;x=mix(x,y,(1.-exp(-d*7.))*(1.-.6*smoothstep(.3,1.,x.a)))*in1(p);float l=dot(x.rgb,vec3(.3,.59,.11));o=vec4(mix(x.rgb,vec3(l*.6)+x.a*vec3(.25,.255,.275),g),x.a)*k;}'),
-    // k: Front, g: Ausblenden am Ende, d: Abdunklung.
-    zeige: programm('void main(){float m=M(u,k);vec4 x=texture(b,u);float A=(1.-exp(-x.a*2.5))*g*.96;vec2 e=t*5.;float li=clamp((texture(b,u+vec2(e.x,-e.y)).a-texture(b,u+vec2(-e.x,e.y)).a)*.45,-.5,.5);vec3 R=x.rgb/max(x.a,1e-3)*(1.+li*.5*(1.-m))+smoothstep(.0,.5,1.-m)*smoothstep(0.,.15,x.a)*.05;A*=1.-m;o=vec4((B(a,u).rgb*m+R*A)*(1.-d),m+A);}')
+    trageRauch: programm('void main(){vec2 p=u-d*texture(b,u).xy/vec2(s,1.);vec2 w=t*2.6;vec4 x=texture(a,p),y=(texture(a,p+vec2(w.x,0.))+texture(a,p-vec2(w.x,0.))+texture(a,p+vec2(0.,w.y))+texture(a,p-vec2(0.,w.y)))*.25;x=mix(x,y,(1.-exp(-d*7.))*(1.-.6*smoothstep(.3,1.,x.a)))*in1(p);float l=dot(x.rgb,vec3(.3,.59,.11));o=vec4(mix(x.rgb,vec3(l*.2)+x.a*vec3(.81,.815,.825),g),x.a)*k;}'),
+    // k: Front, g: Ausblenden am Ende, d: Abdunklung, nur fuer das Bild: Der Rauch bleibt hell.
+    zeige: programm('void main(){float m=M(u,k);vec4 x=texture(b,u);float A=(1.-exp(-x.a*2.5))*g*.96;vec2 e=t*5.;float li=clamp((texture(b,u+vec2(e.x,-e.y)).a-texture(b,u+vec2(-e.x,e.y)).a)*.45,-.5,.5);vec3 R=x.rgb/max(x.a,1e-3)*(1.+li*.5*(1.-m))+smoothstep(.0,.5,1.-m)*smoothstep(0.,.15,x.a)*.05;A*=1.-m;o=vec4(B(a,u).rgb*m*(1.-d)+min(R,vec3(1.))*A,m+A);}')
   };
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -676,7 +676,7 @@ function bildRauchMotor(canvas, { hoehe: DH = 560, gitter: GH = 144, druck: DRUC
     zeit += dt;
     male(P.trage, v.hinten, v.vorn, v.vorn, { k: Math.exp(-0.5 * dt) }); v.tausche();
     const jetzt = front();
-    male(P.loeseAus, c.hinten, c.vorn, bild, { k: jetzt, g: vorher }); c.tausche();
+    male(P.loeseAus, c.hinten, c.vorn, bild, { k: jetzt, g: vorher, d: dunkel }); c.tausche();
     vorher = jetzt;
     male(P.treibe, v.hinten, v.vorn, c.vorn, { z: zeit * 0.9 }); v.tausche();
     male(P.wirbel, wi, v.vorn);
@@ -684,7 +684,7 @@ function bildRauchMotor(canvas, { hoehe: DH = 560, gitter: GH = 144, druck: DRUC
     male(P.divergenz, di, v.vorn);
     for (let i = 0; i < DRUCK; i++) { male(P.loese, dr.hinten, dr.vorn, di); dr.tausche(); }
     male(P.ziehe, v.hinten, v.vorn, dr.vorn); v.tausche();
-    male(P.trageRauch, c.hinten, c.vorn, v.vorn, { k: Math.exp(-0.28 * dt), g: 1 - Math.exp(-1.5 * dt) }); c.tausche();
+    male(P.trageRauch, c.hinten, c.vorn, v.vorn, { k: Math.exp(-0.28 * dt), g: 1 - Math.exp(-2 * dt) }); c.tausche();
   }
   function zeichne() {
     const x = Math.min(1, Math.max(0, (anteil - 0.7) / 0.3));
@@ -715,6 +715,7 @@ function bildRauchMotor(canvas, { hoehe: DH = 560, gitter: GH = 144, druck: DRUC
       zeichne();
       return true;
     },
+    dunkel(d) { dunkel = d; },
     /** Sofort nichts mehr zeigen und das Bild vergessen. */
     halt() { anteil = 1; if (bild) { gl.deleteTexture(bild.tex); bild = null; } if (c) wische(); },
     ende() { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
@@ -741,6 +742,7 @@ function bildRauchLaeufer(motorBau, planen, abbrechen, melde) {
     }
     if (!motor) return;
     if (m.b) motor.groesse(m.b, m.h);
+    if (m.dunkel != null) motor.dunkel(m.dunkel);
     if (m.halt) { stopp(); motor.halt(); }
     if (m.beginne) {
       stopp();
@@ -9337,10 +9339,10 @@ input.DynamicBackgrounds-numField:focus-visible {
   z-index: 0;
   pointer-events: none;
 }
-/* Abdunklung und Filter wie bei den Ebenen, als CSS und nicht im Worker: So folgen sie
-   auch dem Photo Mode und den Reglern mitten im Wechsel. Nur solange Rauch zu sehen ist. */
+/* Filter wie bei den Ebenen, nur solange Rauch zu sehen ist. Die Abdunklung steht nicht hier,
+   sondern im Motor: Sie gilt dem Bild, der Rauch bleibt weiss. */
 .DynamicBackgrounds-bgContainer[data-rauch="laeuft"] > .DynamicBackgrounds-smokeCanvas {
-  filter: brightness(calc(1 - var(--BgManager-dimming, 0))) grayscale(var(--BgManager-grayscale, 0%)) contrast(var(--BgManager-contrast, 100%)) saturate(var(--BgManager-saturation, 100%));
+  filter: grayscale(var(--BgManager-grayscale, 0%)) contrast(var(--BgManager-contrast, 100%)) saturate(var(--BgManager-saturation, 100%));
 }
 .DynamicBackgrounds-bgContainer:not([data-rauch="laeuft"]) > .DynamicBackgrounds-smokeCanvas {
   visibility: hidden;
@@ -10247,7 +10249,9 @@ input.DynamicBackgrounds-numField:focus-visible {
     const ANLAUF_MS = 600;
     let ac = null, canvas = null, worker = null, box = null, nr = 0, unmoeglich = false;
     let bereit = null;       // { src, kat, bitmap } des laufenden Bildes
-    let ladeNr = 0, laufKat = null, anlauf = null;
+    let ladeNr = 0, laufKat = null, anlauf = null, folge = null;
+    // Der wirksame Wert, nicht die Einstellung: Der Photo Mode hebt die Abdunklung per CSS auf.
+    const abdunklung = () => (box && parseFloat(getComputedStyle(box).getPropertyValue('--BgManager-dimming'))) || 0;
     const gewaehlt = () => {
       const t = constants.settings?.transition;
       return !unmoeglich && !!t?.enabled && t.type === 'smoke' && !prefersReducedMotion();
@@ -10266,6 +10270,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     }
     function raeume() {
       clearTimeout(anlauf); anlauf = null;
+      clearInterval(folge); folge = null;
       laufKat = null;
       box?.removeAttribute('data-rauch');
     }
@@ -10354,7 +10359,10 @@ input.DynamicBackgrounds-numField:focus-visible {
       passeAn();
       laufKat = kat ?? FALLBACK_CATEGORY;
       box.setAttribute('data-rauch', 'wartet');
-      worker.postMessage({ nr: ++nr, beginne: { bild: bitmap, dauer: dauerMs / 1000, x: 50 - zahl('--BgManager-position-x'), y: 50 - zahl('--BgManager-position-y') } }, [bitmap]);
+      let dunkel = abdunklung();
+      // Regler und Photo Mode koennen die Abdunklung mitten im Wechsel aendern.
+      folge = setInterval(() => { const d = abdunklung(); if (d !== dunkel) worker?.postMessage({ dunkel: dunkel = d }); }, 50);
+      worker.postMessage({ nr: ++nr, beginne: { bild: bitmap, dauer: dauerMs / 1000, dunkel, x: 50 - zahl('--BgManager-position-x'), y: 50 - zahl('--BgManager-position-y') } }, [bitmap]);
       // Nie laenger als der Wechsel selbst: Danach steht das neue Bild, und das alte darf nicht noch einmal erscheinen.
       anlauf = setTimeout(halt, Math.min(ANLAUF_MS, dauerMs));
     }
