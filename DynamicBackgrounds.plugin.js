@@ -558,11 +558,11 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
     // Glut: nur Licht (Deckkraft 0), ein heller Kern mit Koernung und ein weicher Schein.
     glut: programm('uniform vec3 m;void main(){vec2 p=(u-m.xy)*vec2(s,1.);float r=length(p)/m.z,n=fract(sin(dot(floor(p*900.),vec2(12.9,78.2)))*43758.5);float e=exp(-r*r*2.2)*(.75+.35*n),g=exp(-r*1.05)*.34+exp(-r*.22)*.07;o=vec4((vec3(1.,.42,.1)*e+vec3(1.,.2,.04)*g+vec3(1.,.85,.5)*pow(e,4.)*.7)*k,0.);}'),
     zeige: programm(ZEIGE),
-    /* DUNST: Aelterer Rauch geht nach und nach in ein grobes zweites Feld ueber, das sich ueber
-       die ganze Flaeche verteilt. Der frische Rauch behaelt dadurch seine Form; wuerde er selbst
-       verwischt, waere vom Pusten nichts mehr zu sehen. */
-    dunst: programm('uniform vec3 m;void main(){vec2 e=vec2(m.y/s,m.y);float x=0.;for(int i=0;i<8;i++){float w=m.z+float(i)*.7854;x+=texture(a,u+e*vec2(cos(w),sin(w))).x;}o=vec4((mix(texture(a,u).x,x*.125,.5)+texture(b,u).x*m.x)*k,0.,0.,1.);}'),
-    zeigeFarbig: programm(ZEIGE.replace('float h(', 'uniform vec3 m;uniform vec4 v;' + AUFTRIEB.slice(AUFTRIEB.indexOf('vec2 g2('), AUFTRIEB.indexOf('vec2 K(')).split('m.x').join('v.x') + 'float D(){vec2 q=u*vec2(s,1.);q+=vec2(N(q*1.3),N(q*1.3+7.))*.45;float n=.6+N(q*1.9)*1.9+N(q*4.7+3.)*.95+N(q*11.+9.)*.4;return .85*(1.-exp(-texture(b,u).x*2.6))*clamp(n,.06,1.6);}float h(').replace('float c=h(u);', 'float c=h(u)+D();').replace('o=vec4(F*A,A)', 'o=vec4(F*m*A,A)'))
+    // Mit Punkten hat die Flaeche Waende: Der Rauch soll sich im Bild verteilen, statt am Rand hinauszuziehen.
+    loeseZu: programm('void main(){o=vec4((texture(a,u-vec2(t.x,0.)).x+texture(a,u+vec2(t.x,0.)).x+texture(a,u-vec2(0.,t.y)).x+texture(a,u+vec2(0.,t.y)).x-texture(b,u).x*t.y*t.y)*.25,0.,0.,1.);}'),
+    zieheZu: programm('void main(){o=vec4(texture(a,u).xy-vec2(texture(b,u+vec2(t.x,0.)).x-texture(b,u-vec2(t.x,0.)).x,texture(b,u+vec2(0.,t.y)).x-texture(b,u-vec2(0.,t.y)).x)*.5/t.y,0.,1.);}'),
+    wand: programm('void main(){vec2 w=smoothstep(vec2(0.),vec2(1.5)*t,min(u,1.-u)-t*.5);o=vec4(texture(a,u).xy*w,0.,1.);}'),
+    zeigeFarbig: programm(ZEIGE.replace('float h(vec2 q){', 'uniform vec3 m;float h(vec2 q){q=clamp(q,vec2(.014/s,.014),1.-vec2(.014/s,.014));').replace('o=vec4(F*A,A)', 'o=vec4(F*m*A,A)'))
   };
   const puffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, puffer);
@@ -580,11 +580,11 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
     return { tex, fb, b, h };
   };
   const paar = (b, h, zwei) => { const x = { vorn: feld(b, h, zwei), hinten: feld(b, h, zwei), tausche() { [x.vorn, x.hinten] = [x.hinten, x.vorn]; } }; return x; };
-  let v, c, dr, di, wi, du, seite = 0, staerke = 0.6, zeit = 0, dt = TAKT;
+  let v, c, dr, di, wi, seite = 0, staerke = 0.6, zeit = 0, dt = TAKT;
   function baue() {
-    for (const f of [v?.vorn, v?.hinten, c?.vorn, c?.hinten, dr?.vorn, dr?.hinten, du?.vorn, du?.hinten, di, wi]) if (f) { gl.deleteTexture(f.tex); gl.deleteFramebuffer(f.fb); }
+    for (const f of [v?.vorn, v?.hinten, c?.vorn, c?.hinten, dr?.vorn, dr?.hinten, di, wi]) if (f) { gl.deleteTexture(f.tex); gl.deleteFramebuffer(f.fb); }
     const gb = Math.round(GH * seite), db = Math.round(DH * seite);
-    v = paar(gb, GH, true); dr = paar(gb, GH, false); di = feld(gb, GH, false); wi = feld(gb, GH, false); c = paar(db, DH, false); du = paar(gb, GH, false);
+    v = paar(gb, GH, true); dr = paar(gb, GH, false); di = feld(gb, GH, false); wi = feld(gb, GH, false); c = paar(db, DH, false);
   }
   function male(prog, ziel, A, B, werte = {}) {
     gl.useProgram(prog.p);
@@ -679,24 +679,24 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
       const sinn = Math.sin(uhr * 0.11 + 0.6);
       for (let i = 0; i < 6; i++) {
         const a = i * Math.PI / 3 + uhr * 0.05;
-        boee(0.5 + 0.37 * Math.cos(a), 0.5 + 0.34 * Math.sin(a), 0.24, Math.atan2(Math.cos(a), -Math.sin(a) * seite * 0.9) , 0.12 * sinn);
+        boee(0.5 + 0.37 * Math.cos(a), 0.5 + 0.34 * Math.sin(a), 0.24, Math.atan2(Math.cos(a), -Math.sin(a) * seite * 0.9) , 0.24 * sinn);
       }
-      for (let i = 0; i < 4; i++) boee(0.5 + 0.42 * Math.sin(uhr * (0.13 + i * 0.037) + i * 1.9), 0.5 + 0.38 * Math.sin(uhr * (0.17 + i * 0.029) + i * 2.6), 0.17, uhr * (i % 2 ? 0.21 : -0.17) + i * 1.57, 0.14);
+      for (let i = 0; i < 4; i++) boee(0.5 + 0.42 * Math.sin(uhr * (0.13 + i * 0.037) + i * 1.9), 0.5 + 0.38 * Math.sin(uhr * (0.17 + i * 0.029) + i * 2.6), 0.17, uhr * (i % 2 ? 0.21 : -0.17) + i * 1.57, 0.3);
     }
     if (punkte) male(P.schweben, v.hinten, v.vorn, c.vorn, { f: 0.012, k: still ? 0.55 : 1.1, m: [zeit, 0, 0] }); 
     else male(P.auftrieb, v.hinten, v.vorn, c.vorn, { f: 0.022, k: 1.25, m: [zeit, 0, 0] }); v.tausche();
     male(P.wirbel, wi, v.vorn);
     male(P.verstaerke, v.hinten, v.vorn, wi, { k: still ? 1.6 : 5 }); v.tausche();
+    if (punkte) { male(P.wand, v.hinten, v.vorn); v.tausche(); }
     male(P.divergenz, di, v.vorn);
-    for (let i = 0; i < DRUCK; i++) { male(P.loese, dr.hinten, dr.vorn, di); dr.tausche(); }
-    male(P.ziehe, v.hinten, v.vorn, dr.vorn); v.tausche();
-    const schwund = !punkte ? 0.03 : aktiv ? Math.LN2 / verweilen : 1.1, ueber = punkte && aktiv ? 0.09 * verteilen : 0;
-    male(P.trageDicht, c.hinten, c.vorn, v.vorn, { k: Math.exp(-(schwund + ueber) * dt) }); c.tausche();
-    if (punkte) { male(P.dunst, du.hinten, du.vorn, c.vorn, { k: Math.exp(-schwund * dt), m: [ueber * dt, 0.065 * Math.sqrt(verteilen * dt * 40), uhr * 2.4] }); du.tausche(); }
+    for (let i = 0; i < DRUCK; i++) { male(punkte ? P.loeseZu : P.loese, dr.hinten, dr.vorn, di); dr.tausche(); }
+    male(punkte ? P.zieheZu : P.ziehe, v.hinten, v.vorn, dr.vorn); v.tausche();
+    if (punkte) { male(P.wand, v.hinten, v.vorn); v.tausche(); }
+    male(P.trageDicht, c.hinten, c.vorn, v.vorn, { k: Math.exp(-(!punkte ? 0.03 : aktiv ? Math.LN2 / verweilen : 1.1) * dt) }); c.tausche();
   }
   function zeichne() {
     if (!punkte) return male(P.zeige, null, c.vorn, null, { k: staerke });
-    male(P.zeigeFarbig, null, c.vorn, du.vorn, { k: staerke, m: farbe, v: [uhr * 0.35, 0, 0, 0] });
+    male(P.zeigeFarbig, null, c.vorn, null, { k: staerke, m: farbe });
     if (glueh < 0.004) return;
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
     for (const q of punkte) {
@@ -708,7 +708,7 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
   }
   function wische() {
     gl.clearColor(0, 0, 0, 0);
-    for (const f of [v?.vorn, v?.hinten, c?.vorn, c?.hinten, dr?.vorn, dr?.hinten, du?.vorn, du?.hinten, di, wi]) if (f) { gl.bindFramebuffer(gl.FRAMEBUFFER, f.fb); gl.clear(gl.COLOR_BUFFER_BIT); }
+    for (const f of [v?.vorn, v?.hinten, c?.vorn, c?.hinten, dr?.vorn, dr?.hinten, di, wi]) if (f) { gl.bindFramebuffer(gl.FRAMEBUFFER, f.fb); gl.clear(gl.COLOR_BUFFER_BIT); }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.clear(gl.COLOR_BUFFER_BIT);
   }
   return {
