@@ -99,12 +99,12 @@ const atmosphereTypes = {
 };
 /* Welche Texturen ein Effekt braucht; die Namen stehen in TEXTUR_BAU. */
 const ATMOSPHERE_TEXTUREN = {
-  smoke: ['rauchA', 'rauchB'],
+  smoke: ['rauchBild'],   // nur fuer die Kachel, der Rauch selbst kommt aus rauchMotor
   glitter: ['glitzerA', 'glitzerB', 'glitzerC', 'glitzerD'],
   snow: ['schneeFern', 'schneeMitte', 'schneeNah'],
   blossoms: ['blatt0', 'blatt1', 'blatt2']
 };
-const ATMOSPHERE_EBENEN = { smoke: 3, glitter: 4, snow: 3, blossoms: 0 };
+const ATMOSPHERE_EBENEN = { smoke: 0, glitter: 4, snow: 3, blossoms: 0 };
 const UEBERGANG_TEXTUREN = { smoke: ['rauchMaske'] };
 const ATMOSPHERE_GRENZEN = {
   strength: { min: 10, max: 100, standard: 60 },
@@ -285,7 +285,7 @@ function bereinigeEffekte(settings) {
   t.atmosphereSpeed = begrenzeZahl(t.atmosphereSpeed, g.speed.min, g.speed.max, g.speed.standard);
   const a = { ...(settings?.adjustment || {}) };
   a.parallax = begrenzeZahl(a.parallax, ANPASSUNGEN.parallax.min, ANPASSUNGEN.parallax.max, 0);
-  return { ...settings, transition: t, adjustment: a, atmospherePause: typeof settings?.atmospherePause === 'boolean' ? settings.atmospherePause : true };
+  return { ...settings, transition: t, adjustment: a, atmospherePause: settings?.atmospherePause === true };
 }
 
 /* Steht die Atmosphaere? Bei verstecktem Fenster immer, ohne Fokus nur, wenn die Einstellung es will. */
@@ -438,29 +438,160 @@ function rauschfeld(b, h, zx, zy, oktaven, seed, bestand = 0.5) {
 
 /* Texturen zeichnen. Jede bekommt einen 2D-Kontext und seine Groesse. */
 
-/* Rauchwolken: weiche Schwaden, Rand ausgeblendet, damit nie eine Kante zu sehen ist.
-   art 0 grosse, art 1 feinere Schwaden. Die Helligkeit schwankt, damit der Rauch auf
-   dunklen wie auf hellen Bildern Kontrast hat. */
-function zeichneRauchwolke(ctx, b, h, art) {
-  const zx = art ? 5 : 2.6, zy = zx * h / b;
-  const f = rauschfeld(b, h, zx, zy, 5, art ? 71 : 17, 0.55);
-  const hell = rauschfeld(b, h, 2.2, 2.2 * h / b, 3, art ? 29 : 43, 0.5);
-  const bild = ctx.createImageData(b, h);
-  // Leichtes Rauschen auf der Deckkraft: Ohne es zeigen die flachen Verlaeufe nach dem Vergroessern feine Hoehenlinien.
-  const dither = zufall(art ? 3 : 4);
-  for (let y = 0; y < h; y++) {
-    const ky = glatt(0, 0.16, y / (h - 1)) * glatt(0, 0.16, 1 - y / (h - 1));
-    for (let x = 0; x < b; x++) {
-      const i = y * b + x, n = f[i];
-      const dichte = art ? glatt(0.46, 0.7, n) : glatt(0.4, 0.7, n);
-      const a = Math.pow(dichte, 1.25) * ky * glatt(0, 0.16, x / (b - 1)) * glatt(0, 0.16, 1 - x / (b - 1)) * 0.9;
-      const c = 150 + 100 * glatt(0.3, 0.7, hell[i]);
-      bild.data[i * 4] = c; bild.data[i * 4 + 1] = c + 3; bild.data[i * 4 + 2] = c + 10;
-      // Rand und Leere bleiben exakt 0: nur Werte darueber bekommen das Rauschen
-      bild.data[i * 4 + 3] = a > 0 ? Math.max(0, Math.round(a * 255 + dither() - 0.5)) : 0;
-    }
+/* AUSGEPUSTETER RAUCH als Stroemung auf der Grafikkarte: ein Geschwindigkeitsfeld,
+   das sich selbst mitnimmt und quellfrei gehalten wird, und darin eine Dichte. Mehrere
+   Muender am Rand atmen abwechselnd aus. Greift auf nichts ausserhalb zu, weil der
+   Quelltext als Ganzes in einen Worker geht. */
+function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 18, takt: TAKT = 1 / 45 } = {}) {
+  const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, powerPreference: 'low-power' });
+  if (!gl || !gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) return null;
+  const vs = '#version 300 es\nin vec2 p;out vec2 u;void main(){u=p*.5+.5;gl_Position=vec4(p,0.,1.);}';
+  const kopf = '#version 300 es\nprecision highp float;in vec2 u;out vec4 o;uniform sampler2D a,b;uniform vec2 t,r;uniform float s,d,k;';
+  const shader = (art, text) => { const x = gl.createShader(art); gl.shaderSource(x, text); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
+  const vert = shader(gl.VERTEX_SHADER, vs);
+  const programm = text => {
+    const p = gl.createProgram();
+    gl.attachShader(p, vert); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, kopf + text)); gl.bindAttribLocation(p, 0, 'p'); gl.linkProgram(p);
+    const ort = {};
+    for (const n of ['a', 'b', 't', 'r', 's', 'd', 'k', 'm', 'v', 'f']) ort[n] = gl.getUniformLocation(p, n);
+    return { p, ort };
+  };
+  // Geschwindigkeit in Fensterhoehen je Sekunde; s ist das Seitenverhaeltnis, d die Zeit, k eine Staerke.
+  const P = {
+    trage: programm('void main(){vec2 v=texture(b,u).xy;o=texture(a,u-d*v/vec2(s,1.))*k;}'),
+    // Dichte mit Catmull-Rom statt linear: sonst verschmieren die Schwaden zu Nebel.
+    trageDicht: programm('vec4 cr(vec2 q){vec2 x=q/t-.5,f=fract(x),c=floor(x)+.5;vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f),w=w1+w2;vec2 p0=(c-1.)*t,p1=(c+w2/w)*t,p2=(c+2.)*t;return texture(a,vec2(p1.x,p0.y))*w.x*w0.y+texture(a,vec2(p0.x,p1.y))*w0.x*w.y+texture(a,p1)*w.x*w.y+texture(a,vec2(p2.x,p1.y))*w3.x*w.y+texture(a,vec2(p1.x,p2.y))*w.x*w3.y;}void main(){vec2 v=texture(b,u).xy,q=u-d*v/vec2(s,1.);vec2 h=t*.5;vec4 A=texture(a,q-h),B=texture(a,q+h),C=texture(a,q+vec2(h.x,-h.y)),D=texture(a,q+vec2(-h.x,h.y));vec2 w=t*2.2;vec4 M=(texture(a,q+vec2(w.x,0.))+texture(a,q-vec2(w.x,0.))+texture(a,q+vec2(0.,w.y))+texture(a,q-vec2(0.,w.y)))*.25;o=mix(clamp(cr(q),min(min(A,B),min(C,D)),max(max(A,B),max(C,D))),M,.045)*k*step(0.,q.x)*step(q.x,1.)*step(0.,q.y)*step(q.y,1.);}'),
+    spritze: programm('uniform vec3 m;uniform vec4 v;void main(){vec2 q=(u-m.xy)*vec2(s,1.);float g=exp(-dot(q,q)/(m.z*m.z));o=texture(a,u)+v*g;}'),
+    auftrieb: programm('uniform float f;uniform vec3 m;vec2 g2(vec2 p){float n=sin(dot(p,vec2(127.1,311.7)))*43758.5453;float w=fract(n)*6.2832+m.x*(.6+fract(n*7.3)*1.2);return vec2(cos(w),sin(w));}float N(vec2 p){vec2 i=floor(p),q=fract(p),w=q*q*q*(q*(q*6.-15.)+10.);return mix(mix(dot(g2(i),q),dot(g2(i+vec2(1.,0.)),q-vec2(1.,0.)),w.x),mix(dot(g2(i+vec2(0.,1.)),q-vec2(0.,1.)),dot(g2(i+vec2(1.,1.)),q-vec2(1.,1.)),w.x),w.y);}vec2 K(vec2 p){float e=.04;return vec2(N(p+vec2(0.,e))-N(p-vec2(0.,e)),N(p-vec2(e,0.))-N(p+vec2(e,0.)))/(2.*e);}void main(){vec2 v=texture(a,u).xy;float c=texture(b,u).x;vec2 q=u*vec2(s,1.);vec2 w=K(q*5.)*.5+K(q*11.+3.)*.8+K(q*23.+9.)*.9;o=vec4(v+(vec2(0.,c*f)+w*min(c,1.)*k)*d,0.,1.);}'),
+    wirbel: programm('void main(){float l=texture(a,u-vec2(t.x,0.)).y,r2=texture(a,u+vec2(t.x,0.)).y,n=texture(a,u+vec2(0.,t.y)).x,m2=texture(a,u-vec2(0.,t.y)).x;o=vec4((r2-l-n+m2)*.5/t.y,0.,0.,1.);}'),
+    verstaerke: programm('void main(){float l=abs(texture(b,u-vec2(t.x,0.)).x),r2=abs(texture(b,u+vec2(t.x,0.)).x),n=abs(texture(b,u+vec2(0.,t.y)).x),m2=abs(texture(b,u-vec2(0.,t.y)).x),c=texture(b,u).x;vec2 g=vec2(n-m2,l-r2);g/=length(g)+1e-3;o=vec4(texture(a,u).xy+g*vec2(1.,1.)*c*k*t.y*d,0.,1.);}'),
+    divergenz: programm('void main(){float l=texture(a,u-vec2(t.x,0.)).x,r2=texture(a,u+vec2(t.x,0.)).x,m2=texture(a,u-vec2(0.,t.y)).y,n=texture(a,u+vec2(0.,t.y)).y;o=vec4((r2-l+n-m2)*.5/t.y,0.,0.,1.);}'),
+    loese: programm('void main(){float l=texture(a,u-vec2(t.x,0.)).x,r2=texture(a,u+vec2(t.x,0.)).x,m2=texture(a,u-vec2(0.,t.y)).x,n=texture(a,u+vec2(0.,t.y)).x;o=vec4((l+r2+m2+n-texture(b,u).x*t.y*t.y)*.25,0.,0.,1.);}'),
+    ziehe: programm('void main(){float l=texture(b,u-vec2(t.x,0.)).x,r2=texture(b,u+vec2(t.x,0.)).x,m2=texture(b,u-vec2(0.,t.y)).x,n=texture(b,u+vec2(0.,t.y)).x;o=vec4(texture(a,u).xy-vec2(r2-l,n-m2)*.5/t.y,0.,1.);}'),
+    zeige: programm('float h(vec2 q){return texture(a,q).x;}void main(){float c=h(u);vec2 e=t*7.;float w=(h(u+vec2(e.x,0.))+h(u-vec2(e.x,0.))+h(u+vec2(0.,e.y))+h(u-vec2(0.,e.y)))*.25;float li=clamp((h(u+vec2(e.x,-e.y)*1.5)-h(u+vec2(-e.x,e.y)*1.5))*.55,-1.,1.);float A=(1.-exp(-(c*.75+w*.4)*1.9))*k;vec3 F=mix(vec3(.66,.69,.76),vec3(.95,.96,1.),clamp(.5+li*.5+c*.22,0.,1.));float z=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;A=clamp(A+z/255.*step(.002,A),0.,.92);o=vec4(F*A,A);}')
+  };
+  const puffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, puffer);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  const feld = (b, h, zwei) => {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    for (const [n, w] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, n, w);
+    gl.texImage2D(gl.TEXTURE_2D, 0, zwei ? gl.RG16F : gl.R16F, b, h, 0, zwei ? gl.RG : gl.RED, gl.HALF_FLOAT, null);
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+    return { tex, fb, b, h };
+  };
+  const paar = (b, h, zwei) => { const x = { vorn: feld(b, h, zwei), hinten: feld(b, h, zwei), tausche() { [x.vorn, x.hinten] = [x.hinten, x.vorn]; } }; return x; };
+  let v, c, dr, di, wi, seite = 0, staerke = 0.6, zeit = 0, rest = 0;
+  function baue() {
+    for (const f of [v?.vorn, v?.hinten, c?.vorn, c?.hinten, dr?.vorn, dr?.hinten, di, wi]) if (f) { gl.deleteTexture(f.tex); gl.deleteFramebuffer(f.fb); }
+    const gb = Math.round(GH * seite), db = Math.round(DH * seite);
+    v = paar(gb, GH, true); dr = paar(gb, GH, false); di = feld(gb, GH, false); wi = feld(gb, GH, false); c = paar(db, DH, false);
   }
-  ctx.putImageData(bild, 0, 0);
+  function male(prog, ziel, A, B, werte = {}) {
+    gl.useProgram(prog.p);
+    const bez = ziel || { fb: null, b: canvas.width, h: canvas.height };
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bez.fb); gl.viewport(0, 0, bez.b, bez.h);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, A.tex); gl.uniform1i(prog.ort.a, 0);
+    if (B) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, B.tex); gl.uniform1i(prog.ort.b, 1); }
+    const raster = A;
+    gl.uniform2f(prog.ort.t, 1 / raster.b, 1 / raster.h); gl.uniform1f(prog.ort.s, seite); gl.uniform1f(prog.ort.d, TAKT); gl.uniform1f(prog.ort.k, werte.k ?? 1);
+    if (werte.m) gl.uniform3f(prog.ort.m, ...werte.m);
+    if (werte.v) gl.uniform4f(prog.ort.v, ...werte.v);
+    if (werte.f != null) gl.uniform1f(prog.ort.f, werte.f);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  /* Die Muender: Ort, Richtung und Takt des Atmens. dauer ist das Ausatmen, alle der
+     Abstand zum naechsten; die Versaetze sorgen dafuer, dass fast immer einer pustet. */
+  const muender = [
+    { x: 0.025, y: 0.2, w: 0.5, alle: 8.2, dauer: 3.4, ab: 0.2, kraft: 1 },
+    { x: 0.975, y: 0.26, w: Math.PI - 0.45, alle: 9.6, dauer: 3.6, ab: 2.9, kraft: 1 },
+    { x: 0.42, y: 0.03, w: 1.25, alle: 11.3, dauer: 3.2, ab: 5.4, kraft: 0.85 },
+    { x: 0.74, y: 0.03, w: 2.0, alle: 13.1, dauer: 2.8, ab: 8.3, kraft: 0.75 }
+  ];
+  function atme(m) {
+    const t = zeit - m.ab;
+    if (t < 0) return;
+    const p = (t % m.alle) / m.dauer, nr = Math.floor(t / m.alle);
+    if (p >= 1) return;
+    const druck = Math.sin(Math.PI * Math.pow(p, 0.6)) * m.kraft;
+    const w = m.w + 0.16 * Math.sin(nr * 2.4 + m.x * 9) + 0.26 * Math.sin(zeit * 1.9 + m.x * 7) + 0.13 * Math.sin(zeit * 4.7);
+    const breit = 0.03 + 0.034 * p, ort = [m.x + 0.006 * Math.sin(zeit * 3.7), m.y + 0.008 * Math.sin(zeit * 4.9), breit];
+    male(P.spritze, v.hinten, v.vorn, null, { m: ort, v: [Math.cos(w) * druck * 4.6 * TAKT, Math.sin(w) * druck * 4.6 * TAKT, 0, 0] }); v.tausche();
+    const stoss = 0.8 + 0.2 * Math.sin(zeit * 8.5 + nr);
+    male(P.spritze, c.hinten, c.vorn, null, { m: [ort[0], ort[1], breit * 1.05], v: [druck * stoss * 24 * TAKT, 0, 0, 0] }); c.tausche();
+  }
+  function schritt() {
+    zeit += TAKT;
+    male(P.trage, v.hinten, v.vorn, v.vorn, { k: Math.exp(-0.5 * TAKT) }); v.tausche();
+    for (const m of muender) atme(m);
+    // Leichte Zugluft, damit auch alter Rauch weiterzieht.
+    male(P.spritze, v.hinten, v.vorn, null, { m: [0.5 + 0.4 * Math.sin(zeit * 0.23), 0.5 + 0.35 * Math.sin(zeit * 0.31 + 1), 0.22], v: [Math.cos(zeit * 0.37) * 0.05 * TAKT, Math.sin(zeit * 0.29) * 0.04 * TAKT, 0, 0] }); v.tausche();
+    male(P.auftrieb, v.hinten, v.vorn, c.vorn, { f: 0.05, k: 1.7, m: [zeit, 0, 0] }); v.tausche();
+    male(P.wirbel, wi, v.vorn);
+    male(P.verstaerke, v.hinten, v.vorn, wi, { k: 5 }); v.tausche();
+    male(P.divergenz, di, v.vorn);
+    for (let i = 0; i < DRUCK; i++) { male(P.loese, dr.hinten, dr.vorn, di); dr.tausche(); }
+    male(P.ziehe, v.hinten, v.vorn, dr.vorn); v.tausche();
+    male(P.trageDicht, c.hinten, c.vorn, v.vorn, { k: Math.exp(-0.085 * TAKT) }); c.tausche();
+  }
+  function zeichne() { male(P.zeige, null, c.vorn, null, { k: staerke }); }
+  return {
+    groesse(b, h) { canvas.width = b; canvas.height = h; const s = b / h; if (Math.abs(s - seite) > 0.01) { seite = s; baue(); } },
+    staerke(s) { staerke = s; },
+    weiter(sekunden) { rest += sekunden; while (rest >= TAKT) { rest -= TAKT; schritt(); } zeichne(); },
+    ende() { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
+  };
+}
+
+/* Treibt den Motor an, im Worker wie im Fenster: Befehle hinein, gezeichnet wird mit
+   hoechstens 60 Bildern je Sekunde. Auch dieser Quelltext geht in den Worker. */
+function rauchLaeufer(motorBau, planen, abbrechen, melde) {
+  let motor = null, raf = 0, zuletzt = 0, tempo = 1, pause = true;
+  function bild(jetzt) {
+    raf = planen(bild);
+    if (jetzt - zuletzt < 15) return;
+    // Nach einer Luecke (Pause, verstecktes Fenster) nicht nachholen.
+    const dt = Math.min(0.1, (jetzt - zuletzt) / 1000);
+    zuletzt = jetzt;
+    motor.weiter(dt * tempo);
+  }
+  function stelle() {
+    if (pause && raf) { abbrechen(raf); raf = 0; }
+    if (!pause && !raf && motor) { zuletzt = 0; raf = planen(t => { zuletzt = t; raf = planen(bild); }); }
+  }
+  return function befehl(m) {
+    if (m.canvas) {
+      motor = motorBau(m.canvas);
+      if (!motor) melde?.('unmoeglich');
+      // Startet der Grafiktreiber neu, ist die Flaeche leer und bleibt es: neu aufbauen lassen.
+      m.canvas.addEventListener?.('webglcontextlost', () => { if (motor) melde?.('verloren'); });
+    }
+    if (m.tempo != null) tempo = m.tempo;
+    if (m.pause != null) pause = m.pause;
+    if (!motor) return;
+    if (m.b) motor.groesse(m.b, m.h);
+    if (m.staerke != null) motor.staerke(m.staerke);
+    if (m.standbild) { pause = true; for (let i = 0; i < 14; i++) motor.weiter(1); }
+    else if (pause && (m.b || m.staerke != null)) motor.weiter(0);
+    if (m.ende) { const alt = motor; pause = true; motor = null; stelle(); alt.ende(); return; }
+    stelle();
+  };
+}
+
+/* Kachel-Vorschau: ein Standbild aus demselben Motor, grob gerechnet. */
+function zeichneRauchbild(ctx, b, h) {
+  const c = document.createElement('canvas');
+  const m = rauchMotor(c, { hoehe: h, gitter: 64, druck: 10, takt: 1 / 30 });
+  if (!m) return;
+  m.groesse(b, h); m.staerke(0.9);
+  m.weiter(5.2);
+  ctx.drawImage(c, 0, 0);
+  m.ende();
 }
 
 /* Maske fuer den Rauch-Uebergang: oben ganz deckend, unten ganz durchsichtig, dazwischen
@@ -563,8 +694,7 @@ function zeichneBlatt(ctx, g, variante) {
    (Breite begrenzt, Seitenverhaeltnis wie das Fenster), damit Funken und Flocken rund bleiben. */
 const TEXTUR_BAU = {
   rauchMaske: () => ({ b: 256, h: 768, zeichne: zeichneRauchmaske }),
-  rauchA: () => ({ b: 640, h: 360, zeichne: (c, b, h) => zeichneRauchwolke(c, b, h, 0) }),
-  rauchB: () => ({ b: 640, h: 360, zeichne: (c, b, h) => zeichneRauchwolke(c, b, h, 1) }),
+  rauchBild: () => ({ b: 360, h: 226, zeichne: zeichneRauchbild }),
   glitzerA: m => ({ b: m.b, h: m.h, zeichne: (c, b, h) => zeichneFunken(c, b, h, 'A', 11) }),
   glitzerB: m => ({ b: m.b, h: m.h, zeichne: (c, b, h) => zeichneFunken(c, b, h, 'B', 23) }),
   glitzerC: m => ({ b: m.b, h: m.h, zeichne: (c, b, h) => zeichneFunken(c, b, h, 'C', 37) }),
@@ -1126,7 +1256,8 @@ module.exports = meta => {
       parallax: 0
     },
     // Atmosphaere steht ohne Fokus still (Fenster versteckt: immer)
-    atmospherePause: true,
+    // Aus: Discord steht oft sichtbar daneben, und eine Atmosphaere, die dann stillsteht, wirkt kaputt.
+    atmospherePause: false,
     addContextMenu: true,
     // Bewegung der Kategoriestapel beim Ueberfahren: ein Schluessel aus hoverEffects oder HOVER_RANDOM
     hoverEffect: HOVER_STANDARD,
@@ -5769,7 +5900,7 @@ module.exports = meta => {
             onLive: v => atmosphaere.zeigeWert('speed', v),
             onCommit: v => setzeEinstellung('transition', 'atmosphereSpeed', v)
           }),
-          jsx(SwitchRow, { key: 'atp', label: 'Pause when Discord is not focused', note: 'The atmosphere always stands still while the window is hidden.', checked: settings.atmospherePause !== false, onChange: v => setzeEinstellung(null, 'atmospherePause', v) })
+          jsx(SwitchRow, { key: 'atp', label: 'Pause when Discord is not focused', note: 'The atmosphere always stands still while the window is hidden.', checked: settings.atmospherePause === true, onChange: v => setzeEinstellung(null, 'atmospherePause', v) })
         ]),
         jsx(SettingsSection, { key: 'image', id: 'image', title: 'Image', hint: 'Position only moves the image where it is larger than the screen. Parallax makes the image follow the mouse a little; 0 turns it off and it stays off while reduced motion is requested.', bereich: 'image', settings }, [
           regler('dimming', 'Dimming'),
@@ -8423,7 +8554,7 @@ input.DynamicBackgrounds-numField:focus-visible {
 
 /* Vorschau der Atmosphaere: dunkles Bild (a) und eine Ueberlagerung (over) aus denselben Texturen. */
 .DynamicBackgrounds-fxTile[data-kind="atmosphere"] .DynamicBackgrounds-pv.over { background-repeat: no-repeat; animation: var(--pvo, none) 2600ms ease-in-out -900ms infinite alternate both paused; }
-.DynamicBackgrounds-fxTile[data-fx="smoke"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-smoke; background-image: var(--bm-tex-rauchA), var(--bm-tex-rauchB); background-size: 190% auto, 140% auto; background-position: 20% 40%, 75% 65%; }
+.DynamicBackgrounds-fxTile[data-fx="smoke"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-smoke; background-image: var(--bm-tex-rauchBild); background-size: 100% 100%; }
 .DynamicBackgrounds-fxTile[data-fx="glitter"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-glitter; background-image: var(--bm-tex-glitzerC), var(--bm-tex-glitzerB); background-size: 320% auto, 320% auto; background-position: 30% 40%, 70% 60%; animation-duration: 1500ms; }
 .DynamicBackgrounds-fxTile[data-fx="snow"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-snow; background-image: var(--bm-tex-schneeNah), var(--bm-tex-schneeMitte); background-size: 420px auto, 300px auto; background-repeat: repeat; animation-timing-function: linear; }
 .DynamicBackgrounds-fxTile[data-fx="blossoms"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-blossoms; background-image: var(--bm-tex-blatt0), var(--bm-tex-blatt1), var(--bm-tex-blatt2), var(--bm-tex-blatt0); background-size: 22px 22px, 30px 30px, 18px 18px, 26px 26px; background-position: 15% 20%, 45% 60%, 75% 30%, 88% 75%; }
@@ -9156,17 +9287,8 @@ input.DynamicBackgrounds-numField:focus-visible {
   background-size: 100% 100%;
 }
 
-/* RAUCH: drei grosse, weiche Schichten aus zwei Texturen, gegeneinander gespiegelt und
-   mit verschiedenen Wegen und Zeiten, damit die Schwaden ineinanderlaufen und sich nichts
-   wiederholt. Die Ebenen sind 30 Prozent groesser als das Fenster, ihr Rand ist in der
-   Textur ausgeblendet. */
-.DynamicBackgrounds-atmo[data-atmo="smoke"] .DynamicBackgrounds-atmoLayer { left: -15%; top: -15%; width: 130%; height: 130%; }
-.DynamicBackgrounds-atmo[data-atmo="smoke"] .l1 { background-image: var(--bm-tex-rauchA); opacity: calc(var(--bm-atmo-st, 0.6) * 0.85); animation: bm-rauch-1 calc(110s * var(--bm-atmo-f, 1)) ease-in-out infinite alternate; }
-.DynamicBackgrounds-atmo[data-atmo="smoke"] .l2 { background-image: var(--bm-tex-rauchB); opacity: calc(var(--bm-atmo-st, 0.6) * 0.7); animation: bm-rauch-2 calc(75s * var(--bm-atmo-f, 1)) ease-in-out -30s infinite alternate; }
-.DynamicBackgrounds-atmo[data-atmo="smoke"] .l3 { background-image: var(--bm-tex-rauchA); opacity: calc(var(--bm-atmo-st, 0.6) * 0.6); animation: bm-rauch-3 calc(150s * var(--bm-atmo-f, 1)) ease-in-out -70s infinite alternate; }
-@keyframes bm-rauch-1 { from { transform: translate3d(-5%, 3%, 0) rotate(-1deg) scale(1); } to { transform: translate3d(5%, -3%, 0) rotate(2deg) scale(1.1); } }
-@keyframes bm-rauch-2 { from { transform: translate3d(6%, -3%, 0) scale(1.06); } to { transform: translate3d(-6%, 4%, 0) rotate(-2deg) scale(1); } }
-@keyframes bm-rauch-3 { from { transform: scaleX(-1) translate3d(4%, 5%, 0) scale(1.02); } to { transform: scaleX(-1) translate3d(-4%, -4%, 0) rotate(2deg) scale(1.1); } }
+/* RAUCH: kommt aus rauchMotor, hier steht nur die Flaeche. */
+.DynamicBackgrounds-atmo[data-atmo="smoke"] .DynamicBackgrounds-atmoCanvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 
 /* GLITZER: vier Schichten Funken, jede mit eigener Textur (Punkte, Leuchtpunkte,
    kleine und grosse Sterne), eigenem Funkelrhythmus und eigener Schwebebewegung. */
@@ -9918,19 +10040,59 @@ input.DynamicBackgrounds-numField:focus-visible {
      meldet beim Aufbau und Abbau, damit sie dem Container folgt. Bei "none" gibt es
      weder Element noch Listener noch Textur. Die Bewegung steckt im CSS (nur
      transform und opacity); hier stehen nur Aufbau, Pause und Aufraeumen. */
+  /** Der Rauch einer Ebene: im Worker, damit die Oberflaeche nicht mitrechnet; geht das nicht, im Fenster. */
+  function baueRauch(signal, beiVerlust) {
+    const canvas = document.createElement('canvas');
+    canvas.className = 'DynamicBackgrounds-atmoCanvas';
+    let sende, worker;
+    function hoere(text) {
+      if (signal.aborted) return;
+      if (text === 'verloren') return beiVerlust();
+      console.warn('%c[DynamicBackgrounds] %cSmoke cannot be drawn: ' + (text === 'unmoeglich' ? 'WebGL 2 is not available.' : text), "color:#DBDCA6;font-weight:bold", "");
+    }
+    try {
+      const quelle = 'const befehl=(' + rauchLaeufer + ')(' + rauchMotor + ',f=>requestAnimationFrame(f),i=>cancelAnimationFrame(i),t=>postMessage(t));onmessage=e=>befehl(e.data);';
+      const url = URL.createObjectURL(new Blob([quelle], { type: 'text/javascript' }));
+      try { worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
+      const flaeche = canvas.transferControlToOffscreen();
+      worker.onmessage = e => hoere(e.data);
+      worker.onerror = e => hoere(e.message || 'worker error');
+      worker.postMessage({ canvas: flaeche }, [flaeche]);
+      signal.addEventListener('abort', () => worker.terminate());
+      sende = m => worker.postMessage(m);
+    } catch (err) {
+      worker?.terminate();
+      console.warn('%c[DynamicBackgrounds] %cSmoke runs without a worker:', "color:#DBDCA6;font-weight:bold", "", err);
+      sende = rauchLaeufer(rauchMotor, f => requestAnimationFrame(f), i => cancelAnimationFrame(i), hoere);
+      sende({ canvas });
+      signal.addEventListener('abort', () => sende({ ende: true }));
+    }
+    const ruhig = prefersReducedMotion();
+    function passeAn() {
+      const iw = window.innerWidth || 1920, ih = window.innerHeight || 1080, f = Math.min(1, 1600 / iw);
+      sende({ b: Math.max(1, Math.round(iw * f)), h: Math.max(1, Math.round(ih * f)), standbild: ruhig });
+    }
+    let timer = 0;
+    window.addEventListener('resize', () => { clearTimeout(timer); timer = setTimeout(() => { if (!signal.aborted) passeAn(); }, 200); }, { signal });
+    passeAn();
+    return { canvas, sende: m => sende(ruhig ? { ...m, pause: true } : m) };
+  }
+
   const atmosphaere = function () {
-    let wurzel = null, frei = null, ac = null, art = 'none';
+    let wurzel = null, frei = null, ac = null, art = 'none', rauch = null;
     const wahl = () => {
       const a = constants.settings?.transition?.atmosphere;
       return Object.hasOwn(atmosphereTypes, a) ? a : 'none';
     };
     function melde() {
       if (!wurzel) return;
-      wurzel.toggleAttribute('data-paused', atmospherePausiert({
+      const pause = atmospherePausiert({
         sichtbar: document.visibilityState === 'visible',
         fokus: document.hasFocus(),
-        pauseOhneFokus: constants.settings?.atmospherePause !== false
-      }));
+        pauseOhneFokus: constants.settings?.atmospherePause === true
+      });
+      wurzel.toggleAttribute('data-paused', pause);
+      rauch?.sende({ pause });
     }
     function setzeWerte() {
       const t = constants.settings?.transition || {};
@@ -9944,6 +10106,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       const v = begrenzeZahl(wert, g.min, g.max, g.standard);
       if (was === 'strength') wurzel.style.setProperty('--bm-atmo-st', String(v / 100));
       else wurzel.style.setProperty('--bm-atmo-f', String(100 / v));
+      rauch?.sende(was === 'strength' ? { staerke: v / 100 } : { tempo: v / 100 });
     }
     function baue() {
       wurzel = document.createElement('div');
@@ -9966,6 +10129,12 @@ input.DynamicBackgrounds-numField:focus-visible {
       }
       ac = new AbortController();
       const opt = { signal: ac.signal };
+      if (art === 'smoke') {
+        const meins = ac;
+        // Erst nach einer Weile: Der Treiber braucht sie, und ein Dauerausfall soll keine Schleife werden.
+        rauch = baueRauch(ac.signal, () => setTimeout(() => { if (ac === meins) { haengeAb(); anwenden(); } }, 5000));
+        wurzel.appendChild(rauch.canvas);
+      }
       document.addEventListener('visibilitychange', melde, opt);
       window.addEventListener('focus', melde, opt);
       window.addEventListener('blur', melde, opt);
@@ -9973,6 +10142,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     /** Nimmt Ebene und Listener weg, behaelt aber die Texturen (der Container wird neu aufgebaut). */
     function haengeAb() {
       ac?.abort(); ac = null;
+      rauch = null;
       wurzel?.remove(); wurzel = null;
     }
     /** Alles weg, auch die Texturen. */
@@ -9988,7 +10158,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       if (neu !== art) {
         stoppe();
         art = neu;
-        frei = texturen.nimm(ATMOSPHERE_TEXTUREN[art]);
+        frei = art === 'smoke' ? null : texturen.nimm(ATMOSPHERE_TEXTUREN[art]);
       }
       if (!wurzel) baue();
       if (wurzel.parentElement !== box.parentElement) box.after(wurzel);

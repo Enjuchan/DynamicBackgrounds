@@ -64,11 +64,14 @@ major release.
   finishes quickly instead of jumping into view.
 - **Atmosphere.** A separate ambient setting with Smoke, Glitter, Snow and
   Cherry blossoms, drawn above the image and below Discord, with strength and
-  speed. It combines with Ken Burns and the other ambient effects, stands still
-  while the window is hidden and, with "Pause when Discord is not focused" (on
-  by default), without focus. Reduced motion stops the movement. The textures
-  are drawn in code only while needed and redrawn once after you resize the
-  window; with None nothing exists, not even a listener.
+  speed. Smoke is a small fluid simulation on the graphics card: exhaled in
+  breaths from the edges, dense at first, it rolls, swirls and drifts apart. It
+  runs in a worker and needs WebGL 2. Atmosphere combines with Ken Burns and
+  the other ambient effects, stands still while the window is hidden and, with
+  "Pause when Discord is not focused" (off by default), without focus. Reduced
+  motion stops the movement. The textures are drawn in code only while needed
+  and redrawn once after you resize the window; with None nothing exists, not
+  even a listener.
 - **Parallax.** The image follows the mouse a little. A slider in the Image
   section sets the strength in percent; 0 (the default) is off and adds no
   listener.
