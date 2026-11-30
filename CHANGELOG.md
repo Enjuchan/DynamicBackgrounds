@@ -79,7 +79,10 @@ major release.
   an image, choose "Place ember and smoke" and click the ember, the lips and the
   direction the smoke is blown to; "Ember only" skips the last two, "Exhale only"
   the first. An image can have up to eight of them, and "Next without points"
-  goes on to the next image.
+  goes on to the next image. Every image can have a look of its own, set in the
+  same place: smoke blown out as a jet that fans out, or just drifting from the
+  lips, its reach and spread, the amount, the color, how long it stays and the
+  time between puffs.
   The ember glows brighter with every draw, smoke rises from it, and the figure
   exhales. The smoke stays in the picture for a long time and clears away when
   the image changes. Nothing is drawn into the image itself. The settings have a
