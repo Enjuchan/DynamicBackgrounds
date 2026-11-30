@@ -2,7 +2,7 @@
  * @name DynamicBackgrounds
  * @author Enju
  * @description Extends Discord themes with background images, slideshow, transitions and ambient effects.
- * @version 3.13.0
+ * @version 3.14.0
  * @source https://github.com/Enjuchan/DynamicBackgrounds/blob/main/DynamicBackgrounds.plugin.js
  * @updateUrl https://raw.githubusercontent.com/Enjuchan/DynamicBackgrounds/main/DynamicBackgrounds.plugin.js
  * @website https://github.com/Enjuchan/DynamicBackgrounds
@@ -70,7 +70,9 @@ const transitionTypes = {
   spin:     'Spin',
   curtain:  'Curtain',
   wipe:     'Wipe',
-  iris:     'Iris'
+  iris:     'Iris',
+  heart:    'Heart',
+  smoke:    'Smoke'
 };
 
 /* DAUEREFFEKTE - liegen permanent auf dem Bild und laufen weiter.
@@ -84,6 +86,33 @@ const ambientTypes = {
   scanlines: 'Scanlines',
   glitch:    'Glitch'
 };
+
+/* ATMOSPHAERE - eigene Dauereffekte als Ueberlagerung ueber dem Bild, getrennt
+   von ambient, damit sie sich mit Ken Burns und den anderen verbinden lassen.
+   Die Texturen entstehen im Code, solange sie gebraucht werden (texturen). */
+const atmosphereTypes = {
+  none:     'None',
+  smoke:    'Smoke',
+  glitter:  'Glitter',
+  snow:     'Snow',
+  blossoms: 'Cherry blossoms'
+};
+/* Welche Texturen ein Effekt braucht; die Namen stehen in TEXTUR_BAU. */
+const ATMOSPHERE_TEXTUREN = {
+  smoke: ['rauchA', 'rauchB'],
+  glitter: ['glitzerA', 'glitzerB', 'glitzerC', 'glitzerD'],
+  snow: ['schneeFern', 'schneeMitte', 'schneeNah'],
+  blossoms: ['blatt0', 'blatt1', 'blatt2']
+};
+const ATMOSPHERE_EBENEN = { smoke: 3, glitter: 4, snow: 3, blossoms: 0 };
+const UEBERGANG_TEXTUREN = { smoke: ['rauchMaske'] };
+const ATMOSPHERE_GRENZEN = {
+  strength: { min: 10, max: 100, standard: 60 },
+  speed:    { min: 25, max: 300, standard: 100 }
+};
+const BLUETEN_ANZAHL = 28;
+/* Parallax: Bei Staerke 100 darf das Bild um diesen Anteil der Fenstergroesse wandern. */
+const PARALLAX_MAX = 0.03;
 
 /* HOVER-EFFEKTE der Kategoriestapel im Manager. Jedes Ueberfahren blaettert um
    ein Bild weiter (rotateStack); ein Effekt bestimmt nur, wie die oberste Karte
@@ -208,9 +237,13 @@ function stapelKartenStil(effekt, k, modus, reduziert) {
 const BEREICHE = {
   playback:   [['slideshow', 'interval'], ['slideshow', 'shuffle'], ['slideshow', 'favoritesOnly'], ['slideshow', 'categoryFilters']],
   transition: [['transition', 'duration'], ['transition', 'type']],
-  ambient:    [['transition', 'ambient'], ['transition', 'ambientSpeed']],
-  image:      [['adjustment', 'dimming'], ['adjustment', 'blur'], ['adjustment', 'grayscale'], ['adjustment', 'saturate'], ['adjustment', 'contrast'], ['adjustment', 'xPosition'], ['adjustment', 'yPosition']],
-  hover:      [[null, 'hoverEffect']]
+  ambient:    [['transition', 'ambient'], ['transition', 'ambientSpeed'], ['transition', 'atmosphere'], ['transition', 'atmosphereStrength'], ['transition', 'atmosphereSpeed'], [null, 'atmospherePause']],
+  image:      [['adjustment', 'dimming'], ['adjustment', 'blur'], ['adjustment', 'grayscale'], ['adjustment', 'saturate'], ['adjustment', 'contrast'], ['adjustment', 'xPosition'], ['adjustment', 'yPosition'], ['adjustment', 'parallax']],
+  hover:      [[null, 'hoverEffect']],
+  photo:      [[null, 'photoKey']],
+  /* Weder der Schalter privacyHidden noch die Liste der privaten Kategorien
+     gehoeren dazu: Ein Reset darf nie aendern, was gerade verborgen ist. */
+  privacy:    [[null, 'privacyAuto'], [null, 'privacyKey']]
 };
 
 /* Grenzen und Einheit der Bildregler. Die Einheit haengt an der CSS-Variable. */
@@ -221,7 +254,9 @@ const ANPASSUNGEN = {
   saturate:  { variable: '--BgManager-saturation', einheit: '%',  min: 0,   max: 300, nachkomma: 0 },
   contrast:  { variable: '--BgManager-contrast',   einheit: '%',  min: 0,   max: 300, nachkomma: 0 },
   xPosition: { variable: '--BgManager-position-x', einheit: '%',  min: -50, max: 50,  nachkomma: 0 },
-  yPosition: { variable: '--BgManager-position-y', einheit: '%',  min: -50, max: 50,  nachkomma: 0 }
+  yPosition: { variable: '--BgManager-position-y', einheit: '%',  min: -50, max: 50,  nachkomma: 0 },
+  // Die Variable ist nur der Platz fuer den Wert; die Wirkung steckt in der Steuerung parallax.
+  parallax:  { variable: '--BgManager-parallax',   einheit: '%',  min: 0,   max: 100, nachkomma: 0 }
 };
 
 /* Wert in die Grenzen des Reglers bringen; null, wenn es keine Zahl ist. */
@@ -231,6 +266,317 @@ function begrenzeAnpassung(schluessel, wert) {
   if (!a || !Number.isFinite(n)) return null;
   return Number(Math.min(a.max, Math.max(a.min, n)).toFixed(a.nachkomma));
 }
+
+/* EFFEKTE: reine Logik --------------------------------------------------- */
+
+/* Zahl in die Grenzen bringen; alles, was keine endliche Zahl ist, wird zur Voreinstellung. */
+function begrenzeZahl(wert, min, max, standard) {
+  if (typeof wert !== 'number' || !Number.isFinite(wert)) return standard;
+  return Math.round(Math.min(max, Math.max(min, wert)));
+}
+
+/* Gespeicherte Werte der Effekte bereinigen: Was es nicht gibt oder kaputt ist,
+   faellt auf die Voreinstellung zurueck. Das Original bleibt unveraendert. */
+function bereinigeEffekte(settings) {
+  const g = ATMOSPHERE_GRENZEN;
+  const t = { ...(settings?.transition || {}) };
+  if (!Object.hasOwn(atmosphereTypes, t.atmosphere)) t.atmosphere = 'none';
+  t.atmosphereStrength = begrenzeZahl(t.atmosphereStrength, g.strength.min, g.strength.max, g.strength.standard);
+  t.atmosphereSpeed = begrenzeZahl(t.atmosphereSpeed, g.speed.min, g.speed.max, g.speed.standard);
+  const a = { ...(settings?.adjustment || {}) };
+  a.parallax = begrenzeZahl(a.parallax, ANPASSUNGEN.parallax.min, ANPASSUNGEN.parallax.max, 0);
+  return { ...settings, transition: t, adjustment: a, atmospherePause: typeof settings?.atmospherePause === 'boolean' ? settings.atmospherePause : true };
+}
+
+/* Steht die Atmosphaere? Bei verstecktem Fenster immer, ohne Fokus nur, wenn die Einstellung es will. */
+function atmospherePausiert({ sichtbar, fokus, pauseOhneFokus }) {
+  return !sichtbar || (!!pauseOhneFokus && !fokus);
+}
+
+/* Versatz des Bildes aus der Mausposition (nx, ny in -1..1). dx und dy sind Anteile
+   der Containergroesse, skala ist die Vergroesserung, die den Versatz deckt: Der
+   Container waechst je Seite um m, also um genau so viel, wie er hoechstens wandert. */
+function parallaxVersatz(staerke, nx, ny) {
+  const s = Math.min(100, Math.max(0, Number.isFinite(staerke) ? staerke : 0));
+  const m = (s / 100) * PARALLAX_MAX;
+  const kl = v => Math.min(1, Math.max(-1, Number.isFinite(v) ? v : 0));
+  return { dx: kl(nx) * m, dy: kl(ny) * m, skala: 1 + 2 * m };
+}
+
+/* Zufallszahlen mit festem Startwert (mulberry32): gleiche Texturen bei jedem Bauen. */
+function zufall(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const glatt = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+/* Das Herz: die bekannte Parameterkurve, nach Bogenlaenge gleichmaessig in n Punkte
+   geteilt, der Flaechenschwerpunkt im Ursprung, die halbe Breite 1. y waechst nach unten. */
+let herzCache = null;
+function herzPunkte(n = 160) {
+  if (herzCache?.length === n) return herzCache;
+  const M = 3200, dicht = [], laenge = [0];
+  for (let i = 0; i < M; i++) {
+    const t = (i / M) * 2 * Math.PI;
+    dicht.push([16 * Math.pow(Math.sin(t), 3), -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t))]);
+  }
+  for (let i = 0; i < M; i++) laenge.push(laenge[i] + Math.hypot(dicht[(i + 1) % M][0] - dicht[i][0], dicht[(i + 1) % M][1] - dicht[i][1]));
+  const roh = [];
+  let j = 0;
+  for (let k = 0; k < n; k++) {
+    const ziel = laenge[M] * k / n;
+    while (laenge[j + 1] < ziel) j++;
+    const p = dicht[j], q = dicht[(j + 1) % M], f = (ziel - laenge[j]) / ((laenge[j + 1] - laenge[j]) || 1);
+    roh.push([p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f]);
+  }
+  let flaeche = 0, cx = 0, cy = 0;
+  for (let i = 0; i < n; i++) {
+    const [x0, y0] = roh[i], [x1, y1] = roh[(i + 1) % n], c = x0 * y1 - x1 * y0;
+    flaeche += c; cx += (x0 + x1) * c; cy += (y0 + y1) * c;
+  }
+  cx /= 3 * flaeche; cy /= 3 * flaeche;
+  herzCache = roh.map(([x, y]) => [(x - cx) / 16, (y - cy) / 16]);
+  return herzCache;
+}
+
+function imPolygon(x, y, poly) {
+  let innen = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) innen = !innen;
+  }
+  return innen;
+}
+
+/* Wie gross das Herz (halbe Breite in Pixeln) am Ende sein muss, damit es das ganze
+   Rechteck deckt. Es genuegt, den Rand zu pruefen: Das Herz hat keine Loecher. */
+function herzEndgroesse(breite, hoehe) {
+  const poly = herzPunkte();
+  const w = Math.max(1, breite) / 2, h = Math.max(1, hoehe) / 2, N = 24, rand = [];
+  for (let i = 0; i <= N; i++) {
+    const f = -1 + 2 * i / N;
+    rand.push([f * w, -h], [f * w, h], [-w, f * h], [w, f * h]);
+  }
+  let lo = 0, hi = Math.hypot(w, h) * 4;
+  for (let i = 0; i < 36; i++) {
+    const mitte = (lo + hi) / 2;
+    if (rand.every(([x, y]) => imPolygon(x / mitte, y / mitte, poly))) hi = mitte; else lo = mitte;
+  }
+  return Math.ceil(hi * 1.03 + 2);
+}
+
+/* Das Herz als CSS-Beschnitt. Die Punkte stehen als Vielfache der Variable
+   --bm-herz-r (halbe Breite am Ende); "zu" hat dieselbe Punktzahl, alle in der Mitte,
+   damit der Browser dazwischen rechnen kann. */
+function herzBeschnitt() {
+  const poly = herzPunkte();
+  const zahl = v => String(Math.round(v * 10000) / 10000);
+  const voll = 'polygon(' + poly.map(([x, y]) => 'calc(50% + ' + zahl(x) + ' * var(--bm-herz-r, 100vmax)) calc(50% + ' + zahl(y) + ' * var(--bm-herz-r, 100vmax))').join(', ') + ')';
+  const zu = 'polygon(' + poly.map(() => '50% 50%').join(', ') + ')';
+  return { voll, zu };
+}
+
+/* Die Bluetenblaetter der Atmosphaere: je Blatt Startspalte, Groesse, Dauer, Versatz
+   der Phase, seitliches Pendeln, Drehung und Kippen. Drei Tiefenstufen mit wachsender
+   Groesse und Geschwindigkeit. */
+function bluetenPlan(anzahl, seed) {
+  const z = zufall(seed);
+  const stufen = [
+    { s: [26, 38], d: [19, 25], o: 0.62, sw: 4 },
+    { s: [42, 58], d: [13, 17], o: 0.8, sw: 6 },
+    { s: [66, 90], d: [8.5, 11.5], o: 0.95, sw: 9 }
+  ];
+  const zw = (a, b) => a + z() * (b - a);
+  return Array.from({ length: anzahl }, (_, i) => {
+    const st = stufen[i % 3];
+    const d = zw(st.d[0], st.d[1]);
+    const vorz = z() < 0.5 ? -1 : 1;
+    return {
+      x: Math.round(zw(-2, 102) * 10) / 10,
+      y0: Math.round(zw(2, 96)),
+      s: Math.round(zw(st.s[0], st.s[1])),
+      d: Math.round(d * 10) / 10,
+      v: -Math.round(z() * d * 10) / 10,
+      sw: Math.round(vorz * zw(st.sw * 0.5, st.sw)),
+      rot: Math.round(vorz * zw(360, 900)),
+      // Kippen um die Hochachse: bewusst unter einer halben Drehung, sonst steht das Blatt oft kantig und ist nur ein Strich.
+      flip: Math.round(-vorz * zw(60, 150)),
+      o: st.o,
+      bild: i % 3 === 1 ? (z() < 0.5 ? 1 : 2) : (z() < 0.7 ? 0 : 2)
+    };
+  });
+}
+
+/* Mehrstufiges Wertrauschen (fbm) in 0..1 auf einem b mal h Raster. zx und zy sind die
+   Zellen der ersten Stufe, jede weitere verdoppelt sie. */
+function rauschfeld(b, h, zx, zy, oktaven, seed, bestand = 0.5) {
+  const z = zufall(seed), aus = new Float32Array(b * h);
+  let amp = 1, summe = 0;
+  for (let o = 0; o < oktaven; o++) {
+    const fx = zx * Math.pow(2, o), fy = zy * Math.pow(2, o);
+    const gb = Math.ceil(fx) + 2, gh = Math.ceil(fy) + 2, gitter = new Float32Array(gb * gh);
+    for (let i = 0; i < gitter.length; i++) gitter[i] = z();
+    for (let y = 0; y < h; y++) {
+      const gy = y / h * fy, y0 = Math.floor(gy), ty = glatt(0, 1, gy - y0);
+      for (let x = 0; x < b; x++) {
+        const gx = x / b * fx, x0 = Math.floor(gx), tx = glatt(0, 1, gx - x0);
+        const a = gitter[y0 * gb + x0], c = gitter[y0 * gb + x0 + 1], d = gitter[(y0 + 1) * gb + x0], e = gitter[(y0 + 1) * gb + x0 + 1];
+        aus[y * b + x] += amp * ((a + (c - a) * tx) * (1 - ty) + (d + (e - d) * tx) * ty);
+      }
+    }
+    summe += amp; amp *= bestand;
+  }
+  for (let i = 0; i < aus.length; i++) aus[i] /= summe;
+  return aus;
+}
+
+/* Texturen zeichnen. Jede bekommt einen 2D-Kontext und seine Groesse. */
+
+/* Rauchwolken: weiche Schwaden, Rand ausgeblendet, damit nie eine Kante zu sehen ist.
+   art 0 grosse, art 1 feinere Schwaden. Die Helligkeit schwankt, damit der Rauch auf
+   dunklen wie auf hellen Bildern Kontrast hat. */
+function zeichneRauchwolke(ctx, b, h, art) {
+  const zx = art ? 5 : 2.6, zy = zx * h / b;
+  const f = rauschfeld(b, h, zx, zy, 5, art ? 71 : 17, 0.55);
+  const hell = rauschfeld(b, h, 2.2, 2.2 * h / b, 3, art ? 29 : 43, 0.5);
+  const bild = ctx.createImageData(b, h);
+  // Leichtes Rauschen auf der Deckkraft: Ohne es zeigen die flachen Verlaeufe nach dem Vergroessern feine Hoehenlinien.
+  const dither = zufall(art ? 3 : 4);
+  for (let y = 0; y < h; y++) {
+    const ky = glatt(0, 0.16, y / (h - 1)) * glatt(0, 0.16, 1 - y / (h - 1));
+    for (let x = 0; x < b; x++) {
+      const i = y * b + x, n = f[i];
+      const dichte = art ? glatt(0.46, 0.7, n) : glatt(0.4, 0.7, n);
+      const a = Math.pow(dichte, 1.25) * ky * glatt(0, 0.16, x / (b - 1)) * glatt(0, 0.16, 1 - x / (b - 1)) * 0.9;
+      const c = 150 + 100 * glatt(0.3, 0.7, hell[i]);
+      bild.data[i * 4] = c; bild.data[i * 4 + 1] = c + 3; bild.data[i * 4 + 2] = c + 10;
+      // Rand und Leere bleiben exakt 0: nur Werte darueber bekommen das Rauschen
+      bild.data[i * 4 + 3] = a > 0 ? Math.max(0, Math.round(a * 255 + dither() - 0.5)) : 0;
+    }
+  }
+  ctx.putImageData(bild, 0, 0);
+}
+
+/* Maske fuer den Rauch-Uebergang: oben ganz deckend, unten ganz durchsichtig, dazwischen
+   eine von Rauschen zerfetzte Kante. Der Uebergang schiebt die Maske am alten Bild
+   vorbei (mask-position), die Kante wandert dadurch von unten nach oben. Im oberen und
+   im unteren Viertel gilt das Rauschen nicht mehr, dort ist die Maske exakt 1 und 0;
+   die Textur ist gut dreieinhalbmal so hoch wie das Fenster, die Kante also breit und fleckig. */
+function zeichneRauchmaske(ctx, b, h) {
+  // Die Textur ist 1:3 und wird in voller Breite gezeigt: Zellen mit gleicher Kantenlaenge brauchen dreimal so viele Zeilen wie Spalten.
+  const grob = rauschfeld(b, h, 3, 9, 5, 5, 0.58);
+  const fein = rauschfeld(b, h, 9, 27, 3, 9, 0.5);
+  const bild = ctx.createImageData(b, h);
+  for (let y = 0; y < h; y++) {
+    const v = y / h;
+    // Das Rauschen wirkt nur in der Mitte und wird zu den Vierteln hin ausgeblendet, dort bleibt die Maske exakt 1 und 0.
+    const w = Math.min(1, Math.max(0, (0.25 - Math.abs(v - 0.5)) / 0.12));
+    for (let x = 0; x < b; x++) {
+      const i = y * b + x;
+      // Das Rauschen liegt eng um 0,5; gespreizt reisst die Kante auf, sodass schon frueh einzelne Schwaden fehlen und spaet einzelne Reste bleiben.
+      const n = Math.min(1, Math.max(0, 0.5 + (0.7 * grob[i] + 0.3 * fein[i] - 0.5) * 3));
+      const g = 0.5 + (0.5 - v) * 4 + (n - 0.5) * 2.6 * w;
+      bild.data[i * 4 + 3] = Math.round(glatt(0, 1, g) * 255);
+    }
+  }
+  ctx.putImageData(bild, 0, 0);
+}
+
+function zeichneFunken(ctx, b, h, art, seed) {
+  const z = zufall(seed);
+  const spez = { A: { n: 1500, r: [0.9, 1.9], stern: false }, B: { n: 520, r: [1.8, 3.6], stern: false },
+    C: { n: 55, r: [4, 8], stern: true }, D: { n: 10, r: [9, 15], stern: true } }[art];
+  const farben = ['255,250,235', '255,236,190', '215,235,255', '255,222,235'];
+  const kreis = (x, y, r, stops) => {
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    stops.forEach(([p, c]) => g.addColorStop(p, c));
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 6.2832); ctx.fill();
+  };
+  for (let i = 0; i < spez.n; i++) {
+    const x = z() * b, y = z() * h, r = spez.r[0] + z() * (spez.r[1] - spez.r[0]);
+    const f = farben[Math.floor(z() * farben.length)], a = 0.6 + z() * 0.4;
+    // dunkler Hof: Ohne ihn verschwindet ein heller Funke auf einem hellen Bild
+    kreis(x, y, r * 3.4, [[0, 'rgba(40,30,70,0.32)'], [1, 'rgba(40,30,70,0)']]);
+    kreis(x, y, r * 2.6, [[0, 'rgba(' + f + ',' + a + ')'], [0.3, 'rgba(' + f + ',' + a * 0.5 + ')'], [1, 'rgba(' + f + ',0)']]);
+    if (spez.stern) {
+      const L = r * 3.8, w = r * 0.3;
+      ctx.save(); ctx.translate(x, y); ctx.rotate((z() - 0.5) * 0.5);
+      ctx.fillStyle = 'rgba(' + f + ',' + a + ')';
+      for (const [dx, dy] of [[0, 1], [1, 0]]) {
+        ctx.beginPath(); ctx.moveTo(-dx * L, -dy * L); ctx.lineTo(dy * w, dx * w); ctx.lineTo(dx * L, dy * L); ctx.lineTo(-dy * w, -dx * w); ctx.closePath(); ctx.fill();
+      }
+      ctx.restore();
+    }
+    kreis(x, y, r * 0.7, [[0, 'rgba(255,255,255,1)'], [1, 'rgba(255,255,255,0.7)']]);
+  }
+}
+
+/* Schnee: Flocken in drei Tiefen. Was nahe an der oberen oder unteren Kante liegt,
+   wird auf der Gegenseite noch einmal gezeichnet, damit die Textur beim Schieben
+   nahtlos wiederkehrt. */
+function zeichneSchnee(ctx, b, h, art, seed) {
+  const z = zufall(seed);
+  const spez = { fern: { n: 620, r: [1.0, 1.9], a: 0.75 }, mitte: { n: 260, r: [1.9, 3.4], a: 0.85 }, nah: { n: 55, r: [4.5, 8.5], a: 0.8 } }[art];
+  const flocke = (x, y, r, a) => {
+    const mal = (rr, stops) => {
+      const g = ctx.createRadialGradient(x, y, 0, x, y, rr);
+      stops.forEach(([p, c]) => g.addColorStop(p, c));
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, rr, 0, 6.2832); ctx.fill();
+    };
+    mal(r * 1.9, [[0, 'rgba(70,95,140,0.26)'], [1, 'rgba(70,95,140,0)']]);
+    mal(r, [[0, 'rgba(255,255,255,' + a + ')'], [0.55, 'rgba(255,255,255,' + a * 0.8 + ')'], [1, 'rgba(255,255,255,0)']]);
+  };
+  for (let i = 0; i < spez.n; i++) {
+    const x = z() * b, y = z() * h, r = spez.r[0] + z() * (spez.r[1] - spez.r[0]), a = spez.a * (0.7 + z() * 0.3);
+    for (const dy of [0, -h, h]) if (y + dy > -r * 2 && y + dy < h + r * 2) flocke(x, y + dy, r, a);
+  }
+}
+
+/* Ein Kirschbluetenblatt: eiformig, an der Spitze eingekerbt, mit Farbverlauf und Mittelrippe. */
+function zeichneBlatt(ctx, g, variante) {
+  const farben = [['#fff6f8', '#ffc4d6'], ['#ffe4ec', '#ff9db9'], ['#ffd9e5', '#f58cae']][variante] || ['#fff6f8', '#ffc4d6'];
+  ctx.clearRect(0, 0, g, g);
+  ctx.save(); ctx.translate(g / 2, g / 2);
+  const grad = ctx.createLinearGradient(0, -g * 0.45, 0, g * 0.46);
+  grad.addColorStop(0, farben[0]); grad.addColorStop(1, farben[1]);
+  ctx.beginPath();
+  ctx.moveTo(0, g * 0.46);
+  ctx.bezierCurveTo(g * 0.5, g * 0.3, g * 0.42, -g * 0.36, g * 0.09, -g * 0.45);
+  ctx.lineTo(0, -g * 0.33);
+  ctx.lineTo(-g * 0.09, -g * 0.45);
+  ctx.bezierCurveTo(-g * 0.42, -g * 0.36, -g * 0.5, g * 0.3, 0, g * 0.46);
+  ctx.closePath();
+  ctx.fillStyle = grad; ctx.fill();
+  ctx.lineWidth = g * 0.018; ctx.strokeStyle = 'rgba(200,80,115,0.4)'; ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(0, g * 0.4); ctx.lineTo(0, -g * 0.18);
+  ctx.lineWidth = g * 0.02; ctx.strokeStyle = 'rgba(225,110,145,0.35)'; ctx.stroke();
+  ctx.restore();
+}
+
+/* Was jede Textur braucht: Groesse und Zeichenfunktion. m ist das Mass des Fensters
+   (Breite begrenzt, Seitenverhaeltnis wie das Fenster), damit Funken und Flocken rund bleiben. */
+const TEXTUR_BAU = {
+  rauchMaske: () => ({ b: 256, h: 768, zeichne: zeichneRauchmaske }),
+  rauchA: () => ({ b: 640, h: 360, zeichne: (c, b, h) => zeichneRauchwolke(c, b, h, 0) }),
+  rauchB: () => ({ b: 640, h: 360, zeichne: (c, b, h) => zeichneRauchwolke(c, b, h, 1) }),
+  glitzerA: m => ({ b: m.b, h: m.h, zeichne: (c, b, h) => zeichneFunken(c, b, h, 'A', 11) }),
+  glitzerB: m => ({ b: m.b, h: m.h, zeichne: (c, b, h) => zeichneFunken(c, b, h, 'B', 23) }),
+  glitzerC: m => ({ b: m.b, h: m.h, zeichne: (c, b, h) => zeichneFunken(c, b, h, 'C', 37) }),
+  glitzerD: m => ({ b: m.b, h: m.h, zeichne: (c, b, h) => zeichneFunken(c, b, h, 'D', 51) }),
+  // Schnee ist 0,6 Fensterhoehen hoch und wird am Stueck verschoben (siehe CSS).
+  schneeFern: m => ({ b: m.b, h: Math.round(m.h * 0.6), zeichne: (c, b, h) => zeichneSchnee(c, b, h, 'fern', 5) }),
+  schneeMitte: m => ({ b: m.b, h: Math.round(m.h * 0.6), zeichne: (c, b, h) => zeichneSchnee(c, b, h, 'mitte', 6) }),
+  schneeNah: m => ({ b: m.b, h: Math.round(m.h * 0.6), zeichne: (c, b, h) => zeichneSchnee(c, b, h, 'nah', 7) }),
+  blatt0: () => ({ b: 96, h: 96, zeichne: (c, b) => zeichneBlatt(c, b, 0) }),
+  blatt1: () => ({ b: 96, h: 96, zeichne: (c, b) => zeichneBlatt(c, b, 1) }),
+  blatt2: () => ({ b: 96, h: 96, zeichne: (c, b) => zeichneBlatt(c, b, 2) })
+};
 
 function bereichWerte(settings, bereich) {
   return BEREICHE[bereich].map(([gruppe, schluessel]) =>
@@ -252,7 +598,150 @@ function bereichZuruecksetzen(settings, bereich, standard) {
     else if (gruppe) neu[gruppe] = { ...neu[gruppe], [schluessel]: standard[gruppe][schluessel] };
     else neu[schluessel] = standard[schluessel];
   }
+  // Stuende nach dem Reset dieselbe Taste doppelt, behaelt die zurueckgesetzte Taste ihren alten Wert.
+  if (neu.photoKey && neu.photoKey === neu.privacyKey) {
+    const k = bereich === 'photo' ? 'photoKey' : 'privacyKey';
+    neu[k] = settings[k];
+  }
   return neu;
+}
+
+/* PRIVACY UND TASTEN -------------------------------------------------------
+   Ob private Kategorien verborgen sind, entscheidet genau diese Funktion aus
+   den Einstellungen und dem Zustand des Streamer-Modus; jede Stelle, die ein
+   Bild zeigt oder auflistet, fragt sie (ueber privacy.sperre). Ist der
+   Streamer-Modus nicht lesbar, gilt bei eingeschaltetem automatischen Verbergen
+   verborgen (im Zweifel verbergen); "unsicher" sagt, dass dieser Grund der
+   einzige ist, damit der Nutzer erfaehrt, warum er nichts sieht. Der Schalter
+   wirkt immer. */
+function entscheideVerbergen({ schalter, auto, streamerAn, streamerLesbar }) {
+  const unsicher = !schalter && !!auto && !streamerLesbar;
+  const ueberStreamer = !!auto && !!streamerLesbar && !!streamerAn;
+  return { verborgen: !!schalter || ueberStreamer || unsicher, unsicher };
+}
+
+function istPrivateKategorie(settings, kategorie) {
+  const liste = settings?.privateCategories;
+  return Array.isArray(liste) && liste.includes(kategorie || FALLBACK_CATEGORY);
+}
+
+function mitPrivaterKategorie(settings, kategorie, privat) {
+  const alt = Array.isArray(settings?.privateCategories) ? settings.privateCategories : [];
+  const ohne = alt.filter(c => c !== kategorie);
+  return { ...settings, privateCategories: privat ? [...ohne, kategorie] : ohne };
+}
+
+/* Die Einstellungen, wie der Manager sie anzeigt: Im verborgenen Zustand
+   ohne private Kategorien, auch nicht in Auswahl und Diashow-Filter. Nur die
+   Anzeige; gespeichert wird immer der echte Stand. */
+function anzeigeEinstellungen(settings, verborgen) {
+  if (!verborgen) return settings;
+  const privat = k => istPrivateKategorie(settings, k);
+  const sl = settings.slideshow || {};
+  return {
+    ...settings,
+    categories: (settings.categories || []).filter(c => !privat(c)),
+    selectedCategory: settings.selectedCategory && privat(settings.selectedCategory) ? null : settings.selectedCategory,
+    slideshow: mitKategorienFilter(sl, diashowKategorien(sl).filter(c => !privat(c)))
+  };
+}
+
+/* Gespeicherte Werte der Privacy- und Tasten-Einstellungen auf einen gueltigen
+   Stand bringen (alte Staende haben sie nicht, Hand-Edits koennen sie
+   verderben). Ungueltige oder doppelte Tasten fallen auf die Voreinstellung. */
+function bereinigeDatenschutz(s) {
+  const liste = Array.isArray(s.privateCategories) ? [...new Set(s.privateCategories.filter(c => typeof c === 'string' && c))] : [];
+  let foto = typeof s.photoKey === 'string' ? s.photoKey : TASTEN_STANDARD.photoKey;
+  let privat = typeof s.privacyKey === 'string' ? s.privacyKey : TASTEN_STANDARD.privacyKey;
+  if (!pruefeTaste(foto).ok) foto = TASTEN_STANDARD.photoKey;
+  if (!pruefeTaste(privat).ok) privat = TASTEN_STANDARD.privacyKey;
+  if (foto && foto === privat) { foto = TASTEN_STANDARD.photoKey; privat = TASTEN_STANDARD.privacyKey; }
+  return { ...s, privateCategories: liste, privacyHidden: !!s.privacyHidden, privacyAuto: s.privacyAuto !== false, photoKey: foto, privacyKey: privat };
+}
+
+/* Was der Manager an Bildern zeigt, und was ein Export mitnimmt: Der Export
+   kennt kein Verbergen, nur die Auswahl einer Kategorie. */
+function sichtbareBilder(images, settings, verborgen) {
+  return verborgen ? images.filter(i => !istPrivateKategorie(settings, i.category)) : images;
+}
+function waehleExportBilder(images, kategorie) {
+  return kategorie ? images.filter(i => (i.category || FALLBACK_CATEGORY) === kategorie) : images;
+}
+
+/* Die Einstellungen nach dem Loeschen einer Kategorie. Mit der Kategorie
+   verschwindet ihre Markierung, sonst waere ein spaeter gleichnamig angelegter
+   Ordner schon privat. Auswahl und Diashow-Filter verlieren sie ebenfalls,
+   sonst bliebe ein geloeschter Filter haengen und die Diashow haette keine
+   passenden Bilder, ohne dass man den Grund saehe. */
+function kategorieEntfernt(prev, kategorie) {
+  return {
+    ...prev,
+    categories: prev.categories.filter(c => c !== kategorie),
+    privateCategories: (prev.privateCategories || []).filter(c => c !== kategorie),
+    selectedCategory: prev.selectedCategory === kategorie ? null : prev.selectedCategory,
+    slideshow: mitKategorienFilter(prev.slideshow, diashowKategorien(prev.slideshow).filter(c => c !== kategorie))
+  };
+}
+
+/* Texte des Wiederherstellens. Solange verborgen ist, steht keine Gesamtzahl da, weder
+   an der Sicherung noch in der Rueckfrage: Sie enthielte die privaten Bilder. Dass die
+   ganze Sammlung ersetzt wird, sagt die Rueckfrage immer. */
+function standBeschriftung(wann, anzahl, verborgen) {
+  return verborgen ? wann : wann + ' (' + anzahl + ' image' + (anzahl === 1 ? '' : 's') + ')';
+}
+function wiederherstellenFrage(beschriftung, anzahlSammlung, verborgen) {
+  const alle = verborgen
+    ? 'All images in the collection, including any in private categories, are'
+    : `All ${anzahlSammlung} images in the manager are`;
+  return `Replace the current collection with the backup from ${beschriftung}?\n\n${alle} removed and cannot be brought back. Categories and favorites are restored from the backup.`;
+}
+
+const TASTEN_STANDARD = { photoKey: 'F8', privacyKey: 'F9' };
+const TASTEN_MODIFIKATOREN = ['Ctrl', 'Alt', 'Shift', 'Meta'];
+const TASTEN_RESERVIERT = new Set(['KeyC', 'KeyV', 'KeyX', 'KeyA', 'KeyZ', 'KeyY'].flatMap(c => ['Ctrl+' + c, 'Meta+' + c]));
+
+/* Die Taste eines Ereignisses als Text wie "Ctrl+Shift+KeyP". Gematcht wird
+   ueber code, nicht ueber key: So haengt die Belegung nicht vom Tastaturlayout
+   ab. Null fuer eine reine Modifikatortaste. */
+function tastenKombi(e) {
+  if (!e || !e.code || e.code === 'Unidentified') return null;
+  if (['Control', 'Shift', 'Alt', 'Meta', 'AltGraph', 'OS'].includes(e.key)) return null;
+  const teile = [];
+  if (e.ctrlKey) teile.push('Ctrl');
+  if (e.altKey) teile.push('Alt');
+  if (e.shiftKey) teile.push('Shift');
+  if (e.metaKey) teile.push('Meta');
+  teile.push(e.code);
+  return teile.join('+');
+}
+
+const istFunktionstaste = code => /^F([1-9]|1\d|2[0-4])$/.test(code || '');
+
+/* Darf diese Belegung gelten? Eine Taste, die beim Tippen vorkommt, wuerde das
+   Tippen stoeren; deshalb nur Funktionstasten oder Kombinationen mit Ctrl,
+   Alt oder Meta (Shift allein taugt nicht, Ctrl mit Alt ist AltGr und tippt auf
+   vielen Layouts Zeichen). Unter macOS tippt auch Alt (Option) allein Zeichen,
+   unter Windows und Linux nicht. Was hier gilt, stoert das Tippen nirgends und
+   wirkt deshalb auch im Textfeld. Leer heisst abgeschaltet. */
+const istMacOS = () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(String(navigator.platform || navigator.userAgent || ''));
+function pruefeTaste(kombi, andere, mac = istMacOS()) {
+  if (kombi === '' || kombi == null) return { ok: true };
+  const teile = String(kombi).split('+');
+  const code = teile.pop();
+  if (!code || teile.some(m => !TASTEN_MODIFIKATOREN.includes(m))) return { ok: false, grund: 'This is not a valid key.' };
+  if (!istFunktionstaste(code)) {
+    if (!teile.some(m => m !== 'Shift')) return { ok: false, grund: 'Use a function key, or hold Ctrl, Alt or Meta together with the key. Other keys would get in the way of typing.' };
+    if (teile.includes('Ctrl') && teile.includes('Alt')) return { ok: false, grund: 'Ctrl together with Alt types characters on many keyboards. Pick another combination.' };
+    if (mac && teile.includes('Alt') && !teile.includes('Ctrl') && !teile.includes('Meta')) return { ok: false, grund: 'On macOS, Option types characters. Add Ctrl or Cmd, or use a function key.' };
+    if (TASTEN_RESERVIERT.has(kombi)) return { ok: false, grund: 'This combination is needed for editing text.' };
+  }
+  if (andere && kombi === andere) return { ok: false, grund: 'This key is already used for the other function.' };
+  return { ok: true };
+}
+
+function tastenText(kombi) {
+  if (!kombi) return 'Not set';
+  return String(kombi).split('+').map(t => t.replace(/^Key([A-Z])$/, '$1').replace(/^Digit(\d)$/, '$1')).join('+');
 }
 
 /* Name der Auffang-Kategorie. Sie nimmt Bilder ohne eigene Zuordnung auf und
@@ -354,8 +843,10 @@ function diashowKategorien(slideshow) {
    background", Zaehler im Kopf), und alle fragen hier: Mit je einer eigenen
    Auswahl wich ein Weg vom anderen ab. Gibt es keine Favoriten, zaehlen alle
    Bilder. */
-function diashowBilder(images, slideshow) {
+function diashowBilder(images, slideshow, gesperrt) {
   let pool = images || [];
+  // Gesperrte (verborgene private) Bilder fallen zuerst weg: Favoriten und Kategorienfilter wirken nur auf den Rest.
+  if (gesperrt) pool = pool.filter(i => !gesperrt(i.category || FALLBACK_CATEGORY));
   if (slideshow?.favoritesOnly) {
     const favs = pool.filter(i => i.favorite);
     if (favs.length) pool = favs;
@@ -613,7 +1104,7 @@ module.exports = meta => {
   'use strict';
   const defaultSettings = {
     enableDrop: false,
-    transition: { enabled: true, duration: 1000, type: 'fade', ambient: 'none', ambientSpeed: 100 },
+    transition: { enabled: true, duration: 1000, type: 'fade', ambient: 'none', ambientSpeed: 100, atmosphere: 'none', atmosphereStrength: ATMOSPHERE_GRENZEN.strength.standard, atmosphereSpeed: ATMOSPHERE_GRENZEN.speed.standard },
     slideshow: { enabled: false, interval: 10000, shuffle: true, favoritesOnly: false, categoryFilter: null, categoryFilters: [] },
     // Standard AUS: das Plugin bringt seine eigene Hintergrund-Ebene mit (siehe
     // viewTransition.create). overwriteCSS ist nur ein Kompatibilitaets-Feature fuer
@@ -630,13 +1121,24 @@ module.exports = meta => {
       blur: 0,
       grayscale: 0,
       saturate: 100,
-      contrast: 100
+      contrast: 100,
+      // Staerke der Mausfolge in Prozent; 0 ist aus
+      parallax: 0
     },
+    // Atmosphaere steht ohne Fokus still (Fenster versteckt: immer)
+    atmospherePause: true,
     addContextMenu: true,
     // Bewegung der Kategoriestapel beim Ueberfahren: ein Schluessel aus hoverEffects oder HOVER_RANDOM
     hoverEffect: HOVER_STANDARD,
     categories: [FALLBACK_CATEGORY],
-    selectedCategory: null
+    selectedCategory: null,
+    // Privacy Switch: Kategorien, die verborgen werden koennen; privacyHidden ist der Schalter, privacyAuto das Verbergen im Streamer-Modus
+    privateCategories: [],
+    privacyHidden: false,
+    privacyAuto: true,
+    // Tasten (siehe tastenKombi); leer schaltet die Taste ab
+    photoKey: TASTEN_STANDARD.photoKey,
+    privacyKey: TASTEN_STANDARD.privacyKey
   }
 
   /** @type { {settings: typeof defaultSettings, [key: string]: unknown} } */
@@ -833,10 +1335,13 @@ module.exports = meta => {
         box?.style.setProperty('--BgManager-transition-duration', (s.transition.enabled ? s.transition.duration ?? 0 : 0) + 'ms');
       } else if (schluessel === 'type') {
         box?.setAttribute('data-transition', s.transition.type || 'fade');
+        uebergangsTextur.anwenden();
       } else if (schluessel === 'ambient') {
         box?.setAttribute('data-ambient', s.transition.ambient || 'none');
       } else if (schluessel === 'ambientSpeed') {
         applyAmbientSpeed(s.transition.ambientSpeed);
+      } else if (schluessel === 'atmosphere' || schluessel === 'atmosphereStrength' || schluessel === 'atmosphereSpeed') {
+        atmosphaere.anwenden();
       }
     } else if (gruppe === 'slideshow') {
       if (schluessel === 'enabled') s.slideshow.enabled ? slideShowManager.start() : slideShowManager.stop();
@@ -848,6 +1353,8 @@ module.exports = meta => {
       s.overwriteCSS ? (themeObserver.start(), viewTransition.setProperty()) : themeObserver.stop();
     } else if (schluessel === 'addContextMenu') {
       s.addContextMenu ? contextMenuPatcher.patch() : contextMenuPatcher.unpatch();
+    } else if (schluessel === 'atmospherePause') {
+      atmosphaere.anwenden();
     }
     // hoverEffect wirkt ueber die Einstellung selbst, die Stapel lesen sie beim Zeichnen.
   }
@@ -861,6 +1368,7 @@ module.exports = meta => {
     const a = ANPASSUNGEN[schluessel];
     const box = viewTransition.bgContainer();
     if (!a || !box) return;
+    if (schluessel === 'parallax') return parallax.setze(wert);
     box.setAttribute('data-adjusting', '');
     clearTimeout(anpassenTimer);
     anpassenTimer = setTimeout(() => box.removeAttribute('data-adjusting'), 250);
@@ -1040,10 +1548,13 @@ module.exports = meta => {
      Zustand folgt; die Auswahl geht danach ueber merkeAuswahl in den Zustand
      oder in die Datenbank. Ist der Manager zu, haelt nur das laufende Bild
      eine Quelle. @returns {boolean} ob das Bild gefunden und gezeigt wurde */
-  function wechsleBild(id) {
+  function wechsleBild(id, optionen = {}) {
     const eintraege = Array.isArray(constants._cachedImages) ? constants._cachedImages : [];
     const ziel = eintraege.find(e => e.id === id);
     if (!ziel) return false;
+    // Gezeigt wird hier und in setImage; ein verborgenes privates Bild kommt an keiner der beiden Stellen durch.
+    const kategorie = ziel.category || FALLBACK_CATEGORY;
+    if (privacy.sperre(kategorie)) return false;
     // Nicht am Raster im DOM ablesen: Auf der Einstellungsseite fehlt es, der Manager ist trotzdem offen und braucht seine Quellen.
     const mounted = !!offenerManager;
     eintraege.forEach(e => {
@@ -1056,7 +1567,7 @@ module.exports = meta => {
     });
     ziel.selected = true;
     !mounted && setObjectURL(ziel, ziel.image);
-    viewTransition.setImage(ensureSlideSrc(ziel));
+    viewTransition.setImage(ensureSlideSrc(ziel), kategorie, optionen);
     // Ein Klick waehrend der Vorschau uebernimmt das gezeigte Bild und beendet die Vorschau.
     viewTransition.commitPreview?.();
     merkeAuswahl(id);
@@ -1075,6 +1586,406 @@ module.exports = meta => {
     speicher.schreiben(() => constants._cachedImages);
     return true;
   }
+
+  /* PRIVACY SWITCH ---------------------------------------------------------
+     Der Zustand "verborgen" wird nie gemerkt, sondern bei jeder Frage neu aus
+     Einstellungen und Streamer-Modus entschieden (entscheideVerbergen). Wer ein
+     Bild zeigt oder eine Kategorie auflistet, fragt sperre(). Aendert sich das
+     Ergebnis (oder die Liste der privaten Kategorien), gleicht pruefe() die
+     Anzeige ab und meldet es den Oberflaechen. */
+  const privacy = function () {
+    let store = null, verbunden = null, letzterVersuch = 0, signatur = null, epoche = 0;
+    let unsicherGemeldet = false, aufgehoben = null, poll = null, meldeTimer = null;
+    const UNSICHER_MELDUNG_MS = 5000;
+    const hoerer = new Set();
+    const beiStreamer = () => pruefe();
+
+    function streamerStore() {
+      if (store) return store;
+      if (Date.now() - letzterVersuch < 2000) return null;
+      letzterVersuch = Date.now();
+      try { store = Webpack.getStore?.('StreamerModeStore') || null; } catch (err) { store = null; }
+      if (store && !verbunden) {
+        try { store.addChangeListener(beiStreamer); verbunden = store; } catch (err) { /* ohne Zuhoerer faengt das Abfragen alle zwei Sekunden den Wechsel */ }
+      }
+      return store;
+    }
+    function streamer() {
+      const s = streamerStore();
+      try {
+        const roh = typeof s?.enabled === 'function' ? s.enabled() : s?.enabled;
+        if (typeof roh === 'boolean') return { lesbar: true, an: roh };
+      } catch (err) { /* gilt als nicht lesbar */ }
+      return { lesbar: false, an: false };
+    }
+    function zustand() {
+      const s = constants.settings || {};
+      const st = streamer();
+      return entscheideVerbergen({ schalter: s.privacyHidden, auto: s.privacyAuto, streamerAn: st.an, streamerLesbar: st.lesbar });
+    }
+    const verborgen = () => zustand().verborgen;
+    /* Darf ein Bild dieser Kategorie jetzt nicht gezeigt oder aufgelistet werden?
+       Die Einstellungen stehen in constants, bevor start() irgendetwas zeigt
+       (Object.assign vor create und setImage); ein Zeigen ohne sie gibt es nicht. */
+    const sperre = kategorie => verborgen() && istPrivateKategorie(constants.settings, kategorie);
+
+    /* Ein Lesefehler gleich nach dem Start ist normal (der Store laedt spaeter);
+       gemeldet wird erst, wenn er ein paar Sekunden anhaelt und es private
+       Kategorien gibt. Bis dahin ist schon verborgen. */
+    function meldeUnsicher(z) {
+      const liste = constants.settings?.privateCategories;
+      if (!z.unsicher || unsicherGemeldet || !Array.isArray(liste) || !liste.length) {
+        if (!z.unsicher) { clearTimeout(meldeTimer); meldeTimer = null; }
+        return;
+      }
+      if (meldeTimer) return;
+      meldeTimer = setTimeout(() => {
+        meldeTimer = null;
+        if (!pluginLaeuft || unsicherGemeldet || !zustand().unsicher) return;
+        unsicherGemeldet = true;
+        console.warn('%c[DynamicBackgrounds] %cThe state of Streamer Mode cannot be read; private categories are hidden to be safe.', "color:#DBDCA6;font-weight:bold", "");
+        UI.showToast('Streamer Mode could not be read, so private categories are hidden to be safe. You can turn off "Hide automatically in Streamer Mode" in the settings.', { type: 'warning', timeout: 15000 });
+      }, UNSICHER_MELDUNG_MS);
+    }
+    function signaturJetzt() {
+      const z = zustand();
+      const liste = constants.settings?.privateCategories;
+      return { z, sig: (z.verborgen ? '1' : '0') + '|' + (Array.isArray(liste) ? liste.join('\n') : '') };
+    }
+    /* Die Abfrage alle zwei Sekunden ist das Netz unter dem Zuhoerer: Er kann
+       fehlen oder nach einem Discord-Update still werden. Sie laeuft, solange
+       automatisch verborgen wird, und liest nur den Wert. */
+    function pollAbgleichen() {
+      const noetig = constants.settings?.privacyAuto !== false;
+      if (noetig && !poll) poll = setInterval(pruefe, 2000);
+      else if (!noetig && poll) { clearInterval(poll); poll = null; }
+    }
+    function pruefe() {
+      if (!pluginLaeuft) return;
+      pollAbgleichen();
+      const { z, sig } = signaturJetzt();
+      meldeUnsicher(z);
+      if (sig === signatur) return;
+      signatur = sig;
+      epoche++;
+      try { anzeigeAbgleichen(); } catch (err) { console.error(err); }
+      hoerer.forEach(fn => { try { fn(); } catch (err) { console.error(err); } });
+    }
+    function start() {
+      stop();
+      unsicherGemeldet = false;
+      streamerStore();
+      aufgehoben = settingsStore.abonniere(() => pruefe());
+      signatur = signaturJetzt().sig;
+      meldeUnsicher(zustand());
+      pollAbgleichen();
+    }
+    function stop() {
+      aufgehoben?.(); aufgehoben = null;
+      clearInterval(poll); poll = null;
+      clearTimeout(meldeTimer); meldeTimer = null;
+      try { verbunden?.removeChangeListener(beiStreamer); } catch (err) { /* schon weg */ }
+      verbunden = null; store = null; letzterVersuch = 0; signatur = null;
+      hoerer.clear();
+    }
+    function abonniere(fn) { hoerer.add(fn); return () => hoerer.delete(fn); }
+    return { start, stop, pruefe, verborgen, sperre, abonniere, epoche: () => epoche, zustand };
+  }();
+
+  /** Oberflaechen zeichnen sich neu, wenn sich das Verbergen aendert. */
+  function usePrivacy() {
+    const [, setN] = useState(0);
+    useEffect(() => privacy.abonniere(() => setN(n => n + 1)), []);
+    return { verborgen: privacy.verborgen(), epoche: privacy.epoche() };
+  }
+
+  /* Bringt die Anzeige mit dem Zustand in Einklang, nachdem sich das Verbergen
+     oder die Liste der privaten Kategorien geaendert hat: Was gezeigt wird und
+     nun gesperrt ist, verschwindet sofort aus beiden Ebenen; ist das gewaehlte
+     Bild gesperrt, tritt ein nicht privates an seine Stelle (nach den Regeln der
+     Diashow, sonst irgendeins), und gibt es keins, bleibt der Hintergrund leer.
+     Nach dem Aufheben kehrt das gewaehlte Bild zurueck, wenn nichts gezeigt wird. */
+  function anzeigeAbgleichen() {
+    if (!pluginLaeuft) return;
+    const gezeigt = viewTransition.gezeigteKategorie();
+    if (gezeigt != null && privacy.sperre(gezeigt)) viewTransition.leere();
+    viewTransition.saeubere();
+    // Der Zwischenspeicher der Akzentfarben kennt die Herkunft seiner Eintraege nicht; verborgen wird er geleert.
+    if (privacy.verborgen()) { accentVerwerfungen++; accentCache.clear(); quellenNetz.durchsuche(); }
+    else quellenNetz.gibAlleFrei();
+    const liste = Array.isArray(constants._cachedImages) ? constants._cachedImages : [];
+    const gewaehlt = liste.find(e => e.selected);
+    if (!gewaehlt) return;
+    if (privacy.sperre(gewaehlt.category || FALLBACK_CATEGORY)) {
+      const slideshow = constants.settings.slideshow;
+      let pool = diashowBilder(liste, slideshow, privacy.sperre);
+      if (!pool.length) pool = diashowBilder(liste, {}, privacy.sperre);
+      const ersatz = waehleNaechstes(pool, slideshow.shuffle);
+      if (ersatz) wechsleBild(ersatz.id, { sofort: true });
+      return;
+    }
+    if (!viewTransition.zeigtBild()) wechsleBild(gewaehlt.id);
+  }
+
+  /* NETZ GEGEN UNBEKANNTE ANZEIGEORTE ---------------------------------------
+     Private Bilder tauchen ausser in Bildebenen und Manager auch dort auf, wo
+     Discord sie zeigt (der Medien-Viewer des Managers) oder wo kuenftig etwas
+     entsteht. Beim Verbergen wird deshalb das ganze Dokument einmal nach img,
+     video, source und Inline-Hintergruenden durchsucht, deren Adresse zu einem
+     privaten Bild gehoert (Original, Vorschau, Diashow-Quelle). Die Adresse
+     wird nur aus dem Element genommen: Weder die Objekt-URLs noch der Zustand
+     der Oberflaeche werden angetastet, und der alte Wert wird gemerkt, damit
+     das Aufheben ihn zurueckgibt, falls das Element dann noch lebt. Die Ebenen
+     des Hintergrunds gehoeren viewTransition und bleiben hier aussen vor. */
+  const quellenNetz = function () {
+    const gemerkt = new Map();   // Element -> { attrs, bg, anzeige, adressen }
+    const urlsAus = text => [...String(text || '').matchAll(/url\(\s*(["']?)(.*?)\1\s*\)/g)].map(m => m[2]);
+
+    function privateAdressen() {
+      const adressen = new Set();
+      const listen = [constants._cachedImages, offenerManager?.bilder?.()];
+      for (const liste of listen) {
+        if (!Array.isArray(liste)) continue;
+        for (const e of liste) {
+          if (!e || !istPrivateKategorie(constants.settings, e.category)) continue;
+          for (const k of ['src', '_bgObjectURL', '_slideURL', '_thumbObjectURL']) if (typeof e[k] === 'string' && e[k]) adressen.add(e[k]);
+        }
+      }
+      return adressen;
+    }
+    function gibFrei(el, e) {
+      if (!el.isConnected) return;
+      for (const [name, wert] of Object.entries(e.attrs || {})) {
+        try { if (!el.getAttribute(name)) el.setAttribute(name, wert); } catch (err) { /* Element ist weg */ }
+      }
+      if (e.attrs && el.matches?.('video, source')) { try { (el.matches('source') ? el.parentElement : el)?.load?.(); } catch (err) { /* ohne Wiedergabe */ } }
+      if (e.bg != null && !el.style.backgroundImage) el.style.backgroundImage = e.bg;
+      if (e.anzeige != null) el.style.display = e.anzeige;
+    }
+    function gibAlleFrei() {
+      beendeNachsuche();
+      for (const [el, e] of gemerkt) gibFrei(el, e);
+      gemerkt.clear();
+    }
+    /* Genau den Medien-Viewer schliessen, nach seinem Schluessel: Andere Dialoge
+       bleiben offen. Fehlt Discords Funktion, bleibt die Ebene, die ihn haelt,
+       unsichtbar (nur Anzeige, Aufheben zeigt sie wieder). */
+    const VIEWER_SCHLUESSEL = 'Media Viewer Modal';
+    function schliesseViewer(el) {
+      try { Webpack.getModule(Filters.byStrings('onCloseCallback', '.find(', '.filter(', '.setState('), { searchExports: true })?.(VIEWER_SCHLUESSEL); } catch (err) { /* nicht gefunden */ }
+      /* Das Schliessen blendet aus. Das Bild ist schon leer, deshalb wird gewartet:
+         Eine gleich versteckte Ebene bliebe es auch fuer spaetere Dialoge. */
+      setTimeout(() => { if (privacy.verborgen() && el.isConnected) versteckeEbene(el); }, 900);
+    }
+    function versteckeEbene(el) {
+      const klasse = constants.layerContainerClass?.layerContainer;
+      // Discord hat mehrere solche Behaelter, deshalb vom Element aus gesucht.
+      let ebene = el;
+      while (ebene && !(klasse && ebene.parentElement?.classList?.contains(klasse))) ebene = ebene.parentElement;
+      if (!ebene) return;
+      const e = gemerkt.get(ebene) || { adressen: new Set() };
+      if (e.anzeige == null) e.anzeige = ebene.style.display;
+      e.adressen = new Set([...e.adressen, ...(gemerkt.get(el)?.adressen || [])]);
+      ebene.style.display = 'none';
+      gemerkt.set(ebene, e);
+    }
+    /* Eine Grossansicht, die beim Verbergen gerade erst laedt, erscheint danach.
+       Deshalb sucht das Netz je Verbergen noch ein paar Mal nach. */
+    let nachsuche = null;
+    function beendeNachsuche() {
+      nachsuche?.forEach(clearTimeout);
+      nachsuche = null;
+    }
+    function durchsuche() {
+      nachsuche ??= [400, 1200, 3000, 6000].map(ms => setTimeout(durchsuche, ms));
+      const privat = privateAdressen();
+      // Was nicht mehr privat ist oder nicht mehr lebt, geht zurueck beziehungsweise vergessen.
+      for (const [el, e] of gemerkt) {
+        if (!el.isConnected) { gemerkt.delete(el); continue; }
+        if (![...e.adressen].some(a => privat.has(a))) { gibFrei(el, e); gemerkt.delete(el); }
+      }
+      if (!privat.size) return;
+      const draussen = [];
+      for (const el of document.querySelectorAll('img, video, source, [style*="url("]')) {
+        if (el.closest?.('.DynamicBackgrounds-bgContainer')) continue;
+        const e = gemerkt.get(el) || { adressen: new Set() };
+        let treffer = false;
+        if (el.matches?.('img, video, source')) {
+          for (const name of ['src', 'poster']) {
+            const wert = el.getAttribute(name);
+            if (!wert || !privat.has(wert)) continue;
+            (e.attrs ||= {})[name] ??= wert;
+            e.adressen.add(wert);
+            el.removeAttribute(name);
+            treffer = true;
+          }
+          if (treffer && el.matches('video, source')) { try { (el.matches('source') ? el.parentElement : el)?.load?.(); } catch (err) { /* ohne Wiedergabe */ } }
+        }
+        const bg = el.style?.backgroundImage;
+        if (bg) {
+          const urls = urlsAus(bg).filter(u => privat.has(u));
+          if (urls.length) {
+            e.bg ??= bg;
+            urls.forEach(u => e.adressen.add(u));
+            el.style.backgroundImage = '';
+            treffer = true;
+          }
+        }
+        if (!treffer) continue;
+        gemerkt.set(el, e);
+        if (!el.closest?.('.DynamicBackgrounds-popoutInner')) draussen.push(el);
+      }
+      if (draussen.length) schliesseViewer(draussen[0]);
+    }
+    return { durchsuche, gibAlleFrei, anzahl: () => gemerkt.size };
+  }();
+
+  /* PHOTO MODE -------------------------------------------------------------
+     Nur das Bild sehen. Ohne Klassennamen von Discord: Die Vorfahrenkette der
+     Bildebene bekommt ein Attribut, und eine CSS-Regel mit Kind-Kombinator
+     blendet alle Geschwister dieser Kette aus; neu auftauchende Elemente sind
+     damit erfasst. Im Ruhezustand ist nirgends ein Attribut gesetzt.
+     Zwei Arten: "halten" (Taste gedrueckt halten) und "rasten" (Knopf im Kopf
+     des Managers, endet mit der naechsten Taste oder dem naechsten Klick; der
+     beendende Klick oder Tastendruck wird verschluckt). */
+  const fotoModus = function () {
+    let art = null, markiert = [], rasten = null, nachlauf = null;
+    const hoerer = new Set();
+    const melde = () => hoerer.forEach(fn => { try { fn(art); } catch (err) { console.error(err); } });
+
+    /* Die Ereignisse, die zum beendenden Klick oder Tastendruck gehoeren, wuerden
+       sonst auf das Element darunter wirken; sie werden verschluckt, bis das
+       Ende dieses Drucks durch ist (endeTypen, mit kurzem Nachlauf, weil auf einen
+       Klick noch ein Kontextmenue-Ereignis folgen kann). Wie lange der Druck dauert,
+       ist offen; ein Zeitlimit gibt es erst ab dem Loslassen (loslassTypen), falls
+       danach kein Klick mehr kommt (etwa weil der Zeiger weggezogen wurde). Verliert
+       das Fenster den Fokus, kommt das Loslassen nie an, dann ist es zu Ende. */
+    function verschluckeNachfolger(typen, endeTypen, loslassTypen = []) {
+      nachlauf?.abort();
+      const ac = new AbortController();
+      nachlauf = ac;
+      let timer = null;
+      const zuEnde = ms => { clearTimeout(timer); timer = setTimeout(() => ac.abort(), ms); };
+      const stopp = ev => {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        if (endeTypen.includes(ev.type)) zuEnde(ev.type === 'keyup' ? 0 : 30);
+        else if (loslassTypen.includes(ev.type) && !timer) zuEnde(800);
+      };
+      typen.forEach(t => window.addEventListener(t, stopp, { capture: true, signal: ac.signal }));
+      window.addEventListener('blur', () => ac.abort(), { signal: ac.signal });
+      ac.signal.addEventListener('abort', () => clearTimeout(timer));
+    }
+    function raste() {
+      rasten?.abort();
+      const ac = new AbortController();
+      rasten = ac;
+      const ende = ev => {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        beende();
+        verschluckeNachfolger(['mousedown', 'mouseup', 'pointerup', 'pointercancel', 'click', 'auxclick', 'contextmenu'], ['click', 'auxclick'], ['mouseup', 'pointerup', 'pointercancel']);
+      };
+      window.addEventListener('pointerdown', ende, { capture: true, signal: ac.signal });
+      window.addEventListener('mousedown', ende, { capture: true, signal: ac.signal });
+    }
+    function beginne(neueArt) {
+      if (art) {
+        if (neueArt === 'rasten' && art === 'halten') { art = 'rasten'; raste(); melde(); }
+        return true;
+      }
+      const ebene = viewTransition.bgContainer()?.parentElement;
+      if (!ebene) return false;
+      art = neueArt;
+      ebene.setAttribute('data-db-photo', 'bild');
+      markiert.push(ebene);
+      for (let el = ebene.parentElement; el && el !== document.documentElement; el = el.parentElement) {
+        el.setAttribute('data-db-photo', 'kette');
+        markiert.push(el);
+      }
+      if (art === 'rasten') raste();
+      melde();
+      return true;
+    }
+    function beende() {
+      if (!art) return;
+      art = null;
+      rasten?.abort(); rasten = null;
+      markiert.forEach(el => el.removeAttribute('data-db-photo'));
+      markiert = [];
+      melde();
+    }
+    /** Taste waehrend des Rastens: beendet den Modus und wird verschluckt. @returns {boolean} ob das Ereignis hier erledigt ist */
+    function verarbeiteTaste(e) {
+      if (art !== 'rasten') return false;
+      const kombi = tastenKombi(e);
+      if (!kombi || e.repeat) return true;
+      // Die Taste zum Verbergen darf nie verschluckt werden: Sie beendet den Modus und wirkt trotzdem.
+      if (kombi === constants.settings?.privacyKey) { beende(); return false; }
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      beende();
+      verschluckeNachfolger(['keyup'], ['keyup']);
+      return true;
+    }
+    function stoppe() {
+      beende();
+      nachlauf?.abort(); nachlauf = null;
+      hoerer.clear();
+    }
+    function abonniere(fn) { hoerer.add(fn); return () => hoerer.delete(fn); }
+    return { beginne, beende, verarbeiteTaste, stoppe, abonniere, art: () => art };
+  }();
+
+  /* TASTEN -------------------------------------------------------------------
+     Zwei Tasten, beide nur bei Fokus auf Discord: Photo Mode (halten) und
+     Privacy Switch (umschalten). Im Textfeld wirken sie auch, weil das Chatfeld
+     fast immer den Fokus hat; pruefeTaste laesst nur Tasten zu, die dort nichts tippen. Die Zeile der
+     Einstellungsseite meldet ueber waehleZeile, welche Zeile gerade eine neue
+     Taste aufnimmt (hoechstens eine); dann bleibt dieser Zuhoerer still. */
+  const tasten = function () {
+    let ac = null, zeile = null;
+    const zeilenHoerer = new Set();
+    function waehleZeile(z) {
+      if (z === zeile) return;
+      zeile = z;
+      zeilenHoerer.forEach(fn => { try { fn(); } catch (err) { console.error(err); } });
+    }
+    function beiTaste(e) {
+      if (zeile !== null || e.isComposing) return;
+      if (fotoModus.verarbeiteTaste(e)) return;
+      const kombi = tastenKombi(e);
+      if (!kombi) return;
+      const s = constants.settings || {};
+      const foto = !!s.photoKey && kombi === s.photoKey;
+      const umschalten = !foto && !!s.privacyKey && kombi === s.privacyKey;
+      if (!foto && !umschalten) return;
+      if (!document.hasFocus()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
+      if (foto) fotoModus.beginne('halten');
+      else setzeEinstellung(null, 'privacyHidden', !constants.settings.privacyHidden);
+    }
+    function beiLoslassen(e) {
+      if (fotoModus.art() !== 'halten') return;
+      const teile = String(constants.settings?.photoKey || '').split('+');
+      const code = teile.pop();
+      const modifikator = { Control: 'Ctrl', Alt: 'Alt', Shift: 'Shift', Meta: 'Meta' }[e.key];
+      if (!code || e.code === code || (modifikator && teile.includes(modifikator))) fotoModus.beende();
+    }
+    function start() {
+      stop();
+      ac = new AbortController();
+      const opt = { capture: true, signal: ac.signal };
+      window.addEventListener('keydown', beiTaste, opt);
+      window.addEventListener('keyup', beiLoslassen, opt);
+      window.addEventListener('blur', () => fotoModus.beende(), { signal: ac.signal });
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') fotoModus.beende(); }, { signal: ac.signal });
+    }
+    function stop() { ac?.abort(); ac = null; waehleZeile(null); }
+    return { start, stop, beiTaste, waehleZeile, zeile: () => zeile, abonniereZeile: fn => { zeilenHoerer.add(fn); return () => zeilenHoerer.delete(fn); } };
+  }();
 
   /* SPEICHER -----------------------------------------------------------------
      Alles, was die Datenbank der Bilder liest oder schreibt, laeuft durch eine
@@ -1657,7 +2568,7 @@ module.exports = meta => {
 
     useEffect(() => {
       let aus = false;
-      const handle = { setImages: setItems, istGeladen: () => loadedRef.current };
+      const handle = { setImages: setItems, istGeladen: () => loadedRef.current, bilder: () => itemsRef.current };
       offenerManager = handle;
       sicherung.aktualisiereStaende();
       speicher.lade({ mitOffenem: true }).then(({ records }) => {
@@ -1850,6 +2761,9 @@ module.exports = meta => {
     play: 'M8 5v14l11-7z',
     pause: 'M6 5h4v14H6zM14 5h4v14h-4z',
     next: 'M5 4l10 8-10 8zM17 4h3v16h-3z',
+    photo: 'M12 15.2a3.2 3.2 0 100-6.4 3.2 3.2 0 000 6.4zM9 2L7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z',
+    visible: 'M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z',
+    hidden: 'M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46C3.08 8.3 1.78 10.02 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2zm4.31-.78l3.15 3.15.02-.16c0-1.66-1.34-3-3-3l-.17.01z',
     shuffle: 'M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z'
   };
 
@@ -1981,7 +2895,7 @@ module.exports = meta => {
   }
 
   /** Kopf des Managers als Buehne: laufendes Bild, Kategorie und die Bedienung der Diashow. */
-  function ManagerHead({ images, settings, currentId, clock, onToggleRun, onNext, onToggleShuffle }) {
+  function ManagerHead({ images, settings, currentId, clock, epoche, verborgen, onToggleRun, onNext, onToggleShuffle }) {
     const slideshow = settings.slideshow || {};
     const current = images.find(i => i.id === currentId) || null;
     const filters = diashowKategorien(slideshow);
@@ -1995,14 +2909,15 @@ module.exports = meta => {
     // Dieselbe Auswahl und Reihenfolge wie im Takt der Diashow.
     const meta = useMemo(() => {
       if (!images.length) return '';
-      const pool = diashowBilder(images, slideshow);
+      // Mit den echten Filtern der Diashow, nicht mit den angezeigten: So stimmt die Zahl mit dem Takt ueberein.
+      const pool = diashowBilder(images, constants.settings.slideshow, privacy.sperre);
       const teile = [];
       const pos = pool.findIndex(i => i.id === currentId);
       if (pos >= 0) teile.push(`${pos + 1} of ${pool.length}`);
       else if (pool.length) teile.push(`${pool.length} in rotation`);
       if (slideshow.interval) teile.push(`every ${formatInterval(slideshow.interval)}`);
       return teile.join(' · ');
-    }, [images, currentId, slideshow]);
+    }, [images, currentId, slideshow, verborgen]);
 
     const running = !!slideshow.enabled;
     const ringStyle = { '--ring-from': clock ? Math.min(1, clock.remaining / clock.total) : 1 };
@@ -2013,7 +2928,8 @@ module.exports = meta => {
     useMagnet(headRef);
 
     return jsx('div', { ref: headRef, className: 'DynamicBackgrounds-head' + (current ? ' hasCard' : '') }, [
-      jsx(HeadBackdrop, { key: 'bg', url: current ? ensureThumbURL(current) : null }),
+      // Der key erneuert die Ebenen, wenn sich das Verbergen aendert: Die auslaufende Ebene haelt sonst noch das alte Bild.
+      jsx(HeadBackdrop, { key: 'bg' + epoche, url: current ? ensureThumbURL(current) : null }),
       jsx('div', { key: 'shade', className: 'DynamicBackgrounds-headShade' }),
       jsx('div', { key: 'text', className: 'DynamicBackgrounds-headText' }, [
         jsx('div', { key: 'e', className: 'DynamicBackgrounds-headEyebrow' }, running ? 'Now playing' : 'Paused'),
@@ -2042,7 +2958,21 @@ module.exports = meta => {
             onClick: onToggleRun
           })
         ]),
-        jsx(HeadButton, { key: 'next', icon: 'next', label: 'Show the next background now', onClick: onNext })
+        jsx(HeadButton, { key: 'next', icon: 'next', label: 'Show the next background now', onClick: onNext }),
+        jsx(HeadButton, {
+          key: 'privacy', icon: verborgen ? 'hidden' : 'visible', label: 'Privacy switch',
+          tooltip: constants.settings.privacyHidden ? 'Private categories are hidden. Click to show them.'
+            : privacy.zustand().unsicher ? 'Private categories are hidden because Streamer Mode cannot be read. Click to keep them hidden.'
+            : verborgen ? 'Private categories are hidden while Streamer Mode is on. Click to keep them hidden.'
+            : 'Hide private categories',
+          'aria-pressed': !!verborgen,
+          onClick: () => setzeEinstellung(null, 'privacyHidden', !constants.settings.privacyHidden)
+        }),
+        jsx(HeadButton, {
+          key: 'photo', icon: 'photo', label: 'Photo mode',
+          tooltip: 'Hide Discord and show only the background. The next click or key press ends it.',
+          onClick: () => fotoModus.beginne('rasten')
+        })
       ])
     ]);
   }
@@ -2221,7 +3151,23 @@ module.exports = meta => {
 
   function ManagerBody() {
     const [images, setImages, imagesReady] = useIDB();
-    const [settings, setSettings] = useSettings();
+    const [roheEinstellungen, setSettings] = useSettings();
+    /* Anzeige und Zustand getrennt: images und die rohen Einstellungen sind die
+       Sammlung und gehen in jedes Speichern. Was der Manager zeigt, kommt aus
+       sichtbar und settings; im verborgenen Zustand fehlen dort die privaten
+       Kategorien samt ihren Bildern. */
+    const { verborgen, epoche } = usePrivacy();
+    const settings = useMemo(() => anzeigeEinstellungen(roheEinstellungen, verborgen), [roheEinstellungen, verborgen]);
+    const sichtbar = useMemo(() => sichtbareBilder(images, roheEinstellungen, verborgen), [images, roheEinstellungen, verborgen]);
+    const sichtbarRef = useRef(sichtbar);
+    sichtbarRef.current = sichtbar;
+    // Steht man in einer Kategorie, die verborgen wird, geht es zur Uebersicht; der gespeicherte Stand folgt.
+    useEffect(() => {
+      const gespeichert = roheEinstellungen.selectedCategory;
+      if (gespeichert && settings.selectedCategory !== gespeichert) {
+        setSettings(prev => prev.selectedCategory === gespeichert ? { ...prev, selectedCategory: null } : prev);
+      }
+    }, [roheEinstellungen.selectedCategory, settings.selectedCategory]);
     const [stackOffsets, setStackOffsets] = useState({});
     const [stackAnimating, setStackAnimating] = useState({});
     const gridRef = useRef(null);
@@ -2305,22 +3251,26 @@ module.exports = meta => {
     }, []);
     // Bildübersicht bleibt immer gleich (nur Kategorie-Filter)
     const filteredImages = useMemo(() => {
-      let imgs = images;
+      let imgs = sichtbar;
       if (settings.selectedCategory) imgs = imgs.filter(img => (img.category || FALLBACK_CATEGORY) === settings.selectedCategory);
       return imgs;
-    }, [images, settings.selectedCategory]);
+    }, [sichtbar, settings.selectedCategory]);
+    /* Der Export arbeitet immer mit der ganzen Sammlung, auch im verborgenen
+       Zustand: Ein ZIP, das Bilder stillschweigend auslaesst, waere eine
+       unvollstaendige Sicherung. Nur die Kategorie-Auswahl schraenkt ein. */
+    const exportBilder = useMemo(() => waehleExportBilder(images, settings.selectedCategory), [images, settings.selectedCategory]);
 
     // Gruppiere Bilder pro Kategorie für die Stack-Übersicht
     const groupedByCategory = useMemo(() => {
       const map = {};
       (settings.categories || []).forEach(c => map[c] = []);
-      for (const img of images) {
+      for (const img of sichtbar) {
         const c = img.category || FALLBACK_CATEGORY;
         if (!map[c]) map[c] = [];
         map[c].push(img);
       }
       return map;
-    }, [images, settings.categories]);
+    }, [sichtbar, settings.categories]);
 
     /* ALLE vorhandenen Kategorien: die eingetragenen PLUS die, die nur noch an
        Bildern haengen. Ohne diese Vereinigung waeren Bilder verwaister
@@ -2347,7 +3297,7 @@ module.exports = meta => {
 
     // Vorgeladene Bilder, damit beim Drehen der Stapel keine leeren Karten aufblitzen
     const preloadCache = useRef(new Set());
-    useEffect(() => ladeVor(images.filter(it => it && it.src && !preloadCache.current.has(it.id)), preloadCache.current), [images]);
+    useEffect(() => ladeVor(sichtbar.filter(it => it && it.src && !preloadCache.current.has(it.id)), preloadCache.current), [sichtbar]);
 
     // Dreht ein Stapel, liegen die naechsten Karten schon bereit
     useEffect(() => {
@@ -2429,7 +3379,7 @@ module.exports = meta => {
         lazyCarousel: constants.lazyCarousel ? (givenItem) => {
           try {
             constants.lazyCarousel({
-              items: imagesRef.current.map(img => ({
+              items: sichtbarRef.current.map(img => ({
                 url: img.src, original: "",
                 zoomThumbnailPlaceholder: img.src,
                 contentType: img.image.type,
@@ -2445,11 +3395,11 @@ module.exports = meta => {
                 },
               })),
               location: "Media Mosaic",
-              startingIndex: Math.max(0, imagesRef.current.findIndex(img => img.id === givenItem.id)),
+              startingIndex: Math.max(0, sichtbarRef.current.findIndex(img => img.id === givenItem.id)),
               onContextMenu: e => {
                 const src = e.target.closest(`img`)?.src;
                 if (!src) return;
-                ContextMenu.open(e, ContextMenu.buildMenu(saveAndCopy(imagesRef.current.find(e => e.src === src))))
+                ContextMenu.open(e, ContextMenu.buildMenu(saveAndCopy(sichtbarRef.current.find(e => e.src === src))))
               },
             })
           } catch (err) { console.error(err) }
@@ -2459,7 +3409,7 @@ module.exports = meta => {
     // Dieselbe Auswahl wie im Takt der Diashow, siehe diashowBilder.
     const onNextShuffle = useCallback(() => {
       const slideshow = constants.settings.slideshow;
-      const item = waehleNaechstes(diashowBilder(imagesRef.current, slideshow), slideshow.shuffle);
+      const item = waehleNaechstes(diashowBilder(imagesRef.current, slideshow, privacy.sperre), slideshow.shuffle);
       if (!item) return UI.showToast('No images match the slideshow selection.', { type: 'info' });
       if (!wechsleBild(item.id)) return;
       slideshow.enabled ? slideShowManager.start() : slideShowManager.stop();
@@ -2472,12 +3422,13 @@ module.exports = meta => {
     }, [setImages]);
 
     const handleAddCategory = useCallback(() => {
-      if (newCategoryName.trim() && !settings.categories.includes(newCategoryName.trim())) {
+      // Gegen die rohe Liste geprueft: Eine verborgene Kategorie gleichen Namens soll nicht doppelt entstehen.
+      if (newCategoryName.trim() && !roheEinstellungen.categories.includes(newCategoryName.trim())) {
         setSettings(prev => ({ ...prev, categories: [...prev.categories, newCategoryName.trim()] }));
         setNewCategoryName('');
         setShowCategoryInput(false);
       }
-    }, [newCategoryName, settings.categories, setSettings]);
+    }, [newCategoryName, roheEinstellungen.categories, setSettings]);
 
     const handleDeleteCategory = useCallback((categoryToDelete) => {
       if (categoryToDelete === FALLBACK_CATEGORY) return;
@@ -2487,26 +3438,19 @@ module.exports = meta => {
          mit Datenverlust und traut sich nicht. Bei leeren Kategorien entfaellt
          die Rueckfrage, da gibt es nichts zu verlieren. */
       const affected = images.filter(img => (img.category || FALLBACK_CATEGORY) === categoryToDelete).length;
+      // Die Bilder landen in der Auffang-Kategorie und sind dort nicht mehr privat; das gehoert in die Rueckfrage.
+      const privatHinweis = istPrivateKategorie(constants.settings, categoryToDelete) ? '\n\nThis category is private. Its images will no longer be private.' : '';
       if (affected > 0) {
         const message = affected === 1
-          ? `Delete the category "${categoryToDelete}"?\n\n1 image will be moved to "${FALLBACK_CATEGORY}". No images are deleted.`
-          : `Delete the category "${categoryToDelete}"?\n\n${affected} images will be moved to "${FALLBACK_CATEGORY}". No images are deleted.`;
+          ? `Delete the category "${categoryToDelete}"?\n\n1 image will be moved to "${FALLBACK_CATEGORY}". No images are deleted.${privatHinweis}`
+          : `Delete the category "${categoryToDelete}"?\n\n${affected} images will be moved to "${FALLBACK_CATEGORY}". No images are deleted.${privatHinweis}`;
         if (!confirm(message)) return;
       }
 
       // Bilder in dieser Kategorie auf die Auffang-Kategorie setzen
       setImages(prev => prev.map(img => img.category === categoryToDelete ? { ...img, category: FALLBACK_CATEGORY } : img));
       // Kategorie aus Liste entfernen
-      setSettings(prev => {
-        return {
-          ...prev,
-          categories: prev.categories.filter(c => c !== categoryToDelete),
-          selectedCategory: prev.selectedCategory === categoryToDelete ? null : prev.selectedCategory,
-          // Otherwise a deleted category could stay stuck as the slideshow filter, silently leaving
-          // the slideshow with zero matching images and no indication why.
-          slideshow: mitKategorienFilter(prev.slideshow, diashowKategorien(prev.slideshow).filter(c => c !== categoryToDelete))
-        };
-      });
+      setSettings(prev => kategorieEntfernt(prev, categoryToDelete));
       // images muss in die Abhaengigkeiten: die Rueckfrage zaehlt daraus die
       // betroffenen Bilder, sonst arbeitet sie mit einem veralteten Stand.
     }, [images, setImages, setSettings]);
@@ -2558,13 +3502,13 @@ module.exports = meta => {
         /* Der eingebaute ZIP-Schreiber kennt kein ZIP64: Groessen und Positionen
            haben 32 Bit. Vor dem Lesen pruefen, nicht erst nach Gigabytes im
            Speicher; createZipBlob prueft die genauen Werte noch einmal. */
-        const geschaetzt = filteredImages.reduce((s, i) => s + (i.image?.size || 0) + ZIP_EINTRAG_PUFFER, 0);
-        if (geschaetzt > ZIP_MAX_BYTES || filteredImages.length > ZIP_MAX_EINTRAEGE) {
+        const geschaetzt = exportBilder.reduce((s, i) => s + (i.image?.size || 0) + ZIP_EINTRAG_PUFFER, 0);
+        if (geschaetzt > ZIP_MAX_BYTES || exportBilder.length > ZIP_MAX_EINTRAEGE) {
           return UI.showToast('This export is larger than 4 GiB, which the ZIP format used here cannot hold. Open a single category and export that instead.', { type: 'error' });
         }
         setZipProgress(0);
 
-        for (const img of filteredImages) {
+        for (const img of exportBilder) {
           let blob;
           if (img.image) {
             blob = img.image;
@@ -2584,7 +3528,7 @@ module.exports = meta => {
           const name = eindeutigerName(folder + '/' + exportDateiname(img, await bildEndung(blob)), usedNames);
 
           entries.push({ name, data: new Uint8Array(await blob.arrayBuffer()) });
-          setZipProgress(entries.length / filteredImages.length);
+          setZipProgress(entries.length / exportBilder.length);
         }
 
         if (!entries.length) return UI.showToast('No images to export', { type: 'info' });
@@ -2608,10 +3552,10 @@ module.exports = meta => {
         // kurz stehen lassen, damit der Balken sein Ende erreicht, bevor er verschwindet
         setTimeout(() => setZipProgress(null), 400);
       }
-    }, [filteredImages]);
+    }, [exportBilder]);
 
-    // Die ids sind fest, das laufende Bild ist das mit gesetztem selected-Flag. Kachelansicht und Stapel lesen beide nur hier.
-    const currentItem = images.find(i => i.selected);
+    // Die ids sind fest, das laufende Bild ist das mit gesetztem selected-Flag. Kachelansicht und Stapel lesen beide nur hier; ein verborgenes Bild zaehlt nicht.
+    const currentItem = sichtbar.find(i => i.selected);
     const currentId = currentItem?.id ?? null;
     const currentCat = currentItem ? (currentItem.category || FALLBACK_CATEGORY) : null;
     const currentPos = currentCat == null ? -1 : (groupedByCategory[currentCat] || []).findIndex(i => i.id === currentId);
@@ -2730,7 +3674,7 @@ module.exports = meta => {
     const formatStand = s => {
       const d = new Date(s.created);
       const wann = isNaN(d) ? s.datei : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-      return wann + ' (' + s.images.length + ' image' + (s.images.length === 1 ? '' : 's') + ')';
+      return standBeschriftung(wann, s.images.length, privacy.verborgen());
     };
 
     /* Ersetzt die Sammlung durch einen Stand der Sicherung; danach ist sie
@@ -2740,7 +3684,8 @@ module.exports = meta => {
     const handleRestoreBackup = async stand => {
       if (restoringRef.current) return;
       if (!imagesReady) return UI.showToast('The collection is still loading.', { type: 'info' });
-      if (!confirm(`Replace the current collection with the backup from ${formatStand(stand)}?\n\nAll ${imagesRef.current.length} images in the manager are removed and cannot be brought back. Categories and favorites are restored from the backup.`)) return;
+      // Ersetzt wird die ganze Sammlung, auch das Verborgene; die Rueckfrage sagt es.
+      if (!confirm(wiederherstellenFrage(formatStand(stand), imagesRef.current.length, privacy.verborgen()))) return;
       restoringRef.current = true;
       try {
         UI.showToast('Restoring the backup...', { type: 'info' });
@@ -2903,7 +3848,7 @@ module.exports = meta => {
       ? 'Drop images anywhere in this window or paste them'
       : 'Paste images or use the add button';
     const emptyView = !imagesReady ? null
-      : (!settings.selectedCategory && !images.length)
+      : (!settings.selectedCategory && !sichtbar.length)
         ? jsx(EmptyState, { key: 'empty', title: 'No backgrounds yet', hint: emptyHint, onAdd: upload.handleUpload })
         : (settings.selectedCategory && !filteredImages.length)
           ? jsx(EmptyState, { key: 'empty-category', title: 'This category is empty', hint: emptyHint, onAdd: upload.handleUpload })
@@ -2913,7 +3858,7 @@ module.exports = meta => {
       children: [
         jsx(ManagerHead, {
           key: 'head',
-          images, settings, currentId, clock,
+          images: sichtbar, settings, currentId, clock, epoche, verborgen,
           onNext: onNextShuffle,
           onToggleRun: () => setzeEinstellung('slideshow', 'enabled', !constants.settings.slideshow?.enabled),
           onToggleShuffle: () => setzeEinstellung('slideshow', 'shuffle', !constants.settings.slideshow?.shuffle)
@@ -2951,7 +3896,11 @@ module.exports = meta => {
                   key: 'cats',
                   categories: allCategories,
                   value: diashowKategorien(settings.slideshow),
-                  onChange: arr => setzeKategorienFilter(arr),
+                  // Verborgene Kategorien im Filter bleiben erhalten, solange man nicht auf "alle" zuruecksetzt.
+                  onChange: arr => {
+                    const verdeckt = verborgen ? diashowKategorien(constants.settings.slideshow).filter(c => istPrivateKategorie(constants.settings, c)) : [];
+                    setzeKategorienFilter(arr.length ? [...verdeckt, ...arr] : []);
+                  },
                 }),
 
                 jsx('div', {
@@ -2982,7 +3931,7 @@ module.exports = meta => {
                         onClose: schliesseMore,
                         items: (() => {
                           const cats = allCategories;
-                          const gesamt = images.reduce((p, c) => p + (c.image?.size || 0) + (c.thumb?.size || 0), 0);
+                          const gesamt = sichtbar.reduce((p, c) => p + (c.image?.size || 0) + (c.thumb?.size || 0), 0);
                           return [
                             { label: 'New category', icon: BAR_ICONS.newFolder, action: () => setShowCategoryInput(s => !s) },
                             { label: 'Export ZIP', icon: BAR_ICONS.download, action: () => setShowExportOverlay(true) },
@@ -3015,11 +3964,13 @@ module.exports = meta => {
                               label: 'Remove all favorites',
                               icon: BAR_ICONS.starOff,
                               danger: true,
+                              // Wirkt nur auf Sichtbares: Im verborgenen Zustand behalten die Bilder privater Kategorien ihre Favoriten.
                               action: () => {
                                 try {
-                                  if (!images || !images.some(i => i.favorite)) return UI.showToast('No favorites present.', { type: 'info' });
+                                  if (!sichtbar.some(i => i.favorite)) return UI.showToast('No favorites present.', { type: 'info' });
                                   if (confirm('Remove all favorites?')) {
-                                    setImages(prev => prev.map(i => ({ ...i, favorite: false })));
+                                    const betroffen = new Set(sichtbar.map(i => i.id));
+                                    setImages(prev => prev.map(i => betroffen.has(i.id) ? { ...i, favorite: false } : i));
                                     UI.showToast('All favorites removed.', { type: 'success' });
                                   }
                                 } catch (err) { console.error(err); UI.showToast('Error removing favorites.', { type: 'error' }); }
@@ -3030,7 +3981,7 @@ module.exports = meta => {
                                Plugins nennen, und seit 3.8.0 liegt neben jedem Original
                                eine kleine Fassung. Ohne sie waere die Zahl zu niedrig. */
                             {
-                              label: 'Total storage size: ' + formatNumber(gesamt) + (settings.selectedCategory ? ` (${filteredImages.length} of ${images.length})` : ''),
+                              label: 'Total storage size: ' + formatNumber(gesamt) + (settings.selectedCategory ? ` (${filteredImages.length} of ${sichtbar.length})` : ''),
                               icon: BAR_ICONS.storage,
                               disabled: true
                             }
@@ -3072,6 +4023,25 @@ module.exports = meta => {
                     jsx('span', { key: 't' }, 'Back')
                   ]
                 }),
+                (() => {
+                  const privat = istPrivateKategorie(roheEinstellungen, settings.selectedCategory);
+                  return jsx('button', {
+                    key: 'private',
+                    type: 'button',
+                    className: 'DynamicBackgrounds-chip private',
+                    'aria-label': 'Private category',
+                    'aria-pressed': privat,
+                    title: privat ? 'This category is private: it is hidden whenever private categories are hidden. Click to make it public.' : 'Mark this category as private, so it can be hidden',
+                    onClick: () => {
+                      const kat = settings.selectedCategory;
+                      settingsStore.setze(prev => mitPrivaterKategorie(prev, kat, !istPrivateKategorie(prev, kat)));
+                    },
+                    children: [
+                      jsx('svg', { key: 'i', width: 16, height: 16, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, jsx('path', { d: HEAD_ICONS.hidden })),
+                      jsx('span', { key: 't' }, 'Private')
+                    ]
+                  });
+                })(),
                 settings.selectedCategory !== FALLBACK_CATEGORY ? jsx('button', {
                   key: 'delete',
                   type: 'button',
@@ -3198,7 +4168,8 @@ module.exports = meta => {
                           key: 'label',
                           className: 'DynamicBackgrounds-categoryLabel',
                           children: [
-                            jsx('span', { key: 'n', className: 'DynamicBackgrounds-categoryName', children: cat })
+                            jsx('span', { key: 'n', className: 'DynamicBackgrounds-categoryName', children: cat }),
+                            istPrivateKategorie(roheEinstellungen, cat) ? jsx('svg', { key: 'p', className: 'DynamicBackgrounds-privateMark', width: 14, height: 14, viewBox: '0 0 24 24', fill: 'currentColor', role: 'img', 'aria-label': 'Private category' }, jsx('path', { d: HEAD_ICONS.hidden })) : null
                           ]
                         })]
                     })
@@ -3233,6 +4204,8 @@ module.exports = meta => {
                     })
                   ]
                 }),
+                // Der Export nimmt auch Verborgenes mit; das steht hier, damit die Sicherung nicht unerwartet mehr enthaelt als die Liste zeigt.
+                images.length !== sichtbar.length ? jsx('p', { key: 'note', className: 'DynamicBackgrounds-exportNote' }, 'The ZIP also contains the images of private categories, which are not listed here.') : null,
                 zipProgress !== null ? jsx('div', {
                   key: 'progress',
                   className: 'DynamicBackgrounds-exportProgress',
@@ -3348,8 +4321,8 @@ module.exports = meta => {
     const previewTimer = useRef(null);
     const handlePreviewEnter = useCallback(() => {
       previewTimer.current && clearTimeout(previewTimer.current);
-      previewTimer.current = setTimeout(() => viewTransition.previewImage?.(item.src), 450);
-    }, [item.src]);
+      previewTimer.current = setTimeout(() => viewTransition.previewImage?.(item.src, item.category || FALLBACK_CATEGORY), 450);
+    }, [item.src, item.category]);
     const handlePreviewLeave = useCallback(() => {
       previewTimer.current && clearTimeout(previewTimer.current);
       previewTimer.current = null;
@@ -4100,6 +5073,7 @@ module.exports = meta => {
   // Setting Components
   function BuildSettings() {
     const [setting] = useSettings();
+    usePrivacy();   // zeichnet neu, wenn private Kategorien verborgen oder gezeigt werden
 
     // Eigene Wurzel, damit die --dbm-Variablen auch ausserhalb des Managers gelten
     return jsx('div', {
@@ -4179,7 +5153,7 @@ module.exports = meta => {
                   className: 'DynamicBackgrounds-filterChip' + (!diashowKategorien(setting.slideshow).length ? ' active' : ''),
                   children: 'All categories'
                 }),
-                ...[...setting.categories].sort(vergleicheKategorien).map(cat => jsx('button', {
+                ...[...setting.categories].filter(cat => !privacy.sperre(cat)).sort(vergleicheKategorien).map(cat => jsx('button', {
                   key: cat,
                   onClick: () => {
                     const aktuell = diashowKategorien(constants.settings.slideshow);
@@ -4540,6 +5514,11 @@ module.exports = meta => {
     const [lauf, setLauf] = useState(0);
     const timer = useRef(0);
     useEffect(() => () => clearTimeout(timer.current), []);
+    // Die Vorschau zeigt die echten Texturen; sie leben, solange die Kachel steht.
+    useEffect(() => {
+      const namen = kind === 'transition' ? UEBERGANG_TEXTUREN[name] : kind === 'atmosphere' ? ATMOSPHERE_TEXTUREN[name] : null;
+      return namen ? texturen.nimm(namen) : undefined;
+    }, [kind, name]);
     const waehle = () => {
       onSelect(name);
       setFrisch(true);
@@ -4616,8 +5595,91 @@ module.exports = meta => {
       effects.map(([name, text]) => jsx(EffectTile, { key: name, kind, name, label: text, selected: value === name, onSelect })));
   }
 
+  /* Zeile fuer eine Taste: zeigt sie an, nimmt eine neue auf (Klick, dann die
+     Taste druecken), leert sie oder setzt sie auf die Voreinstellung. Waehrend
+     der Aufnahme bleibt der Zuhoerer der Tasten still, sonst wuerde die
+     aufgenommene Taste ihre Funktion ausloesen. */
+  function KeyRow({ label, name, note, schluessel, anderer }) {
+    const [settings] = useSettings();
+    const wert = settings[schluessel] ?? '';
+    const standard = TASTEN_STANDARD[schluessel];
+    // Es nimmt immer nur die zuletzt angeklickte Zeile auf; der Stand liegt bei den Tasten, nicht in der Zeile.
+    const [aktiv, setAktiv] = useState(tasten.zeile());
+    useEffect(() => { setAktiv(tasten.zeile()); return tasten.abonniereZeile(() => setAktiv(tasten.zeile())); }, []);
+    const nimmtAuf = aktiv === schluessel;
+    const setNimmtAuf = neu => {
+      if (neu) tasten.waehleZeile(schluessel);
+      else if (tasten.zeile() === schluessel) tasten.waehleZeile(null);
+    };
+    const [fehler, setFehler] = useState('');
+    useEffect(() => {
+      if (!nimmtAuf) return undefined;
+      const taste = e => {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) return setNimmtAuf(false);
+        const kombi = tastenKombi(e);
+        if (!kombi) return;
+        const urteil = pruefeTaste(kombi, constants.settings[anderer]);
+        if (!urteil.ok) { setFehler(urteil.grund); return setNimmtAuf(false); }
+        setFehler('');
+        setzeEinstellung(null, schluessel, kombi);
+        setNimmtAuf(false);
+      };
+      const ab = () => setNimmtAuf(false);
+      window.addEventListener('keydown', taste, true);
+      window.addEventListener('blur', ab);
+      return () => {
+        window.removeEventListener('keydown', taste, true);
+        window.removeEventListener('blur', ab);
+        if (tasten.zeile() === schluessel) tasten.waehleZeile(null);
+      };
+    }, [nimmtAuf, schluessel, anderer]);
+    const setzeWert = v => { setFehler(''); setzeEinstellung(null, schluessel, v); };
+    return jsx('div', { className: 'DynamicBackgrounds-row' }, [
+      jsx('div', { key: 't', className: 'DynamicBackgrounds-rowText' }, [
+        jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, label),
+        fehler || note ? jsx('span', { key: 'n', className: 'DynamicBackgrounds-rowNote', role: fehler ? 'alert' : undefined }, fehler || note) : null
+      ]),
+      jsx('div', { key: 'c', className: 'DynamicBackgrounds-keyControls' }, [
+        jsx('button', {
+          key: 'k',
+          type: 'button',
+          className: 'DynamicBackgrounds-keyBtn' + (nimmtAuf ? ' recording' : '') + (wert ? '' : ' empty'),
+          'aria-label': name + ' key: ' + (nimmtAuf ? 'press a key' : tastenText(wert)),
+          title: nimmtAuf ? 'Press the new key, Esc cancels' : 'Click, then press the new key',
+          onClick: () => setNimmtAuf(!nimmtAuf)
+        }, nimmtAuf ? 'Press a key...' : tastenText(wert)),
+        jsx('button', {
+          key: 'x',
+          type: 'button',
+          className: 'DynamicBackgrounds-keyClear',
+          disabled: !wert,
+          'aria-label': 'Clear the ' + name + ' key',
+          title: wert ? 'Turn this key off' : 'Already off',
+          onClick: () => setzeWert('')
+        }, 'Clear'),
+        jsx('button', {
+          key: 'r',
+          type: 'button',
+          className: 'DynamicBackgrounds-valueReset',
+          disabled: wert === standard,
+          title: wert === standard ? 'Already the default' : 'Reset to default (' + tastenText(standard) + ')',
+          'aria-label': 'Reset the ' + name + ' key to default',
+          onClick: () => {
+            const urteil = pruefeTaste(standard, constants.settings[anderer]);
+            if (!urteil.ok) return setFehler(urteil.grund);
+            setzeWert(standard);
+          }
+        }, jsx('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, jsx('path', { d: BAR_ICONS.reset })))
+      ])
+    ]);
+  }
+
   function SettingsView({ categories, onBack }) {
     const [settings] = useSettings();
+    const { verborgen } = usePrivacy();
     const tr = settings.transition || {};
     const sl = settings.slideshow || {};
     const adj = settings.adjustment || {};
@@ -4683,7 +5745,7 @@ module.exports = meta => {
           jsx(SliderRow, { key: 'dur', label: 'Duration', value: tr.duration ?? defaultSettings.transition.duration, min: 0, max: 3000, step: 50, suffix: ' ms', standard: defaultSettings.transition.duration, disabled: !tr.enabled, onCommit: v => setzeEinstellung('transition', 'duration', v) }),
           jsx(EffectGrid, { key: 'fx', label: 'Transition effect', kind: 'transition', effects: Object.entries(transitionTypes), value: tr.type || 'fade', onSelect: n => setzeEinstellung('transition', 'type', n) })
         ]),
-        jsx(SettingsSection, { key: 'ambient', id: 'ambient', title: 'Ambient', hint: 'Slow motion that stays on the image. It works with every transition, even when transitions are off.', bereich: 'ambient', settings }, [
+        jsx(SettingsSection, { key: 'ambient', id: 'ambient', title: 'Ambient', hint: 'Slow motion that stays on the image. It works with every transition, even when transitions are off. Atmosphere adds smoke, glitter, snow or blossoms above the image and combines with any ambient effect.', bereich: 'ambient', settings }, [
           jsx(EffectGrid, { key: 'fx', label: 'Ambient effect', kind: 'ambient', effects: Object.entries(ambientTypes), value: tr.ambient || 'none', onSelect: n => setzeEinstellung('transition', 'ambient', n) }),
           jsx(SliderRow, {
             key: 'speed', label: 'Speed', value: tr.ambientSpeed ?? defaultSettings.transition.ambientSpeed, min: 10, max: 600, step: 5, suffix: ' %', standard: defaultSettings.transition.ambientSpeed,
@@ -4692,19 +5754,51 @@ module.exports = meta => {
                schreiben wuerde die laufende Animation ununterbrochen neu starten. */
             onLive: v => viewTransition.bgContainer()?.style.setProperty('--BgManager-ambient-factor', String(100 / (v || 100))),
             onCommit: v => setzeEinstellung('transition', 'ambientSpeed', v)
-          })
+          }),
+          jsx('div', { key: 'atl', className: 'DynamicBackgrounds-row stacked' }, jsx('span', { className: 'DynamicBackgrounds-rowLabel' }, 'Atmosphere')),
+          jsx(EffectGrid, { key: 'atfx', label: 'Atmosphere effect', kind: 'atmosphere', effects: Object.entries(atmosphereTypes), value: tr.atmosphere || 'none', onSelect: n => setzeEinstellung('transition', 'atmosphere', n) }),
+          jsx(SliderRow, {
+            key: 'atst', label: 'Atmosphere strength', value: tr.atmosphereStrength ?? defaultSettings.transition.atmosphereStrength, min: ATMOSPHERE_GRENZEN.strength.min, max: ATMOSPHERE_GRENZEN.strength.max, step: 1, suffix: ' %', standard: defaultSettings.transition.atmosphereStrength,
+            disabled: (tr.atmosphere || 'none') === 'none',
+            onLive: v => atmosphaere.zeigeWert('strength', v),
+            onCommit: v => setzeEinstellung('transition', 'atmosphereStrength', v)
+          }),
+          jsx(SliderRow, {
+            key: 'atsp', label: 'Atmosphere speed', value: tr.atmosphereSpeed ?? defaultSettings.transition.atmosphereSpeed, min: ATMOSPHERE_GRENZEN.speed.min, max: ATMOSPHERE_GRENZEN.speed.max, step: 5, suffix: ' %', standard: defaultSettings.transition.atmosphereSpeed,
+            disabled: (tr.atmosphere || 'none') === 'none',
+            onLive: v => atmosphaere.zeigeWert('speed', v),
+            onCommit: v => setzeEinstellung('transition', 'atmosphereSpeed', v)
+          }),
+          jsx(SwitchRow, { key: 'atp', label: 'Pause when Discord is not focused', note: 'The atmosphere always stands still while the window is hidden.', checked: settings.atmospherePause !== false, onChange: v => setzeEinstellung(null, 'atmospherePause', v) })
         ]),
-        jsx(SettingsSection, { key: 'image', id: 'image', title: 'Image', hint: 'Position only moves the image where it is larger than the screen.', bereich: 'image', settings }, [
+        jsx(SettingsSection, { key: 'image', id: 'image', title: 'Image', hint: 'Position only moves the image where it is larger than the screen. Parallax makes the image follow the mouse a little; 0 turns it off and it stays off while reduced motion is requested.', bereich: 'image', settings }, [
           regler('dimming', 'Dimming'),
           regler('blur', 'Blur'),
           regler('grayscale', 'Grayscale'),
           regler('saturate', 'Saturation'),
           regler('contrast', 'Contrast'),
           regler('xPosition', 'Position X'),
-          regler('yPosition', 'Position Y')
+          regler('yPosition', 'Position Y'),
+          regler('parallax', 'Parallax')
         ]),
         jsx(SettingsSection, { key: 'hover', id: 'hover', title: 'Category hover', hint: 'What a category stack does when the mouse moves over it. Random gives every category its own effect until the manager is closed.', bereich: 'hover', settings }, [
           jsx(EffectGrid, { key: 'fx', label: 'Category hover effect', kind: 'hover', effects: [...Object.entries(hoverEffects), [HOVER_RANDOM, 'Random']], value: settings.hoverEffect || HOVER_STANDARD, onSelect: n => setzeEinstellung(null, 'hoverEffect', n) })
+        ]),
+        jsx(SettingsSection, { key: 'photo', id: 'photo', title: 'Photo mode', hint: 'Hold the key to hide Discord and see only the background. Dimming and blur are off while it is active. The key works only while Discord has focus and never types into text fields. Private categories stay hidden while they are hidden.', bereich: 'photo', settings }, [
+          jsx(KeyRow, { key: 'key', label: 'Hold key', name: 'Photo mode', schluessel: 'photoKey', anderer: 'privacyKey', note: 'A key without Ctrl, Alt or Meta must be a function key.' })
+        ]),
+        jsx(SettingsSection, { key: 'privacy', id: 'privacy', title: 'Privacy', hint: 'Mark categories as private, then hide them with one switch. Hidden categories disappear from the manager and are never shown as background. Only the display is filtered: saving, backups and exports always include every image.', bereich: 'privacy', settings }, [
+          jsx(SwitchRow, { key: 'hide', label: 'Hide private categories', note: 'The same switch as in the header of the manager.', checked: !!settings.privacyHidden, onChange: v => setzeEinstellung(null, 'privacyHidden', v) }),
+          jsx(SwitchRow, { key: 'auto', label: 'Hide automatically in Streamer Mode', note: 'Private categories are hidden while Discord\'s Streamer Mode is on, or when its state cannot be read.', checked: settings.privacyAuto !== false, onChange: v => setzeEinstellung(null, 'privacyAuto', v) }),
+          jsx(KeyRow, { key: 'key', label: 'Switch key', name: 'Privacy switch', schluessel: 'privacyKey', anderer: 'photoKey' }),
+          jsx('div', { key: 'cat', className: 'DynamicBackgrounds-row stacked' }, [
+            jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, 'Private categories'),
+            verborgen
+              ? jsx('span', { key: 'n', className: 'DynamicBackgrounds-rowNote' }, 'Private categories are hidden right now. Show them to change this list.')
+              : jsx('div', { key: 'c', className: 'DynamicBackgrounds-filterChips' }, [...categories].sort(vergleicheKategorien).map(cat =>
+                  kategorienChip(cat, cat, istPrivateKategorie(settings, cat),
+                    () => settingsStore.setze(prev => mitPrivaterKategorie(prev, cat, !istPrivateKategorie(prev, cat))))))
+          ])
         ])
       ])
     ]);
@@ -4845,6 +5939,15 @@ module.exports = meta => {
     updateTimer = null;
 
     pluginLaeuft = false;
+    // Photo Mode endet, sein Attribut verschwindet, alle Zuhoerer auf Store, Fenster und Dokument gehen.
+    fotoModus.stoppe();
+    tasten.stop();
+    privacy.stop();
+    // Atmosphaere, Parallax und Texturen: Ebene, Listener und Objekt-URLs gehen mit.
+    atmosphaere.stoppe();
+    parallax.stoppe();
+    uebergangsTextur.stoppe();
+    texturen.alleFrei();
     // Ein geplanter Lauf der Sicherung faellt weg; beim naechsten Start gleicht sie sich mit der Sammlung ab.
     sicherung.stopp();
     // destroy any slideshows, mutation observer and image containers
@@ -4867,6 +5970,7 @@ module.exports = meta => {
        Nach einem Neustart zeigen sie ins Leere, also hier leeren. */
     accentCache.clear();
     letzteAccentQuelle = null;
+    quellenNetz.gibAlleFrei();
     /* Zwischengespeicherte Zustaende freigeben. _cachedImages haelt sonst alle
        Bilddaten im Speicher, obwohl das Plugin aus ist. */
     constants._cachedImages?.forEach(e => { releaseSlideSrc(e); clearObjectURL(e); });
@@ -5083,6 +6187,8 @@ module.exports = meta => {
   /** Generates the main CSS for the plugin */
   function generateCSS() {
     DOM.removeStyle(meta.slug + '-style');
+    const herz = herzBeschnitt();
+    const herzVorschau = herzEndgroesse(400, 96);   // Kachel: breiter als jede Kachel hoch
     DOM.addStyle(meta.slug + '-style', `
 /* Gliederung: Variablen, Grundflaeche, Kopf, Werkzeugleiste, Raster und Stapel,
    Kacheln, Zustaende, Overlays, Einstellungen, Bewegung, danach die
@@ -5827,6 +6933,20 @@ module.exports = meta => {
   background: #c62828;
   color: #fff;
   transform: none;
+}
+
+/* Private-Schalter der Kategorie: aus neutral, an in der Akzentfarbe */
+.DynamicBackgrounds-chip.private[aria-pressed="true"] {
+  background: var(--dbm-accent);
+  color: var(--dbm-on-accent);
+  box-shadow: none;
+}
+.DynamicBackgrounds-chip.private[aria-pressed="true"]:hover { background: var(--dbm-accent); }
+.DynamicBackgrounds-privateMark {
+  flex: none;
+  margin-left: 6px;
+  vertical-align: -2px;
+  color: var(--dbm-text-muted);
 }
 
 .DynamicBackgrounds-categoryBar {
@@ -6733,6 +7853,11 @@ module.exports = meta => {
 }
 /* Fortschritt: die Fuellung wird per transform gestreckt, das laeuft auf der
    Grafikkarte und gleitet zwischen den Schritten. */
+.DynamicBackgrounds-exportNote {
+  margin: 8px 0 0;
+  color: var(--dbm-text-muted);
+  font-size: 12px;
+}
 .DynamicBackgrounds-exportProgress {
   position: absolute;
   inset: auto 0 -1px;
@@ -7081,6 +8206,31 @@ input.DynamicBackgrounds-fallbackSlider {
 .DynamicBackgrounds-valueReset:disabled { opacity: 0.3; cursor: default; }
 .DynamicBackgrounds-valueReset:focus-visible { outline: 2px solid var(--dbm-accent); outline-offset: 2px; }
 
+/* Zeile einer Taste: Anzeige/Aufnahme, Leeren, Zuruecksetzen */
+.DynamicBackgrounds-keyControls { display: flex; align-items: center; gap: 8px; flex: none; }
+.DynamicBackgrounds-keyBtn,
+.DynamicBackgrounds-keyClear {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--dbm-radius-full);
+  background: var(--dbm-surface);
+  box-shadow: inset 0 0 0 1px var(--dbm-line);
+  color: var(--dbm-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--dbm-dur-fast) ease, color var(--dbm-dur-fast) ease;
+}
+.DynamicBackgrounds-keyBtn { min-width: 96px; }
+.DynamicBackgrounds-keyBtn.empty { color: var(--dbm-text-muted); }
+.DynamicBackgrounds-keyBtn.recording { background: var(--dbm-accent); color: var(--dbm-on-accent); box-shadow: none; }
+.DynamicBackgrounds-keyBtn:hover:not(.recording),
+.DynamicBackgrounds-keyClear:hover:not(:disabled) { background: var(--dbm-surface-hover); }
+.DynamicBackgrounds-keyClear:disabled { opacity: 0.3; cursor: default; }
+.DynamicBackgrounds-keyBtn:focus-visible,
+.DynamicBackgrounds-keyClear:focus-visible { outline: 2px solid var(--dbm-accent); outline-offset: 2px; }
+
 /* Schalter: Spur und Knopf, bei "an" in der Akzentfarbe. */
 .DynamicBackgrounds-switch {
   position: relative;
@@ -7256,6 +8406,31 @@ input.DynamicBackgrounds-numField:focus-visible {
 @keyframes DynamicBackgrounds-pv-curtain  { 0%, 8% { opacity: 0; clip-path: inset(0 50% 0 50%); } 70%, 100% { opacity: 1; clip-path: inset(0 0 0 0); } }
 @keyframes DynamicBackgrounds-pv-wipe     { 0%, 8% { opacity: 0; clip-path: inset(0 100% 0 0); } 70%, 100% { opacity: 1; clip-path: inset(0 0 0 0); } }
 @keyframes DynamicBackgrounds-pv-iris     { 0%, 8% { opacity: 0; clip-path: circle(0% at 50% 50%); } 70%, 100% { opacity: 1; clip-path: circle(80% at 50% 50%); } }
+@keyframes DynamicBackgrounds-pv-heart    { 0%, 8% { opacity: 1; clip-path: ${herz.zu}; } 70%, 100% { opacity: 1; clip-path: ${herz.voll}; } }
+@keyframes DynamicBackgrounds-pv-smoke    { 0%, 8% { mask-position: 0 0; } 70%, 100% { mask-position: 0 100%; } }
+/* Herz: die Kachel gibt die Endgroesse vor. Rauch: Das alte Bild (a) liegt oben und loest sich auf, das neue (b) steht darunter. */
+.DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="heart"] .DynamicBackgrounds-fxStage { --bm-herz-r: ${herzVorschau}px; }
+/* Das Ruhebild zeigt das Herz; mit der gemeinsamen Verzoegerung waere es schon ueber die Kachel hinausgewachsen. */
+.DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="heart"] .DynamicBackgrounds-pv.b { animation-delay: -320ms; }
+.DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="smoke"] .DynamicBackgrounds-pv.b { opacity: 1; animation: none; }
+.DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="smoke"] .DynamicBackgrounds-pv.a {
+  z-index: 1;
+  mask-image: var(--bm-tex-rauchMaske);
+  mask-size: 100% 400%;
+  mask-repeat: no-repeat;
+  animation: DynamicBackgrounds-pv-smoke 1400ms ease-in-out -560ms infinite alternate both paused;
+}
+
+/* Vorschau der Atmosphaere: dunkles Bild (a) und eine Ueberlagerung (over) aus denselben Texturen. */
+.DynamicBackgrounds-fxTile[data-kind="atmosphere"] .DynamicBackgrounds-pv.over { background-repeat: no-repeat; animation: var(--pvo, none) 2600ms ease-in-out -900ms infinite alternate both paused; }
+.DynamicBackgrounds-fxTile[data-fx="smoke"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-smoke; background-image: var(--bm-tex-rauchA), var(--bm-tex-rauchB); background-size: 190% auto, 140% auto; background-position: 20% 40%, 75% 65%; }
+.DynamicBackgrounds-fxTile[data-fx="glitter"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-glitter; background-image: var(--bm-tex-glitzerC), var(--bm-tex-glitzerB); background-size: 320% auto, 320% auto; background-position: 30% 40%, 70% 60%; animation-duration: 1500ms; }
+.DynamicBackgrounds-fxTile[data-fx="snow"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-snow; background-image: var(--bm-tex-schneeNah), var(--bm-tex-schneeMitte); background-size: 420px auto, 300px auto; background-repeat: repeat; animation-timing-function: linear; }
+.DynamicBackgrounds-fxTile[data-fx="blossoms"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-blossoms; background-image: var(--bm-tex-blatt0), var(--bm-tex-blatt1), var(--bm-tex-blatt2), var(--bm-tex-blatt0); background-size: 22px 22px, 30px 30px, 18px 18px, 26px 26px; background-position: 15% 20%, 45% 60%, 75% 30%, 88% 75%; }
+@keyframes DynamicBackgrounds-pva-smoke { from { transform: translate3d(-6%, 2%, 0) scale(1.05); } to { transform: translate3d(6%, -3%, 0) scale(1.18); } }
+@keyframes DynamicBackgrounds-pva-glitter { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+@keyframes DynamicBackgrounds-pva-snow { from { background-position: 0 0, 40px 0; } to { background-position: 0 90px, 40px 140px; } }
+@keyframes DynamicBackgrounds-pva-blossoms { from { transform: translate3d(0, -9px, 0) rotate(-20deg); } to { transform: translate3d(0, 12px, 0) rotate(26deg); } }
 
 @keyframes DynamicBackgrounds-pva-kenburns { 0% { transform: scale(1.05); } 100% { transform: scale(1.35) translate(-6%, -5%); } }
 @keyframes DynamicBackgrounds-pva-drift    { 0% { transform: scale(1.16) translateX(-8%); } 100% { transform: scale(1.16) translateX(8%); } }
@@ -7618,6 +8793,22 @@ input.DynamicBackgrounds-numField:focus-visible {
 .DynamicBackgrounds-bgContainer[data-blur]::after {
   backdrop-filter: blur(var(--BgManager-blur, 0px));
 }
+/* PHOTO MODE. Waehrend des Modus tragen die Vorfahren der Bildebene ein
+   Attribut: "bild" die Ebene, in der der Container liegt, "kette" jeder
+   Vorfahr darueber. Alles, was in einem Kettenglied liegt und nicht selbst
+   markiert ist, wird ausgeblendet. Kein Klassenname von Discord, und neu
+   auftauchende Elemente sind miterfasst. opacity statt visibility, damit ein
+   fokussiertes Eingabefeld seinen Fokus behaelt; ohne Uebergang, damit Ein-
+   und Ausblenden gleich schnell sind. Abdunklung und Blur gehen aus (die
+   Abdunklung steht als Variable im Bild, !important schlaegt den Wert, den
+   das Plugin am Container setzt); alle anderen Regler und Effekte bleiben. */
+[data-db-photo="kette"] > :not([data-db-photo]) {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: none !important;
+}
+[data-db-photo="bild"] > .DynamicBackgrounds-bgContainer { --BgManager-dimming: 0 !important; }
+[data-db-photo="bild"] > .DynamicBackgrounds-bgContainer::after { backdrop-filter: none !important; }
 .DynamicBackgrounds-bg {
   position: absolute;
   inset: 0;
@@ -7761,6 +8952,75 @@ input.DynamicBackgrounds-numField:focus-visible {
   clip-path: circle(80% at 50% 50%);
 }
 
+/* HERZ und RAUCH decken das alte Bild bis zum Ende ab und zeigen es unveraendert
+   (kein mix-blend-mode, sonst addierten sich beide Bilder). Beide halten das alte Bild
+   ueber eine verzoegerte Deckkraft: Sie springt erst nach der eingestellten Dauer
+   auf 0. Der Wechsel geschieht je Bildebene durch Transitions und nicht durch
+   Keyframes, weil eine Transition ihre Dauer behaelt, wenn danach die Variable
+   zurueckspringt (Vorschau, Dauer 0). data-fading steht genau waehrend des Wechsels;
+   im Ruhezustand traegt die sichtbare Ebene keinen Beschnitt und keine Maske. */
+
+/* HERZ: Das neue Bild oeffnet sich als Herz aus der Mitte. Der Beschnitt ist ein
+   Polygon aus Vielfachen von --bm-herz-r (setImage setzt es je Wechsel aus der
+   Fenstergroesse), also in jedem Format unverzerrt. Den Start aus dem geschlossenen
+   Herz setzt herzStart in setImage; nur waehrend des Wechsels (data-fading) hat die
+   neue Ebene einen Beschnitt, im Ruhezustand keine. */
+.DynamicBackgrounds-bgContainer[data-transition="heart"] .DynamicBackgrounds-bg {
+  z-index: -1;
+  transition: none;
+}
+.DynamicBackgrounds-bgContainer[data-transition="heart"] .DynamicBackgrounds-bg.active {
+  z-index: 0;
+}
+.DynamicBackgrounds-bgContainer[data-transition="heart"][data-fading] .DynamicBackgrounds-bg {
+  mix-blend-mode: normal;
+}
+.DynamicBackgrounds-bgContainer[data-transition="heart"][data-fading] .DynamicBackgrounds-bg.active {
+  clip-path: ${herz.voll};
+  transition: clip-path var(--BgManager-transition-duration, 0ms) cubic-bezier(0.35, 0.05, 0.65, 0.95);
+}
+/* Die auslaufende Ebene behaelt einen Beschnitt: Kommt ein Wechsel mitten im Wachsen, spraenge
+   das halb offene Herz sonst ohne Beschnitt voll sichtbar hervor. Es waechst stattdessen kurz
+   zu Ende. Das Ziel ist ein groesseres Herz als das der aktiven Ebene, denn bei gleichem Ziel
+   liesse der Browser die begonnene lange Transition weiterlaufen und die Ecken blieben bis zu
+   deren Ende leer. */
+.DynamicBackgrounds-bgContainer[data-transition="heart"][data-fading] .DynamicBackgrounds-bg:not(.active) {
+  clip-path: ${herz.voll.split('var(--bm-herz-r, 100vmax)').join('calc(var(--bm-herz-r, 100vmax) * 1.5)')};
+  transition: clip-path min(280ms, var(--BgManager-transition-duration, 0ms)) ease-out, opacity 0s linear var(--BgManager-transition-duration, 0ms);
+}
+
+/* RAUCH: Das alte Bild liegt oben und loest sich auf. Seine Maske ist eine im Code
+   gezeichnete Rauchtextur (rauchMaske), 3,7 mal so hoch wie das Fenster: oben deckend,
+   unten durchsichtig, dazwischen eine zerfetzte Kante. Der Uebergang schiebt die Textur
+   (mask-position), die Kante wandert dadurch von unten nach oben durchs Bild; dazu
+   steigt das alte Bild ein Stueck. Fehlt die Textur noch, bleibt das Bild bis zum
+   Ende stehen und verschwindet dann. */
+.DynamicBackgrounds-bgContainer[data-transition="smoke"] .DynamicBackgrounds-bg {
+  z-index: -1;
+  transform: none;
+  transition: none;
+  mask-repeat: no-repeat;
+  /* Die Textur ist 3,7 Ebenenhoehen hoch, in jedem Format. Gemessen an der Maske: Die
+     ersten Schwaden fehlen bei 10 Prozent der Dauer, bei 90 Prozent sind nur noch
+     wenige Reste da, danach nichts mehr. Die Breite ist die der Ebene, bei hochkantem
+     Fenster 1,3 Ebenenhoehen, damit sie nicht zu stark gestreckt wird (die Textur ist
+     1:3 und darf hier etwas gestaucht sein). */
+  mask-size: max(100%, 130vh) 370%;
+  mask-position: 50% 0;
+}
+.DynamicBackgrounds-bgContainer[data-transition="smoke"] .DynamicBackgrounds-bg:not(.active) {
+  z-index: 0;
+}
+.DynamicBackgrounds-bgContainer[data-transition="smoke"][data-fading] .DynamicBackgrounds-bg {
+  mix-blend-mode: normal;
+}
+.DynamicBackgrounds-bgContainer[data-transition="smoke"][data-fading] .DynamicBackgrounds-bg:not(.active) {
+  mask-image: var(--bm-tex-rauchMaske);
+  mask-position: 50% 100%;
+  transform: translate3d(0, -3%, 0) scale(1.05);
+  transition: mask-position var(--BgManager-transition-duration, 0ms) linear, transform var(--BgManager-transition-duration, 0ms) ease-in, opacity 0s linear var(--BgManager-transition-duration, 0ms);
+}
+
 
 /* ============================================================================
    DAUEREFFEKTE  (data-ambient, laufen DURCHGEHEND auf dem aktuellen Bild)
@@ -7863,6 +9123,103 @@ input.DynamicBackgrounds-numField:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .DynamicBackgrounds-bgContainer[data-ambient] { animation: none !important; }
   .DynamicBackgrounds-bgContainer[data-ambient]::before { animation: none !important; }
+  .DynamicBackgrounds-bgContainer[data-transition="heart"][data-fading] .DynamicBackgrounds-bg,
+  .DynamicBackgrounds-bgContainer[data-transition="smoke"][data-fading] .DynamicBackgrounds-bg { transition: none !important; }
+}
+
+/* PARALLAX: translate und scale sind eigene Eigenschaften und liegen neben dem
+   transform der Dauereffekte. Der Browser glaettet die Mausbewegung selbst (Transition
+   auf dem Compositor), das Plugin schreibt nur bei Mausbewegung. */
+.DynamicBackgrounds-bgContainer[data-parallax] {
+  transition: translate 0.7s cubic-bezier(0.2, 0.8, 0.2, 1), scale 0.4s ease-out;
+}
+
+/* ============================================================================
+   ATMOSPHAERE  (eine Ebene neben dem Container, ueber dem Bild, unter Discord)
+   ----------------------------------------------------------------------------
+   Nur transform und opacity bewegen sich. Staerke (--bm-atmo-st, 0 bis 1) und Tempo
+   (--bm-atmo-f, Multiplikator auf die Dauer) setzt atmosphaere.anwenden an der
+   Wurzel. Texturen kommen als --bm-tex-<name> aus dem Plugin.
+   ========================================================================= */
+.DynamicBackgrounds-atmo {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+}
+.DynamicBackgrounds-atmo[data-paused] * { animation-play-state: paused !important; }
+.DynamicBackgrounds-atmoLayer {
+  position: absolute;
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+}
+
+/* RAUCH: drei grosse, weiche Schichten aus zwei Texturen, gegeneinander gespiegelt und
+   mit verschiedenen Wegen und Zeiten, damit die Schwaden ineinanderlaufen und sich nichts
+   wiederholt. Die Ebenen sind 30 Prozent groesser als das Fenster, ihr Rand ist in der
+   Textur ausgeblendet. */
+.DynamicBackgrounds-atmo[data-atmo="smoke"] .DynamicBackgrounds-atmoLayer { left: -15%; top: -15%; width: 130%; height: 130%; }
+.DynamicBackgrounds-atmo[data-atmo="smoke"] .l1 { background-image: var(--bm-tex-rauchA); opacity: calc(var(--bm-atmo-st, 0.6) * 0.85); animation: bm-rauch-1 calc(110s * var(--bm-atmo-f, 1)) ease-in-out infinite alternate; }
+.DynamicBackgrounds-atmo[data-atmo="smoke"] .l2 { background-image: var(--bm-tex-rauchB); opacity: calc(var(--bm-atmo-st, 0.6) * 0.7); animation: bm-rauch-2 calc(75s * var(--bm-atmo-f, 1)) ease-in-out -30s infinite alternate; }
+.DynamicBackgrounds-atmo[data-atmo="smoke"] .l3 { background-image: var(--bm-tex-rauchA); opacity: calc(var(--bm-atmo-st, 0.6) * 0.6); animation: bm-rauch-3 calc(150s * var(--bm-atmo-f, 1)) ease-in-out -70s infinite alternate; }
+@keyframes bm-rauch-1 { from { transform: translate3d(-5%, 3%, 0) rotate(-1deg) scale(1); } to { transform: translate3d(5%, -3%, 0) rotate(2deg) scale(1.1); } }
+@keyframes bm-rauch-2 { from { transform: translate3d(6%, -3%, 0) scale(1.06); } to { transform: translate3d(-6%, 4%, 0) rotate(-2deg) scale(1); } }
+@keyframes bm-rauch-3 { from { transform: scaleX(-1) translate3d(4%, 5%, 0) scale(1.02); } to { transform: scaleX(-1) translate3d(-4%, -4%, 0) rotate(2deg) scale(1.1); } }
+
+/* GLITZER: vier Schichten Funken, jede mit eigener Textur (Punkte, Leuchtpunkte,
+   kleine und grosse Sterne), eigenem Funkelrhythmus und eigener Schwebebewegung. */
+.DynamicBackgrounds-atmo[data-atmo="glitter"] .DynamicBackgrounds-atmoLayer { inset: -3%; }
+.DynamicBackgrounds-atmo[data-atmo="glitter"] .l1 { background-image: var(--bm-tex-glitzerA); opacity: calc(var(--bm-atmo-st, 0.6) * 0.7); animation: bm-funkeln-1 calc(3.4s * var(--bm-atmo-f, 1)) ease-in-out infinite, bm-schweben-1 calc(46s * var(--bm-atmo-f, 1)) ease-in-out infinite alternate; }
+.DynamicBackgrounds-atmo[data-atmo="glitter"] .l2 { background-image: var(--bm-tex-glitzerB); opacity: calc(var(--bm-atmo-st, 0.6) * 0.7); animation: bm-funkeln-2 calc(4.7s * var(--bm-atmo-f, 1)) ease-in-out -1.9s infinite, bm-schweben-2 calc(38s * var(--bm-atmo-f, 1)) ease-in-out infinite alternate; }
+.DynamicBackgrounds-atmo[data-atmo="glitter"] .l3 { background-image: var(--bm-tex-glitzerC); opacity: calc(var(--bm-atmo-st, 0.6) * 0.65); animation: bm-funkeln-3 calc(6.1s * var(--bm-atmo-f, 1)) ease-in-out -3s infinite, bm-schweben-1 calc(31s * var(--bm-atmo-f, 1)) ease-in-out -9s infinite alternate; }
+.DynamicBackgrounds-atmo[data-atmo="glitter"] .l4 { background-image: var(--bm-tex-glitzerD); opacity: calc(var(--bm-atmo-st, 0.6) * 0.75); animation: bm-funkeln-3 calc(8.3s * var(--bm-atmo-f, 1)) ease-in-out -5s infinite, bm-schweben-2 calc(52s * var(--bm-atmo-f, 1)) ease-in-out -14s infinite alternate; }
+@keyframes bm-funkeln-1 { 0%, 100% { opacity: calc(var(--bm-atmo-st, 0.6) * 0.25); } 45% { opacity: calc(var(--bm-atmo-st, 0.6) * 0.9); } 70% { opacity: calc(var(--bm-atmo-st, 0.6) * 0.45); } }
+@keyframes bm-funkeln-2 { 0%, 100% { opacity: calc(var(--bm-atmo-st, 0.6) * 0.85); } 35% { opacity: calc(var(--bm-atmo-st, 0.6) * 0.2); } 65% { opacity: calc(var(--bm-atmo-st, 0.6) * 0.7); } }
+@keyframes bm-funkeln-3 { 0%, 100% { opacity: calc(var(--bm-atmo-st, 0.6) * 0.15); } 50% { opacity: calc(var(--bm-atmo-st, 0.6) * 1); } }
+@keyframes bm-schweben-1 { from { transform: translate3d(-0.8%, 1%, 0); } to { transform: translate3d(0.8%, -1.2%, 0); } }
+@keyframes bm-schweben-2 { from { transform: translate3d(1%, -0.6%, 0) scale(1); } to { transform: translate3d(-1%, 0.8%, 0) scale(1.02); } }
+
+/* SCHNEE: drei Tiefen. Jede Ebene ist 1,6 Fensterhoehen hoch und traegt dieselbe
+   Textur wiederholt (0,6 Fensterhoehen je Kachel); sie faellt genau eine Kachel und
+   beginnt dann nahtlos von vorn. 37,5 Prozent der Ebene sind eine Kachel. Das seitliche
+   Pendeln kehrt am Ende der Schleife zu null zurueck. Fern ist klein und langsam, nah
+   gross und schnell. */
+.DynamicBackgrounds-atmo[data-atmo="snow"] .DynamicBackgrounds-atmoLayer { left: 0; top: -60%; width: 100%; height: 160%; background-repeat: repeat-y; background-size: 100% 37.5%; }
+.DynamicBackgrounds-atmo[data-atmo="snow"] .l1 { background-image: var(--bm-tex-schneeFern); opacity: calc(var(--bm-atmo-st, 0.6) * 0.85); animation: bm-schnee-1 calc(52s * var(--bm-atmo-f, 1)) linear infinite; }
+.DynamicBackgrounds-atmo[data-atmo="snow"] .l2 { background-image: var(--bm-tex-schneeMitte); opacity: calc(var(--bm-atmo-st, 0.6) * 0.9); animation: bm-schnee-2 calc(30s * var(--bm-atmo-f, 1)) linear infinite; }
+.DynamicBackgrounds-atmo[data-atmo="snow"] .l3 { background-image: var(--bm-tex-schneeNah); opacity: calc(var(--bm-atmo-st, 0.6) * 0.9); animation: bm-schnee-3 calc(16s * var(--bm-atmo-f, 1)) linear infinite; }
+@keyframes bm-schnee-1 { 0% { transform: translate3d(0, 0, 0); } 25% { transform: translate3d(0.6%, 9.375%, 0); } 50% { transform: translate3d(0, 18.75%, 0); } 75% { transform: translate3d(-0.6%, 28.125%, 0); } 100% { transform: translate3d(0, 37.5%, 0); } }
+@keyframes bm-schnee-2 { 0% { transform: translate3d(0, 0, 0); } 25% { transform: translate3d(1.2%, 9.375%, 0); } 50% { transform: translate3d(0, 18.75%, 0); } 75% { transform: translate3d(-1.2%, 28.125%, 0); } 100% { transform: translate3d(0, 37.5%, 0); } }
+@keyframes bm-schnee-3 { 0% { transform: translate3d(0, 0, 0); } 25% { transform: translate3d(2.2%, 9.375%, 0); } 50% { transform: translate3d(0, 18.75%, 0); } 75% { transform: translate3d(-2.2%, 28.125%, 0); } 100% { transform: translate3d(0, 37.5%, 0); } }
+
+/* KIRSCHBLUETEN: jedes Blatt ist ein eigenes Element mit einem Blatt-Sprite, das
+   faellt, pendelt, sich dreht und kippt (transform). Die Werte je Blatt stehen als
+   Variablen am Element (bluetenPlan). Ohne Bewegung liegt jedes Blatt an seinem Platz. */
+.DynamicBackgrounds-atmo[data-atmo="blossoms"] .DynamicBackgrounds-petal {
+  position: absolute;
+  left: var(--x);
+  top: 0;
+  width: var(--s);
+  height: var(--s);
+  background-size: contain;
+  background-position: center;
+  background-repeat: no-repeat;
+  opacity: calc(var(--bm-atmo-st, 0.6) * var(--o, 0.9));
+  animation: bm-blatt calc(var(--d, 12s) * var(--bm-atmo-f, 1)) linear var(--v, 0s) infinite;
+}
+@keyframes bm-blatt {
+  0%   { transform: translate3d(0, -15vh, 0) rotate(0deg) rotateY(0deg); }
+  25%  { transform: translate3d(var(--sw), 22vh, 0) rotate(calc(var(--rot) * 0.25)) rotateY(calc(var(--flip) * 0.25)); }
+  50%  { transform: translate3d(calc(var(--sw) * -0.6), 52vh, 0) rotate(calc(var(--rot) * 0.5)) rotateY(calc(var(--flip) * 0.5)); }
+  75%  { transform: translate3d(var(--sw), 84vh, 0) rotate(calc(var(--rot) * 0.75)) rotateY(calc(var(--flip) * 0.75)); }
+  100% { transform: translate3d(0, 115vh, 0) rotate(var(--rot)) rotateY(var(--flip)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .DynamicBackgrounds-atmo * { animation: none !important; }
+  .DynamicBackgrounds-petal { top: var(--y0, 50%); }
 }
 `);
   }
@@ -8169,7 +9526,7 @@ input.DynamicBackgrounds-numField:focus-visible {
      freigegeben ist. */
   const accentCache = new Map();
   const ACCENT_CACHE_MAX = 200;
-  let letzteAccentQuelle = null;
+  let letzteAccentQuelle = null, accentVerwerfungen = 0;
 
   /* Relative Helligkeit nach WCAG, fuer Farben der Form #rrggbb. */
   function luminanz(hex) {
@@ -8193,6 +9550,16 @@ input.DynamicBackgrounds-numField:focus-visible {
     return gegenWeiss >= gegenDunkel ? '#ffffff' : dunkel;
   }
 
+  /* Beim Verbergen: Farben und Zwischenspeicher stammen womoeglich aus einem
+     privaten Bild. Eine laufende Berechnung wird ueber den Token verworfen. */
+  function verwerfeAccents() {
+    accentToken++;
+    accentVerwerfungen++;
+    letzteAccentQuelle = null;
+    accentCache.clear();
+    DOM.removeStyle('DynamicBackgrounds-accent');
+  }
+
   function writeAccents(farben) {
     DOM.removeStyle('DynamicBackgrounds-accent');
     DOM.addStyle('DynamicBackgrounds-accent',
@@ -8208,12 +9575,15 @@ input.DynamicBackgrounds-numField:focus-visible {
     if (bekannt) { accentToken++; writeAccents(bekannt); return; }
 
     const token = ++accentToken;
+    const verwerfungen = accentVerwerfungen;
     (async () => {
       try {
         const blob = await (await fetch(src)).blob();
         const farben = await extractAccents(blob);
         if (!farben) return;
 
+        // Nach verwerfeAccents darf ein laufender Auszug nichts mehr in den Zwischenspeicher schreiben, er koennte aus einem privaten Bild stammen.
+        if (verwerfungen !== accentVerwerfungen) return;
         if (accentCache.size >= ACCENT_CACHE_MAX) accentCache.delete(accentCache.keys().next().value);
         accentCache.set(src, farben);
 
@@ -8398,7 +9768,7 @@ input.DynamicBackgrounds-numField:focus-visible {
         }
         try {
           // Der Zwischenspeicher vermeidet Zugriffe auf die Datenbank. Die Auswahl teilt sich der Takt mit dem Knopf "Next background", siehe diashowBilder.
-          const pool = diashowBilder(constants._cachedImages, constants.settings.slideshow);
+          const pool = diashowBilder(constants._cachedImages, constants.settings.slideshow, privacy.sperre);
           const naechstes = waehleNaechstes(pool, constants.settings.slideshow.shuffle);
           if (!naechstes) return;
           if (wechsleBild(naechstes.id)) console.log('%c[DynamicBackgrounds] %cBackground changed:', "color:#DBDCA6;font-weight:bold", "", new Date());
@@ -8421,9 +9791,276 @@ input.DynamicBackgrounds-numField:focus-visible {
     return { start, stop, pause, resume, getTiming, subscribe }
   }();
 
+  /* TEXTUREN ------------------------------------------------------------------
+     Zeichnet die Texturen der Effekte, solange sie jemand braucht, und gibt sie
+     frei, sobald der letzte sie loslaesst. Sie liegen als Objekt-URLs in einem
+     eigenen Stylesheet (--bm-tex-<name>), das CSS greift per var() darauf zu. Wer
+     nichts waehlt, hat weder Textur noch Stylesheet. Gezeichnet wird nacheinander
+     und mit Luft dazwischen, damit eine grosse Textur das Fenster nicht anhaelt. */
+  const texturen = function () {
+    const belegt = new Map();
+    const STIL = meta.slug + '-texturen';
+    let warteschlange = Promise.resolve();
+    function schreibeStil() {
+      const teile = [];
+      belegt.forEach((e, name) => { if (e.url) teile.push('--bm-tex-' + name + ': url(' + e.url + ');'); });
+      teile.length ? DOM.addStyle(STIL, ':root{' + teile.join('') + '}') : DOM.removeStyle(STIL);
+    }
+    function fensterMass() {
+      const iw = window.innerWidth || 1920, ih = window.innerHeight || 1080;
+      const b = Math.min(2048, Math.max(1024, iw));
+      return { b, h: Math.max(256, Math.round(b * ih / iw)) };
+    }
+    // Die Groesse, in der die Textur im Fenster gezeichnet wuerde: Texturen mit fester Groesse bauen sich bei einer neuen Fenstergroesse nicht neu.
+    const massSchluessel = (name, m) => { const bau = Object.hasOwn(TEXTUR_BAU, name) ? TEXTUR_BAU[name](m) : null; return bau ? bau.b + 'x' + bau.h : ''; };
+    function zeichne(name, mass) {
+      return new Promise((ok, fehl) => {
+        const bau = Object.hasOwn(TEXTUR_BAU, name) ? TEXTUR_BAU[name](mass) : null;
+        if (!bau) return fehl(new Error('Unknown texture ' + name));
+        const c = document.createElement('canvas');
+        c.width = bau.b; c.height = bau.h;
+        bau.zeichne(c.getContext('2d'), bau.b, bau.h);
+        c.toBlob(blob => {
+          c.width = c.height = 0;
+          blob ? ok(URL.createObjectURL(blob)) : fehl(new Error('Texture ' + name + ' could not be encoded'));
+        }, 'image/png');
+      });
+    }
+    function starte(name, e) {
+      warteschlange = warteschlange
+        .then(() => new Promise(r => setTimeout(r, 0)))
+        .then(async () => {
+          if (belegt.get(name) !== e) return;
+          const mass = fensterMass(), schluessel = massSchluessel(name, mass);
+          if (e.url && e.mass === schluessel) return;   // schon in dieser Groesse gezeichnet
+          const url = await zeichne(name, mass);
+          if (belegt.get(name) !== e) { URL.revokeObjectURL(url); return; }
+          const alt = e.url;
+          e.url = url; e.mass = schluessel;
+          schreibeStil();
+          alt && URL.revokeObjectURL(alt);
+        })
+        .catch(err => console.warn('%c[DynamicBackgrounds] %cTexture "' + name + '" failed, the effect shows without it:', "color:#DBDCA6;font-weight:bold", "", err));
+    }
+    /* Die Texturen haengen am Seitenverhaeltnis des Fensters. Nach dem Ende einer
+       Groessenaenderung wird einmal neu gezeichnet und die alte Textur freigegeben.
+       Den Zuhoerer gibt es nur, solange irgendeine Textur gehalten wird. */
+    let ac = null, resizeTimer = null;
+    function neuZeichnen() {
+      resizeTimer = null;
+      belegt.forEach((e, name) => starte(name, e));
+    }
+    function beiGroesse() {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(neuZeichnen, 400);
+    }
+    function pflegeZuhoerer() {
+      if (belegt.size && !ac) {
+        ac = new AbortController();
+        window.addEventListener('resize', beiGroesse, { signal: ac.signal });
+      } else if (!belegt.size && ac) {
+        ac.abort(); ac = null;
+        clearTimeout(resizeTimer); resizeTimer = null;
+      }
+    }
+    /** Haelt die Texturen und gibt eine Funktion zurueck, die sie wieder loslaesst. */
+    function nimm(namen) {
+      const eintraege = namen.map(name => {
+        let e = belegt.get(name);
+        if (!e) { e = { zaehler: 0, url: null, mass: null }; belegt.set(name, e); starte(name, e); }
+        e.zaehler++;
+        return [name, e];
+      });
+      pflegeZuhoerer();
+      let frei = false;
+      return () => {
+        if (frei) return;
+        frei = true;
+        eintraege.forEach(([name, e]) => {
+          if (--e.zaehler > 0) return;
+          if (belegt.get(name) === e) belegt.delete(name);
+          e.url && URL.revokeObjectURL(e.url);
+          e.url = null;
+        });
+        pflegeZuhoerer();
+        schreibeStil();
+      };
+    }
+    function alleFrei() {
+      belegt.forEach(e => { e.url && URL.revokeObjectURL(e.url); e.url = null; e.zaehler = 0; });
+      belegt.clear();
+      pflegeZuhoerer();
+      schreibeStil();
+    }
+    return { nimm, alleFrei, anzahl: () => belegt.size, bereit: () => [...belegt.values()].every(e => e.url) };
+  }();
+
+  /* Haelt die Maske des Rauch-Uebergangs, solange dieser Uebergang gewaehlt ist. */
+  const uebergangsTextur = function () {
+    let frei = null, art = null;
+    function anwenden() {
+      const typ = constants.settings?.transition?.type;
+      const noetig = Object.hasOwn(UEBERGANG_TEXTUREN, typ) ? typ : null;
+      if (noetig === art) return;
+      frei?.();
+      frei = noetig ? texturen.nimm(UEBERGANG_TEXTUREN[noetig]) : null;
+      art = noetig;
+    }
+    function stoppe() { frei?.(); frei = null; art = null; }
+    return { anwenden, stoppe };
+  }();
+
+  /* ATMOSPHAERE ---------------------------------------------------------------
+     Eine Ebene neben dem Container des Bildes, im beschnittenen Elternelement:
+     unter der Oberflaeche von Discord, ueber dem Bild, ohne Mausereignisse und
+     unabhaengig von der Skalierung der Dauereffekte. Sie entsteht von Hand und
+     nicht in der React-Komponente, damit deren Aufbau unveraendert bleibt; baseLayerBg
+     meldet beim Aufbau und Abbau, damit sie dem Container folgt. Bei "none" gibt es
+     weder Element noch Listener noch Textur. Die Bewegung steckt im CSS (nur
+     transform und opacity); hier stehen nur Aufbau, Pause und Aufraeumen. */
+  const atmosphaere = function () {
+    let wurzel = null, frei = null, ac = null, art = 'none';
+    const wahl = () => {
+      const a = constants.settings?.transition?.atmosphere;
+      return Object.hasOwn(atmosphereTypes, a) ? a : 'none';
+    };
+    function melde() {
+      if (!wurzel) return;
+      wurzel.toggleAttribute('data-paused', atmospherePausiert({
+        sichtbar: document.visibilityState === 'visible',
+        fokus: document.hasFocus(),
+        pauseOhneFokus: constants.settings?.atmospherePause !== false
+      }));
+    }
+    function setzeWerte() {
+      const t = constants.settings?.transition || {};
+      zeigeWert('strength', t.atmosphereStrength);
+      zeigeWert('speed', t.atmosphereSpeed);
+    }
+    /** Staerke oder Tempo sofort zeigen (auch beim Ziehen des Reglers). */
+    function zeigeWert(was, wert) {
+      if (!wurzel) return;
+      const g = ATMOSPHERE_GRENZEN[was];
+      const v = begrenzeZahl(wert, g.min, g.max, g.standard);
+      if (was === 'strength') wurzel.style.setProperty('--bm-atmo-st', String(v / 100));
+      else wurzel.style.setProperty('--bm-atmo-f', String(100 / v));
+    }
+    function baue() {
+      wurzel = document.createElement('div');
+      wurzel.className = 'DynamicBackgrounds-atmo';
+      wurzel.setAttribute('data-atmo', art);
+      wurzel.setAttribute('aria-hidden', 'true');
+      if (art === 'blossoms') {
+        for (const p of bluetenPlan(BLUETEN_ANZAHL, 7)) {
+          const el = document.createElement('div');
+          el.className = 'DynamicBackgrounds-petal';
+          el.style.cssText = '--x:' + p.x + '%;--y0:' + p.y0 + '%;--s:' + p.s + 'px;--d:' + p.d + 's;--v:' + p.v + 's;--sw:' + p.sw + 'vw;--rot:' + p.rot + 'deg;--flip:' + p.flip + 'deg;--o:' + p.o + ';background-image:var(--bm-tex-blatt' + p.bild + ')';
+          wurzel.appendChild(el);
+        }
+      } else {
+        for (let i = 1; i <= ATMOSPHERE_EBENEN[art]; i++) {
+          const el = document.createElement('div');
+          el.className = 'DynamicBackgrounds-atmoLayer l' + i;
+          wurzel.appendChild(el);
+        }
+      }
+      ac = new AbortController();
+      const opt = { signal: ac.signal };
+      document.addEventListener('visibilitychange', melde, opt);
+      window.addEventListener('focus', melde, opt);
+      window.addEventListener('blur', melde, opt);
+    }
+    /** Nimmt Ebene und Listener weg, behaelt aber die Texturen (der Container wird neu aufgebaut). */
+    function haengeAb() {
+      ac?.abort(); ac = null;
+      wurzel?.remove(); wurzel = null;
+    }
+    /** Alles weg, auch die Texturen. */
+    function stoppe() {
+      haengeAb();
+      frei?.(); frei = null;
+      art = 'none';
+    }
+    function anwenden(box = viewTransition.bgContainer()) {
+      const neu = wahl();
+      if (neu === 'none') return stoppe();
+      if (!box?.parentElement) return haengeAb();
+      if (neu !== art) {
+        stoppe();
+        art = neu;
+        frei = texturen.nimm(ATMOSPHERE_TEXTUREN[art]);
+      }
+      if (!wurzel) baue();
+      if (wurzel.parentElement !== box.parentElement) box.after(wurzel);
+      setzeWerte();
+      melde();
+    }
+    return { anwenden, stoppe, haengeAb, zeigeWert, aktiv: () => !!wurzel };
+  }();
+
+  /* PARALLAX ------------------------------------------------------------------
+     Das Bild folgt der Maus ein Stueck. Es nutzt die eigenen Eigenschaften
+     translate und scale des Containers, die sich mit dem transform der
+     Dauereffekte verbinden, statt es zu ersetzen. Gearbeitet wird nur bei
+     Mausbewegung, einmal je Bild gebuendelt; bei 0 und bei reduzierter Bewegung
+     gibt es keinen Listener. Der Container ist stets um genau den hoechsten
+     Versatz groesser, daher zeigt sich nie ein Rand. */
+  const parallax = function () {
+    let ac = null, box = null, raf = 0, nx = 0, ny = 0, staerke = 0;
+    function schreibe() {
+      raf = 0;
+      if (!box) return;
+      const v = parallaxVersatz(staerke, nx, ny);
+      box.style.translate = (v.dx * 100).toFixed(3) + '% ' + (v.dy * 100).toFixed(3) + '%';
+      box.style.scale = v.skala.toFixed(5);
+    }
+    function plane() { if (!raf) raf = requestAnimationFrame(schreibe); }
+    function beiMaus(e) {
+      nx = e.clientX / (window.innerWidth || 1) * 2 - 1;
+      ny = e.clientY / (window.innerHeight || 1) * 2 - 1;
+      plane();
+    }
+    function zurMitte() { nx = 0; ny = 0; plane(); }
+    function stoppe() {
+      ac?.abort(); ac = null;
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0; nx = 0; ny = 0;
+      if (box) {
+        box.style.removeProperty('translate');
+        box.style.removeProperty('scale');
+        box.removeAttribute('data-parallax');
+      }
+      box = null;
+    }
+    function anwenden(wert = constants.settings?.adjustment?.parallax) {
+      const s = begrenzeAnpassung('parallax', wert) ?? 0;
+      const neu = viewTransition.bgContainer();
+      if (!(s > 0) || prefersReducedMotion() || !neu) return stoppe();
+      if (box && box !== neu) stoppe();
+      box = neu;
+      staerke = s;
+      box.setAttribute('data-parallax', '');
+      if (!ac) {
+        ac = new AbortController();
+        window.addEventListener('mousemove', beiMaus, { passive: true, signal: ac.signal });
+        window.addEventListener('blur', zurMitte, { signal: ac.signal });
+        document.documentElement.addEventListener('mouseleave', zurMitte, { signal: ac.signal });
+      }
+      schreibe();
+    }
+    return { setze: anwenden, anwenden, stoppe, aktiv: () => !!ac };
+  }();
+
   /**  Controller for switching images */
   const viewTransition = function () {
     let bgContainer, activeIndex = 0, domBG = [], property, originalBackground = true, cleanupPatch, currentSrc, timer;
+    // Kategorie des gezeigten Bildes (null ohne Bild): Daran erkennt anzeigeAbgleichen, ob etwas Gesperrtes laeuft.
+    let currentKat = null, previewBackupKat = null, sofortTimer = null;
+    // Kategorie je Bildebene: Mitten im Uebergang haelt die auslaufende Ebene noch das alte Bild.
+    let ebenenKat = [null, null];
+    function setzeDauer() {
+      bgContainer?.style.setProperty('--BgManager-transition-duration', (constants.settings.transition.enabled ? constants.settings.transition.duration ?? 0 : 0) + 'ms');
+    }
     function applyProperties() {
       bgContainer.style.setProperty('--BgManager-transition-duration', (constants.settings.transition.enabled ? constants.settings.transition.duration ?? 0 : 0) + 'ms');
       bgContainer.setAttribute('data-transition', constants.settings.transition.type || 'fade');
@@ -8437,6 +10074,10 @@ input.DynamicBackgrounds-numField:focus-visible {
       constants.settings.adjustment.saturate !== 100 && bgContainer?.style.setProperty('--BgManager-saturation', constants.settings.adjustment.saturate + '%');
       constants.settings.adjustment.contrast !== 100 && bgContainer?.style.setProperty('--BgManager-contrast', constants.settings.adjustment.contrast + '%');
       setFxFlags();
+      // Effekte, die ein eigenes Element oder einen Listener brauchen: nur wenn gewaehlt, und bei jedem Neuaufbau des Containers wieder.
+      uebergangsTextur.anwenden();
+      atmosphaere.anwenden(bgContainer);
+      parallax.anwenden();
     }
 
     /* Schaltet Filter und Weichzeichnung ueber data-Attribute frei - aber nur,
@@ -8495,6 +10136,8 @@ input.DynamicBackgrounds-numField:focus-visible {
         domBG = [bg0Ref.current, bg1Ref.current];
         applyProperties();
         return () => {
+          parallax.stoppe();
+          atmosphaere.haengeAb();
           bgContainer = null;
           domBG = [];
         }
@@ -8533,15 +10176,17 @@ input.DynamicBackgrounds-numField:focus-visible {
 
     /* Waehrend der Vorschau: Uebergangsdauer 0 und Diashow angehalten. Die
        Vorschau soll zeigen, wie ein Bild wirkt - nicht den Uebergang vorfuehren. */
-    function previewImage(src) {
+    function previewImage(src, kat) {
       if (!src || src === currentSrc) return;
+      if (privacy.sperre(kat)) return;
       if (previewBackup === null) {
         previewBackup = currentSrc;
+        previewBackupKat = currentKat;
         bgContainer?.style.setProperty('--BgManager-transition-duration', '0ms');
         // pause() statt stop(): die Restlaufzeit bleibt erhalten
         try { slideShowManager.pause(); } catch (err) {}
       }
-      setImage(src);
+      setImage(src, kat);
     }
 
     /** Uebergangsdauer und Diashow-Takt wieder so herstellen wie vor der Vorschau. */
@@ -8554,10 +10199,54 @@ input.DynamicBackgrounds-numField:focus-visible {
     /** Maus verlaesst das Bild: vorheriges Bild zurueckholen. */
     function endPreview() {
       if (previewBackup === null) return;
-      const restore = previewBackup;
+      const restore = previewBackup, restoreKat = previewBackupKat;
       previewBackup = null;
-      if (restore) setImage(restore);
+      previewBackupKat = null;
+      // Wurde das vorherige Bild waehrend der Vorschau gesperrt, kehrt es nicht zurueck.
+      if (restore) { if (privacy.sperre(restoreKat)) leere(); else setImage(restore, restoreKat); }
       restoreAfterPreview();
+    }
+
+    /* Nimmt das gezeigte Bild aus beiden Ebenen, ohne Uebergang: Style der Ebenen,
+       Quelle fuer overwriteCSS, wartender Timer, Akzentfarben und eine laufende
+       Vorschau. Die inaktive Ebene haelt sonst das alte Bild, auch wenn sie
+       unsichtbar ist. */
+    function leere() {
+      const warVorschau = previewBackup !== null;
+      previewBackup = null;
+      previewBackupKat = null;
+      currentSrc = undefined;
+      currentKat = null;
+      timer && (clearTimeout(timer), timer = null);
+      clearTimeout(fadeTimer);
+      fadeTimer = null;
+      originalBackground = true;
+      DOM.removeStyle('DynamicBackgrounds-background');
+      verwerfeAccents();
+      bgContainer?.removeAttribute('data-fading');
+      domBG.forEach(e => { e.style.backgroundImage = ''; e.classList.remove('active'); });
+      ebenenKat = [null, null];
+      if (warVorschau) { try { slideShowManager.resume(); } catch (err) {} }
+      sofortBeginn();
+      sofortEnde();
+    }
+    /* Leert jede Ebene, die ein inzwischen gesperrtes Bild haelt, auch die
+       auslaufende mitten in einem Uebergang. */
+    function saeubere() {
+      domBG.forEach((e, i) => {
+        if (ebenenKat[i] == null || !privacy.sperre(ebenenKat[i])) return;
+        e.style.backgroundImage = '';
+        ebenenKat[i] = null;
+      });
+    }
+    /* Uebergangsdauer 0 fuer die Zeit, in der gewechselt wird, danach wieder die
+       eingestellte (ausser eine Vorschau haelt sie bei 0). */
+    function sofortBeginn() { bgContainer?.style.setProperty('--BgManager-transition-duration', '0ms'); }
+    function sofortEnde() {
+      if (!bgContainer) return;
+      void bgContainer.offsetWidth;   // rechnet den Stil mit Dauer 0 durch, bevor die Dauer zurueckkehrt
+      clearTimeout(sofortTimer);
+      sofortTimer = setTimeout(() => { sofortTimer = null; if (previewBackup === null) setzeDauer(); }, 80);
     }
 
     /* Klick waehrend der Vorschau: Bild bleibt, Vorschau-Zustand endet.
@@ -8568,20 +10257,44 @@ input.DynamicBackgrounds-numField:focus-visible {
       restoreAfterPreview();
     }
 
-    /** @param {string} src  */
-    function setImage(src) {
+    /* Das Herz waechst aus dem geschlossenen Herz. Die Ebene, die jetzt aktiv wird, kann
+       noch das alte Bild eines frueheren Wechsels halten (offen, ohne Beschnitt); damit der
+       Browser dort ein Wachstum startet, steht sie fuer einen Stilabgleich geschlossen da.
+       Im Ruhezustand tragen die Ebenen keinen Beschnitt. */
+    let herzZu = null;
+    function herzStart(ebene) {
+      if (!ebene) return;
+      herzZu ??= herzBeschnitt().zu;
+      ebene.style.transition = 'none';
+      ebene.style.clipPath = herzZu;
+      void ebene.offsetWidth;
+      ebene.style.transition = '';
+      ebene.style.clipPath = '';
+    }
 
+    /** @param {string} src  */
+    function setImage(src, kat, optionen = {}) {
+      // Letzte Pruefung am Ort des Zeigens: Ein verborgenes privates Bild kommt hier nie durch.
+      if (src && privacy.sperre(kat)) return;
       currentSrc = src;
+      currentKat = src ? (kat || FALLBACK_CATEGORY) : null;
       /* Einziger Punkt, durch den jeder Bildwechsel laeuft: Diashow,
          Handauswahl, Live-Vorschau und Start. Deshalb steht es hier und nicht
          an vier Aufrufstellen. */
       publishAccents(src);
       if (domBG.length === 2) {
+        if (optionen.sofort) sofortBeginn();
+        const herz = bgContainer?.getAttribute('data-transition') === 'heart';
+        // Das Herz muss am Ende jede Ecke decken: Die noetige Groesse haengt vom Fenster ab und wird je Wechsel gesetzt.
+        if (herz) bgContainer.style.setProperty('--bm-herz-r', herzEndgroesse(bgContainer.clientWidth, bgContainer.clientHeight) + 'px');
         document.visibilityState === 'visible' && (activeIndex ^= 1);
+        if (herz) herzStart(domBG[activeIndex]);
         domBG[activeIndex].style.backgroundImage = 'linear-gradient(rgba(0,0,0,var(--BgManager-dimming,0)), rgba(0,0,0,var(--BgManager-dimming,0))), url(' + src + ')';
         domBG[activeIndex].classList.add('active');
         domBG[activeIndex ^ 1].classList.remove('active');
+        ebenenKat[activeIndex] = currentKat;
         markiereUeberblendung();
+        if (optionen.sofort) sofortEnde();
       }
       if (!property || !constants.settings.overwriteCSS) return;
       if (originalBackground) {
@@ -8609,7 +10322,12 @@ input.DynamicBackgrounds-numField:focus-visible {
       DOM.removeStyle('DynamicBackgrounds-background');
       bgContainer = null;
       currentSrc = null;
+      currentKat = null;
+      ebenenKat = [null, null];
       previewBackup = null;   // sonst haengt eine laufende Vorschau nach
+      previewBackupKat = null;
+      clearTimeout(sofortTimer);
+      sofortTimer = null;
       activeIndex = 0;
       domBG = [];
     }
@@ -8662,14 +10380,14 @@ input.DynamicBackgrounds-numField:focus-visible {
       property = foundProperties;
       if (overwrite) {
         // Aus dem Zwischenspeicher: Nur dort hat das laufende Bild eine Quelle, die in dieser Sitzung noch lebt.
-        const image = (constants._cachedImages || []).find(e => e.selected && e.src);
+        const image = (constants._cachedImages || []).find(e => e.selected && e.src && !privacy.sperre(e.category || FALLBACK_CATEGORY));
         if (image) {
           DOM.removeStyle('DynamicBackgrounds-background');
           DOM.addStyle('DynamicBackgrounds-background', property.map(e => `${e.selector} {${e.property}: url('${image.src}') !important;}`).join('\n'));
         }
       }
     }
-    return { create, setImage, removeImage, destroy, bgContainer: () => bgContainer, setProperty, previewImage, endPreview, commitPreview, setFxFlags }
+    return { create, setImage, removeImage, destroy, bgContainer: () => bgContainer, setProperty, previewImage, endPreview, commitPreview, setFxFlags, leere, saeubere, gezeigteKategorie: () => currentKat, zeigtBild: () => !!currentSrc }
   }();
 
   const themeObserver = function () {
@@ -8889,15 +10607,16 @@ input.DynamicBackgrounds-numField:focus-visible {
           baseLayer: safeLookup('baseLayer', () => Webpack.getByKeys("baseLayer", "bg")), // classes of Discord's base layer
           // Module for lazy carousel - non-essential, guarded so a miss here can't throw before the essential check runs
           lazyCarousel: safeLookup('lazyCarousel', () => {
-            const mod = Webpack.getBySource(".MEDIA_VIEWER", ".OPEN_MODAL");
-            return mod ? Object.values(mod)[0] : undefined;
+            // Das Modul enthaelt den Oeffner und den Schluessel seines Dialogs; die Namen sind verkuerzt, deshalb nach Art gesucht.
+            const mod = Webpack.getBySource('"Media Viewer Modal"', 'startingIndex');
+            return mod ? Object.values(mod).find(v => typeof v === 'function') : undefined;
           }),
-          settings: {
+          settings: bereinigeEffekte(bereinigeDatenschutz({
             ...defaultSettings, ...configs,
             transition: { ...defaultSettings.transition, ...configs?.transition },
             slideshow: { ...defaultSettings.slideshow, ...configs?.slideshow },
             adjustment: { ...defaultSettings.adjustment, ...configs?.adjustment }
-          },
+          })),
           // native ui module - previously fetched via getMangled(m => m.showToast, {...}), but that
           // base-module lookup (m.showToast) no longer matches anything in current Discord builds.
           // Each component below is still findable individually, so look each one up directly instead.
@@ -8927,6 +10646,7 @@ input.DynamicBackgrounds-numField:focus-visible {
         generateCSS();
         // On startup, refresh objectURL of stored selected image and populate in-memory cache.
         pluginLaeuft = true;
+        privacy.start();   // vor jedem Zeigen: Ab hier gilt die Sperre
         sicherung.entsperren();
         speicher.abmelden();   // nach einem Neustart gilt nur, was dieses Laden bestaetigt
         try {
@@ -8936,9 +10656,10 @@ input.DynamicBackgrounds-numField:focus-visible {
              mitgezogen werden - sonst blieben sie in einer Gruppe zurueck, die
              es nicht mehr gibt. */
           const { records, verschoben, migrationGeschrieben } = await speicher.lade({ standard: standardOffen });
+          // Ein verborgenes privates Bild bekommt beim Start gar keine Quelle.
           records.forEach(e => {
             clearObjectURL(e);
-            e.src = e.selected ? ensureObjectURL(e) : null;
+            e.src = e.selected && !privacy.sperre(e.category || FALLBACK_CATEGORY) ? ensureObjectURL(e) : null;
           });
           constants._cachedImages = records;
           if (verschoben) console.log('%c[DynamicBackgrounds] %c' + verschoben + ' image(s) moved from "' + LEGACY_FALLBACK_CATEGORY + '" to "' + FALLBACK_CATEGORY + '".', "color:#DBDCA6;font-weight:bold", "");
@@ -8966,8 +10687,11 @@ input.DynamicBackgrounds-numField:focus-visible {
         constants.settings.overwriteCSS && viewTransition.setProperty();
         applySurfaceTransparency();
         // finally, set the selected image, if any, as background. A bit convoluted, but order is important.
+        // setImage und anzeigeAbgleichen pruefen beide; ein gesperrtes laufendes Bild wird ersetzt oder der Hintergrund bleibt leer.
         const laufendes = (constants._cachedImages || []).find(image => image.selected);
-        laufendes && viewTransition.setImage(laufendes.src);
+        if (laufendes && !privacy.sperre(laufendes.category || FALLBACK_CATEGORY)) viewTransition.setImage(laufendes.src, laufendes.category || FALLBACK_CATEGORY);
+        else if (laufendes) anzeigeAbgleichen();
+        tasten.start();
         // Start Slideshow if enabled
         constants.settings.slideshow.enabled && slideShowManager.start();
         constants.settings.overwriteCSS && themeObserver.start();

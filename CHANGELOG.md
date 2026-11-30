@@ -13,6 +13,93 @@ major release.
 
 ---
 
+## 3.14.0
+
+### Added
+
+- **Privacy switch.** Any category can be marked as private, with the Private
+  button in an opened category or in the new Privacy section of the settings.
+  One switch hides them all: the button with the eye in the header of the
+  manager, the F9 key (changeable or off) or the settings. While hidden, a
+  private image is never shown as background, neither by the slideshow, Next,
+  a click, the hover preview nor at startup. If one is running when you hide,
+  a public image takes its place at once and without a transition, or the
+  background stays empty when there is none. Both image layers, the picture in
+  the manager header and the accent colors are cleared of it as well. An open
+  media viewer closes at once, and the whole document is searched, right away
+  and a few more times within the next seconds, for images, videos and
+  backgrounds that show a private image; their address is
+  taken out (nothing is deleted) and put back when you show them again. In the
+  manager, private categories disappear completely, with their names, counts
+  and entries in menus, filters and lists. Standing in one takes you back to
+  the overview.
+- **Hide automatically in Streamer Mode** (on by default). Private categories
+  are hidden while Discord's Streamer Mode is on. If its state cannot be read
+  (including the moment between start and the first reading), they stay hidden
+  to be safe. If that lasts more than a few seconds, a message says why and
+  that you can turn this setting off. The image, the manager and the settings
+  keep working meanwhile. The state is also checked every two seconds as a
+  safety net for as long as this setting is on. The switch can always hide;
+  while the state cannot be read, turning this setting off shows them again.
+- **Photo mode.** Hold F8 (changeable or off) to hide Discord and see only the
+  background, or press the camera button in the header of the manager to keep
+  it until the next click or key press; that click or key press does nothing
+  else, however long you hold it (the time limit only starts when you let go,
+  and losing focus ends it). Dimming and blur are off meanwhile, the other adjustments stay. It ends
+  when you release the key, when the window loses focus, when the document is
+  hidden and when the plugin stops. It needs no class names from Discord.
+- **Keys section in the settings.** A row takes a new key (click, then press
+  it), shows it, clears it or resets it. A key without Ctrl, Alt or Meta must
+  be a function key, because anything else would get in the way of typing, and
+  the same key cannot be used for both functions. Only one row records at a
+  time. A row accepts only keys that type nothing (on macOS Option alone does,
+  so it needs Ctrl or Cmd as well), which is why they also work while the chat
+  box has the focus.
+- **Two new transitions.** Heart opens the new image as a growing heart from
+  the middle, undistorted in any window shape and covering every corner at the
+  end. Smoke dissolves the old image into soft, uneven wisps that rise from the
+  bottom, from the first wisps at about 10 percent of the duration to the last
+  remains at about 90 percent. Both follow the set duration and leave no mask
+  or clip behind. If you change the image while a Heart is still opening, it
+  finishes quickly instead of jumping into view.
+- **Atmosphere.** A separate ambient setting with Smoke, Glitter, Snow and
+  Cherry blossoms, drawn above the image and below Discord, with strength and
+  speed. It combines with Ken Burns and the other ambient effects, stands still
+  while the window is hidden and, with "Pause when Discord is not focused" (on
+  by default), without focus. Reduced motion stops the movement. The textures
+  are drawn in code only while needed and redrawn once after you resize the
+  window; with None nothing exists, not even a listener.
+- **Parallax.** The image follows the mouse a little. A slider in the Image
+  section sets the strength in percent; 0 (the default) is off and adds no
+  listener.
+- Settings sections Photo mode and Privacy, each with a reset. A reset never
+  changes which categories are private or whether they are hidden.
+
+### Changed
+
+- Only the display is filtered while private categories are hidden. Saving,
+  backups, restoring and the ZIP export always work with every image; the
+  export screen says so. Remove all favorites only touches what you can see, and
+  the restore backup question says that images in private categories are
+  replaced too. While private categories are hidden, neither the backup list
+  nor that question shows a total number of images.
+- Deleting a private category asks first and says that its images are no longer
+  private afterwards; the mark goes with the category.
+
+### Fixed
+
+- **"View image" opens the media viewer again.** Discord had moved the function
+  behind it, so the menu entry did nothing.
+
+### Notes
+
+- The Photo mode and Privacy keys are stored in `photoKey` and `privacyKey`,
+  the private categories in `privateCategories`, the switch in
+  `privacyHidden` and the automatic mode in `privacyAuto`. Older settings
+  files work unchanged.
+
+---
+
 ## 3.13.0
 
 ### Added
