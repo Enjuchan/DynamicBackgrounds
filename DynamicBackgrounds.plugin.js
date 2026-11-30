@@ -240,7 +240,7 @@ const BEREICHE = {
   ambient:    [['transition', 'ambient'], ['transition', 'ambientSpeed'], ['transition', 'atmosphere'], ['transition', 'atmosphereStrength'], ['transition', 'atmosphereSpeed'], [null, 'atmospherePause']],
   image:      [['adjustment', 'dimming'], ['adjustment', 'blur'], ['adjustment', 'grayscale'], ['adjustment', 'saturate'], ['adjustment', 'contrast'], ['adjustment', 'xPosition'], ['adjustment', 'yPosition'], ['adjustment', 'parallax']],
   // Wie bei Diashow und Uebergang: Der Schalter gehoert nicht zum Reset.
-  ember:      [['ember', 'exhale'], ['ember', 'strength'], ['ember', 'interval'], ['ember', 'linger'], ['ember', 'color'], ['ember', 'custom']],
+  ember:      [['ember', 'glow'], ['ember', 'exhale'], ['ember', 'strength'], ['ember', 'interval'], ['ember', 'linger'], ['ember', 'color'], ['ember', 'custom']],
   hover:      [[null, 'hoverEffect']],
   photo:      [[null, 'photoKey']],
   /* Weder der Schalter privacyHidden noch die Liste der privaten Kategorien
@@ -290,7 +290,7 @@ const GLUT_GRENZEN = {
 };
 const glutFarben = { white: 'White', accent: 'Image color', custom: 'Custom' };
 function bereinigeGlut(ember) {
-  const e = { enabled: ember?.enabled !== false, exhale: ember?.exhale !== false };
+  const e = { enabled: ember?.enabled !== false, glow: ember?.glow !== false, exhale: ember?.exhale !== false };
   for (const [k, g] of Object.entries(GLUT_GRENZEN)) e[k] = begrenzeZahl(ember?.[k], g.min, g.max, g.standard);
   e.color = Object.hasOwn(glutFarben, ember?.color) ? ember.color : 'white';
   e.custom = /^#[0-9a-f]{6}$/i.test(ember?.custom || '') ? ember.custom : '#ff8fc0';
@@ -300,19 +300,21 @@ const istStelle = p => Array.isArray(p) && p.length === 2 && p.every(z => Number
 /** Gespeicherte Punkte lesen: Kaputtes faellt weg, null heisst keine. */
 function leseGlut(eintrag) {
   if (!eintrag || !(eintrag.seite > 0.05 && eintrag.seite < 20) || !Array.isArray(eintrag.punkte)) return null;
-  const punkte = eintrag.punkte.filter(p => istStelle(p?.g)).slice(0, 8).map(p => istStelle(p.m) && istStelle(p.w) ? { g: p.g, m: p.m, w: p.w } : { g: p.g });
+  const punkte = eintrag.punkte.map(p => ({ ...(istStelle(p?.g) ? { g: p.g } : {}), ...(istStelle(p?.m) && istStelle(p?.w) ? { m: p.m, w: p.w } : {}) })).filter(p => p.g || p.m).slice(0, 8);
   return punkte.length ? { seite: eintrag.seite, punkte } : null;
 }
-/** Vom Bild auf die Flaeche, wie background-size: cover mit Position x und y in Prozent. Ergebnis fuer rauchMotor, y von unten. */
-function glutAufFlaeche(eintrag, seite, x = 50, y = 50, pusten = true, takt = 18) {
+/** Vom Bild auf die Flaeche, wie background-size: cover mit Position x und y in Prozent. Ergebnis fuer rauchMotor, y von unten;
+    ohne gx nur Mund, ohne mx nur Glut. Was nach den Schaltern nichts mehr zeigt, faellt weg. */
+function glutAufFlaeche(eintrag, seite, x = 50, y = 50, pusten = true, takt = 18, glimmen = true) {
   const vx = Math.min(1, seite / eintrag.seite), vy = Math.min(1, eintrag.seite / seite);
   const um = p => [(p[0] - (1 - vx) * x / 100) / vx, (p[1] - (1 - vy) * y / 100) / vy];
   return eintrag.punkte.map((p, i) => {
-    const g = um(p.g), aus = { gx: g[0], gy: 1 - g[1], ab: 1.5 + i * takt / eintrag.punkte.length };
+    const aus = { ab: 1.5 + i * takt / eintrag.punkte.length };
+    if (glimmen && p.g) { const g = um(p.g); aus.gx = g[0]; aus.gy = 1 - g[1]; }
     if (!pusten || !p.m) return aus;
     const m = um(p.m), w = um(p.w);
     return { ...aus, mx: m[0], my: 1 - m[1], w: Math.atan2(m[1] - w[1], (w[0] - m[0]) * seite) };
-  });
+  }).filter(q => q.gx != null || q.mx != null);
 }
 /** '#rrggbb' oder 'rgb(...)' als heller Rauchton: zu 45 Prozent gefaerbt, der Rest weiss. Unlesbares ist weiss. */
 function rauchTon(farbe) {
@@ -573,7 +575,7 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
   /* GLUT UND MUND. Mit Punkten atmen nicht die Muender am Rand, sondern die Figuren im Bild:
      Von jeder Glut steigt dauernd ein Faden; hat der Punkt einen Mund, folgen Zug (die Glut
      wird hell), Halten und Ausatmen. punkte: { gx, gy, mx, my, w, ab } in Anteilen der
-     Flaeche, y von unten, ohne mx nur Glut; w ist die Richtung, ab der Beginn in Sekunden. */
+     Flaeche, y von unten, ohne mx nur Glut, ohne gx nur Mund; w ist die Richtung, ab der Beginn in Sekunden. */
   let punkte = null, aktiv = false, uhr = 0, glueh = 0, farbe = [1, 1, 1], abstand = 15, verweilen = 90;
   const ZUG = 2.1, HALTEN = 1.1, AUS = 3.9;
   const weich = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -587,10 +589,12 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
   function schiebe(x, y, r, vx, vy) { male(P.spritze, v.hinten, v.vorn, null, { m: [x, y, r], v: [vx * dt, vy * dt, 0, 0] }); v.tausche(); }
   function fuelle(x, y, r, menge) { male(P.spritze, c.hinten, c.vorn, null, { m: [x, y, r], v: [menge * dt, 0, 0, 0] }); c.tausche(); }
   function rauche(q) {
-    const l = zug(q), z = uhr + q.gx * 17;
-    // Beim Ziehen geht der Rauch in den Mund, der Faden wird duenner.
-    schiebe(q.gx, q.gy + 0.006, 0.012, 0.35 * Math.sin(z * 1.3) + 0.25 * Math.sin(z * 3.1), 2.5);
-    fuelle(q.gx + 0.0012 * Math.sin(z * 2.3), q.gy + 0.004, 0.0064, 16 * (1 - 0.75 * l.zug));
+    const l = zug(q), z = uhr + (q.gx ?? q.mx) * 17;
+    if (q.gx != null) {
+      // Beim Ziehen geht der Rauch in den Mund, der Faden wird duenner.
+      schiebe(q.gx, q.gy + 0.006, 0.012, 0.35 * Math.sin(z * 1.3) + 0.25 * Math.sin(z * 3.1), 2.5);
+      fuelle(q.gx + 0.0012 * Math.sin(z * 2.3), q.gy + 0.004, 0.0064, 16 * (1 - 0.75 * l.zug));
+    }
     if (l.aus > 0) {
       const w = q.w + 0.13 * Math.sin(z * 1.9) + 0.08 * Math.sin(z * 4.7), r = 0.013 + 0.02 * l.a;
       schiebe(q.mx, q.my, r * 1.25, Math.cos(w) * l.aus * 7.5, Math.sin(w) * l.aus * 7.5);
@@ -632,6 +636,7 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
     if (glueh < 0.004) return;
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
     for (const q of punkte) {
+      if (q.gx == null) continue;
       const z = uhr + q.gx * 17, l = zug(q), ruhig = 0.5 + 0.5 * Math.sin(z * 1.7) * Math.sin(z * 0.61), zittern = 0.04 * Math.sin(z * 13) + 0.03 * Math.sin(z * 29);
       male(P.glut, null, c.vorn, null, { m: [q.gx, q.gy, 0.0105 + 0.004 * l.zug], k: (0.28 + (q.mx == null ? 0.34 : 0.12) * ruhig + zittern + l.zug) * glueh });
     }
@@ -1765,7 +1770,7 @@ module.exports = meta => {
       // Intervall und Auswahl wirken erst mit neuem Takt; ohne laufende Diashow bleibt sie aus.
       else if ((schluessel === 'interval' || schluessel === 'categoryFilters') && s.slideshow.enabled) slideShowManager.start();
     } else if (gruppe === 'ember') {
-      glut.erneuere(schluessel !== 'enabled' && schluessel !== 'exhale');
+      glut.erneuere(schluessel !== 'enabled' && schluessel !== 'glow' && schluessel !== 'exhale');
     } else if (gruppe === 'adjustment') {
       zeigeAnpassung(schluessel, s.adjustment[schluessel]);
     } else if (schluessel === 'overwriteCSS') {
@@ -6207,6 +6212,7 @@ module.exports = meta => {
         ]),
         jsx(SettingsSection, { key: 'ember', id: 'ember', title: 'Ember and smoke', hint: 'Lets the cigarette in an image glow and smoke. Right-click an image in a category and choose "Place ember and smoke" to set the places. The image itself is never changed.', bereich: 'ember', settings }, [
           jsx(SwitchRow, { key: 'on', label: 'Show ember and smoke', checked: settings.ember.enabled, onChange: v => setzeEinstellung('ember', 'enabled', v) }),
+          jsx(SwitchRow, { key: 'gl', label: 'Ember', note: 'Off: smoke is only exhaled, no ember glows or smokes.', checked: settings.ember.glow, disabled: !settings.ember.enabled, onChange: v => setzeEinstellung('ember', 'glow', v) }),
           jsx(SwitchRow, { key: 'ex', label: 'Exhale', note: 'Off: only the ember glows and smokes, nobody blows out smoke.', checked: settings.ember.exhale, disabled: !settings.ember.enabled, onChange: v => setzeEinstellung('ember', 'exhale', v) }),
           jsx(SliderRow, { key: 'st', label: 'Smoke strength', value: settings.ember.strength, min: GLUT_GRENZEN.strength.min, max: GLUT_GRENZEN.strength.max, suffix: ' %', standard: GLUT_GRENZEN.strength.standard, disabled: !settings.ember.enabled, onCommit: v => setzeEinstellung('ember', 'strength', v) }),
           jsx(SliderRow, { key: 'in', label: 'Time between puffs', value: settings.ember.interval, min: GLUT_GRENZEN.interval.min, max: GLUT_GRENZEN.interval.max, suffix: ' s', standard: GLUT_GRENZEN.interval.standard, disabled: !settings.ember.enabled || !settings.ember.exhale, onCommit: v => setzeEinstellung('ember', 'interval', v) }),
@@ -10529,7 +10535,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     }
     function punkte() {
       const s = box.style, z = n => parseFloat(s.getPropertyValue(n)) || 0, e = wahl();
-      return glutAufFlaeche(eintrag, (box.clientWidth || 16) / (box.clientHeight || 9), 50 - z('--BgManager-position-x'), 50 - z('--BgManager-position-y'), e.exhale, e.interval);
+      return glutAufFlaeche(eintrag, (box.clientWidth || 16) / (box.clientHeight || 9), 50 - z('--BgManager-position-x'), 50 - z('--BgManager-position-y'), e.exhale, e.interval, e.glow);
     }
     function melde() { flaeche?.sende({ pause: document.visibilityState !== 'visible' || (!eintrag && !ruhe) }); }
     function passeAn() {
@@ -10586,7 +10592,9 @@ input.DynamicBackgrounds-numField:focus-visible {
         if (!e) return;
         warte = setTimeout(() => {
           const ziel = viewTransition.bgContainer();
+          const w = wahl();
           if (meine !== nr || !ziel || !moeglich()) return;
+          if (!e.punkte.some(p => (p.g && w.glow) || (p.m && w.exhale))) return;   // nach den Schaltern bleibt nichts
           if (box !== ziel || flaeche?.canvas.parentElement !== ziel) { haengeAb(); nr = meine; quelle = src; baue(ziel); }
           eintrag = e;
           clearTimeout(ruhe); ruhe = null;
@@ -10624,7 +10632,8 @@ input.DynamicBackgrounds-numField:focus-visible {
   const emberEditor = function () {
     let offen = null;
     const TEXT = {
-      g: 'Click the ember, the glowing tip of the cigarette.',
+      g: 'Click the ember, the glowing tip of the cigarette. Or choose "Exhale only" if there is none.',
+      nur: 'Click the lips.',
       m: 'Now click the lips. Or choose "Ember only" if nobody should exhale.',
       w: 'Where should the smoke be blown to? Click there.',
       fertig: 'This is how it will look. Save it, or add another one.'
@@ -10654,7 +10663,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       buehne.append(bild, marken); leiste.append(text, knoepfe); o.wurzel.append(buehne, leiste);
       document.body.appendChild(o.wurzel);
       const taste = (name, klasse, fn) => { const k = el('button', 'emberButton' + (klasse ? ' ' + klasse : ''), name); k.type = 'button'; k.addEventListener('click', fn, { signal }); knoepfe.appendChild(k); return k; };
-      const schritt = () => !o.akt ? 'fertig' : !o.akt.g ? 'g' : !o.akt.m ? 'm' : 'w';
+      const schritt = () => !o.akt ? 'fertig' : o.akt.g === undefined ? 'g' : !o.akt.m ? 'm' : 'w';
       const seite = () => (bild.naturalWidth || 16) / (bild.naturalHeight || 9);
       let flaeche = null;
       function masse() {
@@ -10669,7 +10678,7 @@ input.DynamicBackgrounds-numField:focus-visible {
         flaeche.sende({ punkte: e ? glutAufFlaeche(e, seite(), 50, 50, true, 9) : [], sofort: true });
       }
       function zeichne() {
-        text.textContent = TEXT[schritt()];
+        text.textContent = TEXT[o.akt?.g === null && !o.akt.m ? 'nur' : schritt()];
         marken.replaceChildren();
         for (const p of [...o.liste, ...(o.akt ? [o.akt] : [])]) for (const [k, art] of [['g', 'ember'], ['m', 'lips'], ['w', 'aim']]) {
           if (!p[k]) continue;
@@ -10678,21 +10687,23 @@ input.DynamicBackgrounds-numField:focus-visible {
           marken.appendChild(m);
         }
         const s = schritt();
-        o.nur.hidden = s !== 'm';
-        o.zurueck.hidden = !(o.akt?.g || s === 'fertig');
+        o.nur.hidden = s !== 'm' || !o.akt.g;
+        o.mund.hidden = s !== 'g';
+        o.zurueck.hidden = s === 'g' && !o.liste.length;
         o.mehr.hidden = s !== 'fertig' || o.liste.length >= 8;
         o.entferne.hidden = !o.gespeichert;
-        o.sichern.disabled = !!o.akt?.g || !o.liste.length;
+        o.sichern.disabled = (s !== 'fertig' && s !== 'g') || !o.liste.length;
         buehne.classList.toggle('waiting', s !== 'fertig');
       }
       function fertigPunkt(p) { o.liste.push(p); o.akt = null; zeichne(); vorschau(); }
       o.zurueck = taste('Undo', '', () => {
-        if (!o.akt) { const p = o.liste.pop() || {}; o.akt = p.m ? { g: p.g, m: p.m } : {}; }
-        else if (o.akt.m) delete o.akt.m;
-        else if (o.akt.g) o.akt = {};
+        if (o.akt?.m) delete o.akt.m;
+        else if (o.akt && o.akt.g !== undefined) o.akt = {};
+        else { const p = o.liste.pop() || {}; o.akt = p.m ? { g: p.g ?? null, m: p.m } : {}; }
         zeichne(); vorschau();
       });
       o.nur = taste('Ember only', '', () => { if (o.akt?.g) fertigPunkt({ g: o.akt.g }); });
+      o.mund = taste('Exhale only', '', () => { if (o.hash) { o.akt = { g: null }; zeichne(); } });
       o.mehr = taste('Add another', '', () => { o.akt = {}; zeichne(); });
       o.entferne = taste('Remove', 'danger', () => { glutDaten.setze(o.hash, null); glut.erneuere(); UI.showToast('Ember and smoke removed.', { type: 'success' }); schliesse(); });
       o.naechstes = taste('Next without points', '', () => weiter(o));
@@ -10701,7 +10712,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       buehne.addEventListener('click', e => {
         if (!o.akt || !o.hash) return;
         const r = buehne.getBoundingClientRect(), p = [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height].map(z => +Math.min(1, Math.max(0, z)).toFixed(4)), s = schritt();
-        if (s === 'w') return fertigPunkt({ g: o.akt.g, m: o.akt.m, w: p });
+        if (s === 'w') return fertigPunkt({ ...(o.akt.g ? { g: o.akt.g } : {}), m: o.akt.m, w: p });
         o.akt[s] = p;
         zeichne();
         if (s === 'g') vorschau();
