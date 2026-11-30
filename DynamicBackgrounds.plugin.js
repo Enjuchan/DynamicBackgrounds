@@ -6288,6 +6288,17 @@ module.exports = meta => {
               ...Object.entries(glutFarben).map(([name, text]) => kategorienChip(name, text, settings.ember.color === name, () => setzeEinstellung('ember', 'color', name))),
               settings.ember.color === 'custom' ? jsx('input', { key: 'pick', type: 'color', className: 'DynamicBackgrounds-colorField', 'aria-label': 'Smoke color', value: settings.ember.custom, onChange: e => setzeEinstellung('ember', 'custom', e.target.value) }) : null
             ])
+          ]),
+          jsx('div', { key: 'weg', className: 'DynamicBackgrounds-row' }, [
+            jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, 'Points of all images'),
+            kategorienChip('wegKnopf', 'Remove all', false, () => {
+              if (!glutDaten.hatWelche()) return UI.showToast('There are no points to remove.', { type: 'info' });
+              UI.showConfirmationModal('Remove all points', 'This removes the ember and smoke of every image, including hidden ones. The images themselves stay untouched.', {
+                danger: true,
+                confirmText: 'Remove all',
+                onConfirm: () => { emberEditor.schliesse(); glutDaten.leereAlle(); glut.erneuere(); UI.showToast('All points removed.', { type: 'success' }); }
+              });
+            })
           ])
         ]),
         jsx(SettingsSection, { key: 'hover', id: 'hover', title: 'Category hover', hint: 'What a category stack does when the mouse moves over it. Random gives every category its own effect until the manager is closed.', bereich: 'hover', settings }, [
@@ -10623,6 +10634,13 @@ input.DynamicBackgrounds-numField:focus-visible {
         if (e) neu[h] = e; else delete neu[h];
         Data.save(meta.slug, 'ember', neu);
         alle = neu;
+      },
+      /** Alle Punkte weg; wie bei einem einzelnen Bild bleiben sie unter emberRemoved liegen. */
+      leereAlle() {
+        alle = null;
+        Data.save(meta.slug, 'emberRemoved', { ...Data.load(meta.slug, 'emberRemoved'), ...lies() });
+        Data.save(meta.slug, 'ember', {});
+        alle = {};
       },
       neuLesen() { alle = null; }
     };

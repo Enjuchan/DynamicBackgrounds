@@ -88,7 +88,8 @@ major release.
   exhales. The smoke stays in the picture for a long time and clears away when
   the image changes. Nothing is drawn into the image itself. The settings have a
   switch each for the ember and for exhaling, smoke strength, time between puffs,
-  how long the smoke lingers, how far it spreads and its color (white, accent or your own). As long as no image has
+  how long the smoke lingers, how far it spreads, a button that removes the
+  points of all images, and the smoke color (white, accent or your own). As long as no image has
   points, nothing runs. The points belong to the content of the image and are
   not part of the ZIP export.
 - **Parallax.** The image follows the mouse a little. A slider in the Image
