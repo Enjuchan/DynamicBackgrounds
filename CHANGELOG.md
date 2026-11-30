@@ -75,6 +75,17 @@ major release.
   motion stops the movement. The textures are drawn in code only while needed
   and redrawn once after you resize the window; with None nothing exists, not
   even a listener.
+- **Ember and smoke.** Lets the cigarette in an image glow and smoke. Right-click
+  an image, choose "Place ember and smoke" and click the ember, the lips and the
+  direction the smoke is blown to; "Ember only" skips the last two. An image can
+  have up to eight of them, and "Next without points" goes on to the next image.
+  The ember glows brighter with every draw, smoke rises from it, and the figure
+  exhales. The smoke stays in the picture for a long time and clears away when
+  the image changes. Nothing is drawn into the image itself. The settings have a
+  switch for exhaling, smoke strength, time between puffs, how long the smoke
+  lingers and its color (white, accent or your own). As long as no image has
+  points, nothing runs. The points belong to the content of the image and are
+  not part of the ZIP export.
 - **Parallax.** The image follows the mouse a little. A slider in the Image
   section sets the strength in percent; 0 (the default) is off and adds no
   listener.
