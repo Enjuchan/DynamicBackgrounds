@@ -313,11 +313,14 @@ const GLUT_FIGUR = {
   emberGlow:  { min: 0, max: 250, standard: 100, name: 'Glow', suffix: ' %', feld: 'licht', teil: 'glut' }
 };
 const GLUT_FARBEN = { '#ff6fb5': 'Pink', '#b98cff': 'Lilac', '#6f9dff': 'Blue', '#5fe3e8': 'Turquoise', '#7dffa0': 'Green', '#ffd166': 'Gold', '#ff8a4c': 'Orange', '#ff4d4d': 'Red' };
-const glutFarben = { white: 'White', accent: 'Image color', custom: 'Custom' };
+/* Rauch der Glut besteht aus sehr feinen Teilchen und streut vor allem blaues Licht; ausgeatmeter
+   ist feuchter und groeber, deshalb weisslich und etwas waermer. */
+const GLUT_NATUR = { mund: [1, 0.975, 0.93], glut: [0.76, 0.86, 1] };
+const glutFarben = { natural: 'Natural', white: 'White', accent: 'Image color', custom: 'Custom' };
 function bereinigeGlut(ember) {
   const e = { enabled: ember?.enabled !== false, glow: ember?.glow !== false, exhale: ember?.exhale !== false };
   for (const [k, g] of Object.entries(GLUT_GRENZEN)) e[k] = begrenzeZahl(ember?.[k], g.min, g.max, g.standard);
-  e.color = Object.hasOwn(glutFarben, ember?.color) ? ember.color : 'white';
+  e.color = Object.hasOwn(glutFarben, ember?.color) ? ember.color : 'natural';
   e.custom = /^#[0-9a-f]{6}$/i.test(ember?.custom || '') ? ember.custom : '#ff8fc0';
   return e;
 }
@@ -325,7 +328,8 @@ const istStelle = p => Array.isArray(p) && p.length === 2 && p.every(z => Number
 function leseGlutOptionen(o, nurFigur) {
   const aus = {};
   if (o?.style === 'blow' || o?.style === 'drift') aus.style = o.style;
-  if (!nurFigur && (o?.color === 'white' || o?.color === 'accent' || /^#[0-9a-f]{6}$/i.test(typeof o?.color === 'string' ? o.color : ''))) aus.color = o.color;
+  const istFarbe = f => f === 'natural' || f === 'white' || f === 'accent' || (typeof f === 'string' && /^#[0-9a-f]{6}$/i.test(f));
+  if (!nurFigur) for (const k of ['color', 'emberColor']) if (istFarbe(o?.[k])) aus[k] = o[k];
   for (const [k, g] of Object.entries(nurFigur ? GLUT_FIGUR : { ...GLUT_BILD, ...GLUT_FIGUR })) if (Number.isFinite(o?.[k])) aus[k] = Math.min(g.max, Math.max(g.min, o[k]));
   return aus;
 }
@@ -686,15 +690,16 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
   const P = {
     // Geschwindigkeit in xy, in z die Quelle: Dort weitet sich die Luft.
     trage: programm('void main(){vec2 w=texture(b,u).xy;o=vec4(texture(a,u-d*w/vec2(s,1.)).xy*k,0.,1.);}'),
-    // Dichte und Waerme, scharf abgetastet; wo sich die Luft weitet, wird der Rauch duenner. f ist die Ausbreitung.
-    trageDicht: programm(K + 'vec4 cr(vec2 q){vec2 x=q/t-.5,f=fract(x),c=floor(x)+.5;vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f),w=w1+w2;vec2 p0=(c-1.)*t,p1=(c+w2/w)*t,p2=(c+2.)*t;float S=w.x*w0.y+w0.x*w.y+w.x*w.y+w3.x*w.y+w.x*w3.y;return (texture(a,vec2(p1.x,p0.y))*w.x*w0.y+texture(a,vec2(p0.x,p1.y))*w0.x*w.y+texture(a,p1)*w.x*w.y+texture(a,vec2(p2.x,p1.y))*w3.x*w.y+texture(a,vec2(p1.x,p2.y))*w.x*w3.y)/S;}void main(){vec3 w=texture(b,u).xyz;vec2 p=u*vec2(s,1.);w.xy+=(K(p*1.3+3.)*.017+K(p*3.1)*.013+K(p*7.3+8.)*.01+K(p*15.)*.006)*f;vec2 q=clamp(u-d*w.xy/vec2(s,1.),t*.5,1.-t*.5),h=t*.5;vec4 A=texture(a,q-h),B=texture(a,q+h),C=texture(a,q+vec2(h.x,-h.y)),D=texture(a,q+vec2(-h.x,h.y));vec2 y=texture(a,q).xy;float A2=1.-smoothstep(.0,.1,y.y/(y.x+.02));vec2 e=t*(2.+4.*A2);vec4 M=(texture(a,q+vec2(e.x,0.))+texture(a,q-vec2(e.x,0.))+texture(a,q+vec2(0.,e.y))+texture(a,q-vec2(0.,e.y)))*.25;vec4 c=mix(clamp(cr(q),min(min(A,B),min(C,D)),max(max(A,B),max(C,D))),M,1.-exp(-d*(.1+(.25+2.2*A2)*f)));o=vec4(c.x*k*exp(-w.z*d*.8),c.y*exp(-d*.55),0.,1.);}'),
+    /* Rauch: x gepustet, y Waerme, z von der Glut, w dasselbe mal dem Ort im Schleier (0 bis 1, wo
+       quer ueber die Glut er entstanden ist). Scharf abgetastet; wo sich die Luft weitet, wird der Rauch duenner. f ist die Ausbreitung. */
+    trageDicht: programm(K + 'vec4 cr(vec2 q){vec2 x=q/t-.5,f=fract(x),c=floor(x)+.5;vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f),w=w1+w2;vec2 p0=(c-1.)*t,p1=(c+w2/w)*t,p2=(c+2.)*t;float S=w.x*w0.y+w0.x*w.y+w.x*w.y+w3.x*w.y+w.x*w3.y;return (texture(a,vec2(p1.x,p0.y))*w.x*w0.y+texture(a,vec2(p0.x,p1.y))*w0.x*w.y+texture(a,p1)*w.x*w.y+texture(a,vec2(p2.x,p1.y))*w3.x*w.y+texture(a,vec2(p1.x,p2.y))*w.x*w3.y)/S;}void main(){vec3 w=texture(b,u).xyz;vec2 p=u*vec2(s,1.);w.xy+=(K(p*1.3+3.)*.017+K(p*3.1)*.013+K(p*7.3+8.)*.01+K(p*15.)*.006)*f;vec2 q=clamp(u-d*w.xy/vec2(s,1.),t*.5,1.-t*.5),h=t*.5;vec4 A=texture(a,q-h),B=texture(a,q+h),C=texture(a,q+vec2(h.x,-h.y)),D=texture(a,q+vec2(-h.x,h.y));vec4 y=texture(a,q);float A2=1.-smoothstep(.0,.1,y.y/(y.x+y.z+.02));vec2 e=t*(2.+4.*A2);vec4 M=(texture(a,q+vec2(e.x,0.))+texture(a,q-vec2(e.x,0.))+texture(a,q+vec2(0.,e.y))+texture(a,q-vec2(0.,e.y)))*.25;vec4 c=mix(clamp(cr(q),min(min(A,B),min(C,D)),max(max(A,B),max(C,D))),M,1.-exp(-d*(.1+(.25+2.2*A2)*f)));float x=k*exp(-w.z*d*.8);o=vec4(c.x*x,c.y*exp(-d*.55),c.zw*x);}'),
     // Warmer Rauch steigt; je weiter er sich abkuehlt, desto weniger. Unruhe nur, wo er warm ist.
-    auftrieb: programm(K + 'void main(){vec4 w=texture(a,u);float c=texture(b,u).y;vec2 p=u*vec2(s,1.);vec2 r=K(p*7.)*.5+K(p*17.+5.)*.35;o=vec4(w.xy+(vec2(0.,min(c,2.)*.75)+r*smoothstep(0.,.5,c)*.3)*d,w.z,1.);}'),
+    auftrieb: programm(K + 'void main(){vec4 w=texture(a,u);float c=texture(b,u).y;vec2 p=u*vec2(s,1.);vec2 r=K(p*4.5)*.55+K(p*9.+5.)*.3;o=vec4(w.xy+(vec2(0.,min(c,2.)*.5)+r*smoothstep(0.,.5,c)*.3)*d,w.z,1.);}'),
     /* Atem und Faden: laengs des Wegs wird die Geschwindigkeit vorgegeben, vorn schnell, hinten
        langsam. Weil sie abnimmt, weicht die Luft zur Seite aus und der Strahl wird von selbst breiter. */
     strahl: programm(K + 'uniform vec3 n;void main(){vec4 w=texture(a,u);vec2 p=(u-m.xy)*vec2(s,1.);float x=dot(p,v.xy),y=dot(p,vec2(-v.y,v.x)),q=clamp(x/m.z,0.,1.),b=v.w+k*max(x,0.);float U=v.z*(1.-.9*pow(q,1.25)),g=smoothstep(-b,b*.3,x)*(1.-smoothstep(f*.75,f+b,x))*(1.-smoothstep(.7,1.12,x/m.z));float h=g*exp(-y*y/(b*b)),j=g*exp(-y*y/(b*b*2.5));vec2 l=p*(1./(v.w*2.+k*m.z*.6+.03)),o2=p*17.;l=K(l+n.z)*.5+K(o2+n.z*.7)*.5;o=vec4(mix(w.xy,v.xy*U,h*(1.-exp(-d*n.x)))+l*j*v.z*q*n.y*d,w.z,1.);}'),
     quelle: programm('void main(){vec4 w=texture(a,u);vec2 p=(u-m.xy)*vec2(s,1.);w.z+=k*exp(-dot(p,p)/(m.z*m.z));o=w;}'),
-    strich: programm('void main(){vec2 p=(u-m.xy)*vec2(s,1.);p-=v.xy*clamp(dot(p,v.xy)/max(dot(v.xy,v.xy),1e-9),0.,1.);o=texture(a,u)+vec4(v.zw,0.,0.)*exp(-dot(p,p)/(m.z*m.z));}'),
+    faden: programm('void main(){vec2 p=(u-m.xy)*vec2(s,1.);float x=dot(p,v.xy),y=dot(p,vec2(-v.y,v.x))/m.z,e=max(max(-x,x-v.w),0.)/v.z,g=exp(-e*e-y*y*1.1)*k;o=texture(a,u)+vec4(0.,g*f,g,g*clamp(.5+y*.28,0.,1.));}'),
     // Quer ueber den Mund ein weiches Band; die Dichte aendert sich darin nur sanft. Einzelne Straenge sieht man als Streifen.
     band: programm(N + 'uniform vec3 n;void main(){vec2 p=(u-m.xy)*vec2(s,1.);float x=dot(p,v.xy),y=dot(p,vec2(-v.y,v.x))/m.z,e=max(max(-x,x-v.w),0.)/v.z;float g=exp(-e*e)*exp(-y*y*2.2)*(.72+N(vec2(y*.75+n.x,z))*.85+N(vec2(y*1.5+n.x*2.,z*1.9))*.3);o=texture(a,u)+vec4(max(g,0.)*k,max(g,0.)*k*f,0.,0.);}'),
     schiebe: programm('void main(){vec4 w=texture(a,u);vec2 p=(u-m.xy)*vec2(s,1.);w.xy+=v.xy*exp(-dot(p,p)/(m.z*m.z));o=w;}'),
@@ -705,9 +710,13 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     ziehe: programm('void main(){vec4 w=texture(a,u);o=vec4(w.xy-vec2(texture(b,u+vec2(t.x,0.)).x-texture(b,u-vec2(t.x,0.)).x,texture(b,u+vec2(0.,t.y)).x-texture(b,u-vec2(0.,t.y)).x)*.5/t.y,w.z,1.);}'),
     wand: programm('void main(){vec4 w=texture(a,u);vec2 q=smoothstep(vec2(0.),1.5*t,min(u,1.-u)-t*.5);o=vec4(w.xy*q,w.z,1.);}'),
     glut: programm('void main(){vec2 p=(u-m.xy)*vec2(s,1.);float r=length(p)/m.z,n=fract(sin(dot(floor(p*900.),vec2(12.9,78.2)))*43758.5);float e=exp(-r*r*2.2)*(.75+.35*n),g=exp(-r*1.05)*.34+exp(-r*.22)*.07;o=vec4((vec3(1.,.42,.1)*e+vec3(1.,.2,.04)*g+vec3(1.,.85,.5)*pow(e,4.)*.7)*k,0.);}'),
-    /* Nur ein Wert je Stelle und ein schmaler Schein: Mischt man weiter entfernte Nachbarn
-       hinzu, sieht man einen duennen Faden mehrfach. */
-    zeige: programm('float h(vec2 q){return texture(a,clamp(q,vec2(.014/s,.014),1.-vec2(.014/s,.014))).x;}void main(){float c=h(u);vec2 e=t*1.2;float w=(h(u+e)+h(u-e)+h(u+vec2(e.x,-e.y))+h(u+vec2(-e.x,e.y)))*.25;vec2 l=t*3.;float i=clamp((h(u+vec2(-l.x,l.y))-h(u+vec2(l.x,-l.y)))*-.5,-1.,1.);float A=(1.-exp(-pow(mix(c,w,.45)+1e-5,1.)*1.25))*k;vec3 F=mix(vec3(.68,.71,.78),vec3(.96,.97,1.),clamp(.55+i*.4+c*.22,0.,1.));float x=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;A=clamp(A+x/255.*step(.002,A),0.,.92);o=vec4(F*m*A,A);}'),
+    /* Gepustetes: nur ein Wert je Stelle und ein schmaler Schein, sonst sieht man duenne Raender
+       mehrfach. Der Rauch der Glut wird nicht als Dichte gezeigt: Das gestroemte Feld ist nur der
+       Traeger und weiss an jeder Stelle, wo quer ueber die Glut (Q) und vor welcher Zeit (A, aus
+       der Abkuehlung) der Rauch dort entstanden ist. Darin liegt ein Schleier aus Stroemungslinien,
+       die mit dem Alter auseinanderschwingen; wo sich der Schleier faltet, liegen sie dicht und
+       leuchten. Weil er am Traeger haengt, nimmt ihn das Pusten mit. */
+    zeige: programm('uniform vec3 n;vec2 R(vec2 q){return clamp(q,vec2(.014/s,.014),1.-vec2(.014/s,.014));}float V(float Q,float A,float p,float w){float t=z-A+p,a=.02+.85*smoothstep(-.1,2.4,A),e=max(mix(.075,.04,smoothstep(0.,.9,A)),w*1.1),S=0.;for(int i=0;i<26;i++){float g=(float(i)+.5)/13.-1.,o=a*(sin(t*1.9+g*2.5)*.5+sin(t*3.3+g*4.7+1.7)*.32+sin(t*5.9-g*6.9+.6)*.2+sin(t*10.1+g*10.3+2.)*.09)+g*(.02+.16*a),x=(Q-o)/e;S+=exp(-x*x);}return S/26./e*.15;}void main(){vec2 q=R(u),e=t*1.2,l=t*3.;vec4 T=texture(a,q);vec4 M=(texture(a,R(u+e))+texture(a,R(u-e))+texture(a,R(u+vec2(e.x,-e.y)))+texture(a,R(u+vec2(-e.x,e.y))))*.25;float c=T.x,i=clamp((texture(a,R(u+vec2(-l.x,l.y))).x-texture(a,R(u+vec2(l.x,-l.y))).x)*-.5,-1.,1.);float A=1.-exp(-mix(c,M.x,.45)*1.25);vec3 F=mix(vec3(.68,.71,.78),vec3(.96,.97,1.),clamp(.55+i*.4+c*.22,0.,1.))*m;float g=mix(T.z,M.z,.5),B=0.,h=0.;if(g>.0015){float Q=(M.w/max(M.z,1e-4)-.5)*2.6,y=M.y/(M.z+M.x*.12),O=clamp(-log(clamp(y/.95,.02,1.))/.55,0.,6.);float N=1.-smoothstep(1.8,4.6,O);float w=max(fwidth(Q),0.);N*=1.-smoothstep(.25,1.,fwidth(O));N*=1.-smoothstep(.25,.7,w);h=V(Q,O,u.x*s*2.6,min(w,.4));float W=pow(g,.75)*mix(.17,h*1.6,N);B=1.-exp(-W);}vec3 G=mix(vec3(.72,.76,.84),vec3(1.),clamp(.3+h*.55,0.,1.))*n;float S=1.-(1.-A)*(1.-B);vec3 C=F*A*(1.-B)+G*B;float y=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;S=clamp(S*k+y/255.*step(.002,S),0.,.94);o=vec4(C*k,S);}'),
     /* Gepusteter Rauch besteht aus Wolken, die sich vom Mund loesen, langsamer und groesser werden;
        ihr Muster waechst mit. Nur gestroemt, wuerde daraus in zwei Dimensionen ein glattes Band.
        wolke zeichnet sie, fleck legt dasselbe Muster am Ende in den gestroemten Rauch. */
@@ -734,12 +743,12 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
   };
   const paar = (b, h, art) => { const x = { vorn: feld(b, h, art), hinten: feld(b, h, art), tausche() { [x.vorn, x.hinten] = [x.hinten, x.vorn]; } }; return x; };
   let v, c, dr, di, wi, wo, seite = 0, staerke = 0.8, dt = TAKT;
-  let punkte = [], aktiv = false, uhr = 0, glueh = 0, farbe = [1, 1, 1], abstand = 18, verweilen = 120, verteilen = 1;
+  let punkte = [], aktiv = false, uhr = 0, glueh = 0, farbe = [1, 1, 1], farbeGlut = [0.78, 0.87, 1], abstand = 18, verweilen = 120, verteilen = 1;
   const felder = () => [v?.vorn, v?.hinten, c?.vorn, c?.hinten, dr?.vorn, dr?.hinten, di, wi, wo].filter(Boolean);
   function baue() {
     for (const x of felder()) { gl.deleteTexture(x.tex); gl.deleteFramebuffer(x.fb); }
     const gb = Math.round(GH * seite);
-    v = paar(gb, GH, 4); dr = paar(gb, GH, 1); di = feld(gb, GH, 1); wi = feld(gb, GH, 1); c = paar(Math.round(DH * seite), DH, 2);
+    v = paar(gb, GH, 4); dr = paar(gb, GH, 1); di = feld(gb, GH, 1); wi = feld(gb, GH, 1); c = paar(Math.round(DH * seite), DH, 4);
     // Die Wolken sind weich, dafuer reicht eine kleine Flaeche: Es liegen viele uebereinander.
     wo = feld(Math.round(540 * seite), 540, 8);
   }
@@ -799,9 +808,9 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     const soll = 0.0042 * g * (q.dicke ?? 1), r = Math.max(soll, 0.0026), U = 0.2 * Math.sqrt(g) * (q.steigen ?? 1);
     const schwank = 0.35 * Math.sin(z * e.w1) * Math.sin(z * 0.31 + 1) + 0.16 * Math.sin(z * e.w2) + 0.07 * Math.sin(z * e.w3), puls = 1 + 0.12 * Math.sin(z * e.w2 * 1.7);
     const w = schwank * 0.22, dx = rx * Math.cos(w) - ry * Math.sin(w), dy = rx * Math.sin(w) + ry * Math.cos(w);
-    inLuft(P.strahl, { m: [q.gx, q.gy, L * 1.15], v: [dx, dy, U * puls, Math.max(0.0075, r * 1.7)], k: 0.05, f: L * 1.3, n: [70, 0, 0] });
-    const dicht = 0.62 * rauch * puls * Math.min(1, soll / r) * Math.min(1, U * dt * 1.1 / r + 0.06);
-    inRauch(P.strich, { m: [q.gx, q.gy + 0.002 * g, r], v: [dx * U * dt, dy * U * dt, dicht, dicht * 0.95 * Math.min(1.3, g) * (q.steigen ?? 1)] });
+    inLuft(P.strahl, { m: [q.gx, q.gy, L * 1.15], v: [dx, dy, U * puls, Math.max(0.011, 0.034 * g * Math.sqrt(q.dicke ?? 1))], k: 0.2, f: L * 1.3, n: [70, 0, 0] });
+    const traeger = Math.max(0.011, 0.03 * g * Math.sqrt(q.dicke ?? 1)), dicht = 0.75 * rauch * puls * Math.min(1.3, 0.25 + 0.75 * g) * Math.min(1, U * dt * 1.1 / r + 0.06);
+    inRauch(P.faden, { m: [q.gx, q.gy + 0.002 * g, traeger], v: [dx, dy, r, U * dt], k: dicht, f: 0.95 });
   }
   /* Drift: Der Rauch quillt langsam als breites Band aus dem Mund und zieht bis zum zweiten
      Punkt. Gestroemt wie der Faden der Glut, nur breiter und kaum warm; die Falten
@@ -910,7 +919,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
   }
   function zeichne() {
     if (!c) return;
-    male(P.zeige, null, c.vorn, null, { k: staerke, m: farbe });
+    male(P.zeige, null, c.vorn, null, { k: staerke, m: farbe, n: farbeGlut, z: uhr });
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     const stroeme = punkte.map(strom).filter(Boolean);
@@ -949,7 +958,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     },
     /** Dieselben Figuren mit neuen Werten oder an neuer Stelle, ohne den Atem neu zu beginnen. */
     verschiebe(liste) { if (punkte.length === liste.length) punkte = punkte.map((q, i) => ({ ...liste[i], e: q.e })); },
-    werte(w) { if (w.farbe) farbe = w.farbe; if (w.abstand) abstand = w.abstand; if (w.verweilen) verweilen = w.verweilen; if (w.verteilen != null) verteilen = w.verteilen; },
+    werte(w) { if (w.farbe) farbe = w.farbe; if (w.farbeGlut) farbeGlut = w.farbeGlut; if (w.abstand) abstand = w.abstand; if (w.verweilen) verweilen = w.verweilen; if (w.verteilen != null) verteilen = w.verteilen; },
     weiter(sekunden) { const n = Math.max(1, Math.ceil(sekunden / TAKT - 1e-6)); if (sekunden > 0) { dt = sekunden / n; for (let i = 0; i < n; i++) schritt(); glueh += ((aktiv ? 1 : 0) - glueh) * (1 - Math.exp(-sekunden * 2.2)); } zeichne(); },
     ende() { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
   };
@@ -10898,7 +10907,7 @@ input.DynamicBackgrounds-numField:focus-visible {
         alle = null;
         const alt = lies(), neu = {};
         Data.save(meta.slug, 'emberBefore', alt);
-        for (const [h, v] of Object.entries(alt)) neu[h] = leseGlut({ ...v, o: { ...o, style: v.o?.style, color: v.o?.color, size: v.o?.size, emberSize: v.o?.emberSize, viewer: v.o?.viewer } });
+        for (const [h, v] of Object.entries(alt)) neu[h] = leseGlut({ ...v, o: { ...o, style: v.o?.style, color: v.o?.color, emberColor: v.o?.emberColor, size: v.o?.size, emberSize: v.o?.emberSize, viewer: v.o?.viewer } });
         Data.save(meta.slug, 'ember', neu);
         alle = neu;
       },
@@ -10911,8 +10920,12 @@ input.DynamicBackgrounds-numField:focus-visible {
     const wahl = () => constants.settings?.ember || bereinigeGlut();
     const moeglich = () => wahl().enabled && !prefersReducedMotion() && glutDaten.hatWelche();
     function werte(o = {}) {
-      const e = wahl(), f = o.color ?? (e.color === 'custom' ? e.custom : e.color);
-      return { staerke: e.strength / 100, werte: { abstand: o.interval ?? e.interval, verweilen: o.linger ?? e.linger, verteilen: (o.spread ?? e.spread) / 100, farbe: f === 'white' ? [1, 1, 1] : rauchTon(f === 'accent' ? getComputedStyle(document.documentElement).getPropertyValue('--db-accent-1') : f) } };
+      const e = wahl(), alle = e.color === 'custom' ? e.custom : e.color;
+      const ton = (f, natur) => f === 'natural' ? natur : f === 'white' ? [1, 1, 1] : rauchTon(f === 'accent' ? getComputedStyle(document.documentElement).getPropertyValue('--db-accent-1') : f);
+      return { staerke: e.strength / 100, werte: {
+        abstand: o.interval ?? e.interval, verweilen: o.linger ?? e.linger, verteilen: (o.spread ?? e.spread) / 100,
+        farbe: ton(o.color ?? alle, GLUT_NATUR.mund), farbeGlut: ton(o.emberColor ?? o.color ?? alle, GLUT_NATUR.glut)
+      } };
     }
     function setzeWerte() { if (eintrag) flaeche?.sende(werte(eintrag.o)); }
     function punkte() {
@@ -11014,7 +11027,7 @@ input.DynamicBackgrounds-numField:focus-visible {
      Kontextmenue aufgeht und ueber allem liegt. Er zeigt ein Bild, deshalb schliesst ihn das
      Verbergen. */
   const emberEditor = function () {
-    let offen = null, zuletzt = { style: 'blow' };   // zuletzt: ein neues Bild beginnt so, wie das letzte gespeichert wurde
+    let offen = null, zuletzt = { style: 'blow', color: 'natural', emberColor: 'natural' };   // zuletzt: ein neues Bild beginnt so, wie das letzte gespeichert wurde
     const TEXT = {
       g: 'Click the ember, the glowing tip of the cigarette. Or choose "Exhale only" if there is none.',
       e: 'Where does its smoke rise to? Click there, or choose "Straight up".',
@@ -11053,7 +11066,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       const seite = () => (bild.naturalWidth || 16) / (bild.naturalHeight || 9);
       let flaeche = null;
       function masse() {
-        const s = seite(), b = Math.min(window.innerWidth * 0.94, window.innerHeight * 0.55 * s);
+        const s = seite(), b = Math.min(window.innerWidth * 0.94, window.innerHeight * 0.53 * s);
         buehne.style.width = Math.round(b) + 'px'; buehne.style.height = Math.round(b / s) + 'px';
         flaeche?.sende({ b: Math.max(1, Math.round(b)), h: Math.max(1, Math.round(b / s)) });
       }
@@ -11091,6 +11104,25 @@ input.DynamicBackgrounds-numField:focus-visible {
           z.append(el('span', 'emberLabel', g.name), r, zahl);
           ort.append(z);
         };
+        // Rauch vermischt sich im Bild, deshalb gilt eine Farbe immer fuer alle Figuren; Glut und Gepustetes haben je eine.
+        const farben = (ort, vor, k) => {
+          const f = el('div', 'emberGroup wide'), an = o.optionen[k];
+          f.append(el('span', 'emberLabel', 'Color'));
+          taster(f, k === 'emberColor' ? 'Like exhale' : 'Settings', !an, () => stelle(k, null));
+          for (const [w, name] of [['natural', 'Natural'], ['white', 'White'], ['accent', 'Image color']]) taster(f, name, an === w, () => stelle(k, w));
+          for (const [hex, name] of Object.entries(GLUT_FARBEN)) {
+            const b = el('button', 'emberSwatch'); b.type = 'button'; b.title = name; b.style.background = hex;
+            b.setAttribute('aria-label', vor + name); b.setAttribute('aria-pressed', String(an === hex));
+            b.addEventListener('click', () => stelle(k, hex), { signal }); f.append(b);
+          }
+          const eigene = el('input', 'colorField'); eigene.type = 'color'; eigene.title = 'Your own color'; eigene.setAttribute('aria-label', vor + 'Your own color');
+          eigene.value = /^#/.test(an || '') ? an : e.custom;
+          // Beim Ziehen im Farbwaehler nicht neu bauen, sonst schliesst er sich.
+          eigene.addEventListener('input', () => { o.optionen[k] = eigene.value; wirke(); }, { signal });
+          eigene.addEventListener('change', () => stelle(k, eigene.value), { signal });
+          f.append(eigene);
+          ort.append(f);
+        };
         pult.replaceChildren();
         const teile = o.liste.flatMap((p, i) => [...(p.m ? [[i, 'mund', 'Exhale']] : []), ...(p.g ? [[i, 'glut', 'Ember']] : [])]);
         if (teile.length > 1) {
@@ -11109,6 +11141,7 @@ input.DynamicBackgrounds-numField:focus-visible {
             taster(kopf, 'Drift', !blow, () => stelle('style', 'drift'));
           }
           for (const [k, g] of Object.entries(GLUT_FIGUR)) if (g.teil === teil && (!g.blow || blow)) regler(reihen, name + ' ', k, g);
+          if (!o.wahl) farben(reihen, name + ' ', teil === 'mund' ? 'color' : 'emberColor');
           if (o.wahl) taster(kopf, 'Same as all', false, () => {
             const p = o.liste[o.wahl.i], rest = Object.fromEntries(Object.entries(p.o || {}).filter(([k]) => teilVon(k) !== teil));
             if (Object.keys(rest).length) p.o = rest; else delete p.o;
@@ -11118,23 +11151,6 @@ input.DynamicBackgrounds-numField:focus-visible {
         if (o.wahl) return;
         const { kopf, reihen } = karte('Whole image');
         for (const [k, g] of Object.entries(GLUT_BILD)) regler(reihen, '', k, g);
-        const f = el('div', 'emberGroup wide');
-        f.append(el('span', 'emberLabel', 'Color'));
-        taster(f, 'Settings', !o.optionen.color, () => stelle('color', null));
-        taster(f, 'White', o.optionen.color === 'white', () => stelle('color', 'white'));
-        taster(f, 'Image color', o.optionen.color === 'accent', () => stelle('color', 'accent'));
-        for (const [hex, name] of Object.entries(GLUT_FARBEN)) {
-          const k = el('button', 'emberSwatch'); k.type = 'button'; k.title = name; k.style.background = hex;
-          k.setAttribute('aria-label', name); k.setAttribute('aria-pressed', String(o.optionen.color === hex));
-          k.addEventListener('click', () => stelle('color', hex), { signal }); f.append(k);
-        }
-        const eigene = el('input', 'colorField'); eigene.type = 'color'; eigene.title = 'Your own color'; eigene.setAttribute('aria-label', 'Your own color');
-        eigene.value = /^#/.test(o.optionen.color || '') ? o.optionen.color : e.custom;
-        // Beim Ziehen im Farbwaehler nicht neu bauen, sonst schliesst er sich.
-        eigene.addEventListener('input', () => { o.optionen.color = eigene.value; wirke(); }, { signal });
-        eigene.addEventListener('change', () => stelle('color', eigene.value), { signal });
-        f.append(eigene);
-        reihen.append(f);
         taster(kopf, 'Reset look', false, () => { o.optionen = { style: o.optionen.style || 'drift' }; for (const p of o.liste) delete p.o; baueOptionen(); wirke(); });
         // Die Rueckfrage steckt im Knopf: Discords Fenster laegen hinter dem Editor.
         taster(kopf, o.sicher ? 'Sure? Click again' : 'Sliders for all images', false, () => {
