@@ -80,7 +80,8 @@ major release.
   rises to, the lips, and how far the smoke is blown: the breath slows down there
   and billows into a cloud. "Straight up", "Ember only" and "Exhale only" skip
   steps. An image can have up to eight smokers, each with its own size and look.
-  Marks can be dragged, and a click on one adjusts or removes only that smoker.
+  Marks can be dragged, and a click on one adjusts or removes only that ember
+  or exhale.
   Smoke can be blown out or just drift from the lips, to the side or toward the
   viewer. It rises because it is warm, cools down, hangs in the air and slowly
   spreads over the image; only a breath moves it. It clears away when the image
