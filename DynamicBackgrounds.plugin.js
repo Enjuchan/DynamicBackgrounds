@@ -686,11 +686,11 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
      liegt viel Rauch hintereinander, dort leuchten die Linien von selbst. */
   const FAHNE = 96, FL = 300, FQ = 64;
   const fahne = (() => {
-    const p = gl.createProgram(), vtext = '#version 300 es\nprecision highp float;uniform vec4 K[96];uniform vec4 w;uniform vec3 v;uniform float s;out float G,A,D;vec4 k(int i){return K[clamp(i,0,95)];}vec3 F(float y,float g){int i=int(floor(y));float f=y-float(i);vec4 p0=k(i-1),p1=k(i),p2=k(i+1),p3=k(i+2);vec3 P=.5*(2.*p1+(p2-p0)*f+(2.*p0-5.*p1+4.*p2-p3)*f*f+(3.*p1-p0-3.*p2+p3)*f*f*f).xyz;vec2 d=((p2-p0).xy*(1.-f)+(p3-p1).xy*f)*vec2(s,1.);d=length(d)>1e-6?normalize(d):vec2(0.,1.);vec2 o=vec2(d.y,-d.x);float a=max(v.x-P.z,0.),t=P.z*v.z+w.z,m=smoothstep(.0,2.4,a),W=w.x*(1.+a*1.5)+w.y*a*(.35+.65*min(a,3.)/3.);float S=sin(t*2.1+g*2.2)*.46+sin(t*3.7+g*3.9+1.7)*.3+sin(t*6.1-g*5.3+.6)*.17*m+sin(t*9.7+g*7.1+2.2)*.04*m;float H=sin(t*2.9+g*2.7+4.)*.5+sin(t*5.3-g*4.6+.9)*.3+sin(t*8.3+g*6.4)*.16*m;return vec3(P.xy*vec2(s,1.)+o*W*mix(g*.9,S+g*.32,m)+d*W*H*.85*m*m,P.z);}void main(){int c=gl_VertexID/6,n=gl_VertexID-c*6,a=c/64,b=c-a*64;int da=(n==1||n==2||n==4)?1:0,db=(n==2||n==4||n==5)?1:0;float y=float(a+da)/300.*v.y,g=float(b+db)/32.-1.;vec3 X=F(y,g),g1=F(y,g+.025),g0=F(y,g-.025),y1=F(y+.3,g),y0=F(max(y-.3,0.),g);vec2 dg=(g1-g0).xy/.05,dt=(y1-y0).xy/max(y0.z-y1.z,.012);D=1./(abs(dg.x*dt.y-dg.y*dt.x)+.0008+.0034*smoothstep(.1,3.,v.x-X.z));A=max(v.x-X.z,0.);G=g;gl_Position=vec4(X.xy*vec2(1./s,1.)*2.-1.,0.,1.);}';
+    const p = gl.createProgram(), vtext = '#version 300 es\nprecision highp float;uniform vec4 K[96];uniform vec4 w,h;uniform vec3 v;uniform float s;out float G,A,D;vec4 k(int i){return K[clamp(i,0,95)];}vec3 F(float y,float g){int i=int(floor(y));float f=y-float(i);vec4 p0=k(i-1),p1=k(i),p2=k(i+1),p3=k(i+2);vec4 P=.5*(2.*p1+(p2-p0)*f+(2.*p0-5.*p1+4.*p2-p3)*f*f+(3.*p1-p0-3.*p2+p3)*f*f*f);vec2 d=((p2-p0).xy*(1.-f)+(p3-p1).xy*f)*vec2(s,1.);d=length(d)>1e-6?normalize(d):vec2(0.,1.);vec2 o=vec2(d.y,-d.x);float a=max(v.x-P.z,0.),t=P.z*v.z+w.z,m=smoothstep(.0,w.w,a),W=max(P.w,.0004);float S=sin(t*2.1+g*2.2)*.46+sin(t*3.7+g*3.9+1.7)*.3+sin(t*6.1-g*5.3+.6)*.17*m+sin(t*9.7+g*7.1+2.2)*.04*m;float H=sin(t*2.9+g*2.7+4.)*.5+sin(t*5.3-g*4.6+.9)*.3+sin(t*8.3+g*6.4)*.16*m;return vec3(P.xy*vec2(s,1.)+o*W*mix(g*.9,S+g*.32,m)+d*W*H*.85*m*m,P.z);}void main(){int c=gl_VertexID/6,n=gl_VertexID-c*6,N=int(h.y),a=c/N,b=c-a*N;int da=(n==1||n==2||n==4)?1:0,db=(n==2||n==4||n==5)?1:0;float y=float(a+da)/h.x*v.y,g=float(b+db)/h.y*2.-1.;vec3 X=F(y,g),g1=F(y,g+.025),g0=F(y,g-.025),y1=F(y+.3,g),y0=F(max(y-.3,0.),g);vec2 dg=(g1-g0).xy/.05,dt=(y1-y0).xy/max(y0.z-y1.z,.012);D=1./(abs(dg.x*dt.y-dg.y*dt.x)+w.x+w.y*smoothstep(.1,3.,v.x-X.z));A=max(v.x-X.z,0.);if(h.w>0.){float E=(X.z-h.z)/h.w;D*=E<=0.||E>=1.?0.:smoothstep(0.,.06,E)*(1.-.25*E)*(1.-smoothstep(.6,1.,E));}G=g;gl_Position=vec4(X.xy*vec2(1./s,1.)*2.-1.,0.,1.);}';
     const ftext = '#version 300 es\nprecision highp float;in float G,A,D;out vec4 o;uniform vec3 n,u;void main(){float d=D*u.y*smoothstep(0.,.3,1.-G*G)*(1.-smoothstep(.33*u.x,u.x,A))*smoothstep(0.,.05,A);float a=clamp(1.-exp(-d),0.,.85)*u.z;vec3 C=mix(vec3(.76,.8,.87),vec3(1.),clamp(.2+d*.9,0.,1.))*n;o=vec4(C*a,a);}';
     gl.attachShader(p, shader(gl.VERTEX_SHADER, vtext)); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, ftext)); gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
-    return { p, ort: ortVon(p, ['K', 'w', 'v', 's', 'n', 'u']) };
+    return { p, ort: ortVon(p, ['K', 'w', 'h', 'v', 's', 'n', 'u']) };
   })();
   const N = 'vec2 g2(vec2 p){float n=sin(dot(p,vec2(127.1,311.7)))*43758.5453;float w=fract(n)*6.2832+z*(.6+fract(n*7.3)*1.2);return vec2(cos(w),sin(w));}float N(vec2 p){vec2 i=floor(p),q=fract(p),w=q*q*q*(q*(q*6.-15.)+10.);return mix(mix(dot(g2(i),q),dot(g2(i+vec2(1.,0.)),q-vec2(1.,0.)),w.x),mix(dot(g2(i+vec2(0.,1.)),q-vec2(0.,1.)),dot(g2(i+vec2(1.,1.)),q-vec2(1.,1.)),w.x),w.y);}';
   const K = N + 'vec2 K(vec2 p){float e=.05;return vec2(N(p+vec2(0.,e))-N(p-vec2(0.,e)),N(p-vec2(e,0.))-N(p+vec2(e,0.)))/(2.*e);}';
@@ -815,7 +815,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
   function runde(q) {
     const e = q.e, t = uhr - e.beginn;
     if (q.mx == null || t < Math.max(abstand * (e.warte ?? 1), ZUG + HALTEN + atemDauer(q, e) + 0.5)) return;
-    e.beginn = uhr; e.warte = zufall(0.75, 1.25); e.kraft = zufall(0.85, 1.1); e.lang = zufall(0.85, 1.15); e.weit = 0;
+    e.beginn = uhr; e.runde++; e.warte = zufall(0.75, 1.25); e.kraft = zufall(0.85, 1.1); e.lang = zufall(0.85, 1.15); e.weit = 0;
   }
   /** Luft, die gerade gepustet wird, an einer Stelle: Sie nimmt die Fahnen mit. */
   function wind(x, y) {
@@ -864,17 +864,57 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     const e = q.e, n = e.marken.length;
     if (n < 2) return;
     const K = new Float32Array(FAHNE * 4), b = fahnenBreite(q);
-    K.set([q.gx, q.gy, uhr, 0]);
-    for (let i = 0; i < FAHNE - 1; i++) { const m = e.marken[Math.min(i, n - 1)]; K.set([m.x, m.y, m.t, 0], (i + 1) * 4); }
+    const breit = a => b[0] * (1 + a * 1.5) + b[1] * a * (0.35 + 0.65 * Math.min(a, 3) / 3);
+    K.set([q.gx, q.gy, uhr, b[0]]);
+    for (let i = 0; i < FAHNE - 1; i++) { const m = e.marken[Math.min(i, n - 1)]; K.set([m.x, m.y, m.t, breit(uhr - m.t)], (i + 1) * 4); }
     gl.useProgram(fahne.p);
     gl.bindFramebuffer(gl.FRAMEBUFFER, glatt.fb); gl.viewport(0, 0, wo.b, wo.h);
     gl.uniform4fv(fahne.ort.K, K); gl.uniform1f(fahne.ort.s, seite); gl.uniform3f(fahne.ort.n, ...farbeGlut);
     const m = Math.pow(q.rauch ?? 1, 0.7) * 0.0029 * Math.pow(q.glutGroesse ?? q.groesse ?? 1, 1.2);
     for (const [z, k] of [[0, 1], [37.7, 0.7]]) {
-      gl.uniform4f(fahne.ort.w, b[0], b[1] * (z ? 0.8 : 1), (e.saat + z) % 100, 0);
+      gl.uniform4f(fahne.ort.w, 0.0008, 0.0034, (e.saat + z) % 100, 2.4);
+      gl.uniform4f(fahne.ort.h, FL, FQ, 0, 0);
       gl.uniform3f(fahne.ort.v, uhr, Math.min(n, FAHNE - 1), e.tempo);
       gl.uniform3f(fahne.ort.u, fahnenZeit(), m * k, staerke * Math.min(1, glueh * 1.5));
       gl.drawArrays(gl.TRIANGLES, 0, FL * FQ * 6);
+    }
+  }
+  /* ATEM: Gepusteter Rauch ist ein Buendel solcher Flaechen, die zusammen aus dem Mund kommen, sich
+     auffaechern und uebereinander falten. Wo eine Stelle ist, folgt allein daraus, wann sie den Mund
+     verliess: schnell hinaus, gebremst bis zum Ziel, dort quellend und langsam steigend. */
+  const ATEM = 11, AL = 130, AQ = 30, Ka = new Float32Array(FAHNE * 4);
+  function atemZeichne(q) {
+    const e = q.e, l = q.lage;
+    if (q.mx == null || !l || l.a <= 0) return;
+    const T = atemDauer(q, e), zeit = l.a * T, lebt = (q.quillt ? 6.5 : 4.4) * (0.55 + 0.45 * Math.min(2, fahnenZeit() / 5.7));
+    if (zeit > T + lebt) return;
+    const g = q.groesse ?? 1, zu = q.quillt ? 0 : q.zu ?? 0, weg = Math.hypot(q.dx, q.dy) || 1e-4, rx = q.dx / weg, ry = q.dy / weg, breite = q.breite ?? 1, wolke = q.wolke ?? 1;
+    const L = q.quillt ? Math.max(0.05, weg) : Math.max(0.04, weg * e.kraft), brems = q.quillt ? 1.7 : 0.4 + 0.15 * L, mund = (q.quillt ? 0.017 * breite : 0.0065 * Math.sqrt(breite)) * g, beginn = uhr - zeit, von = Math.max(0, uhr - beginn - T);
+    gl.useProgram(fahne.p);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, glatt.fb); gl.viewport(0, 0, wo.b, wo.h);
+    gl.uniform1f(fahne.ort.s, seite); gl.uniform3f(fahne.ort.n, ...farbe);
+    for (let j = 0; j < ATEM; j++) {
+      const u = ATEM > 1 ? j / (ATEM - 1) * 2 - 1 : 0, z = e.saat + e.runde * 7.3 + j * 12.9, w0 = u * (q.quillt ? 0.16 : 0.15 * breite + 0.35 * zu) + 0.05 * Math.sin(z), zx = Math.cos(z * 2.4), zy = Math.sin(z * 2.4);
+      const bis = Math.min(lebt, zeit);
+      if (bis <= von) continue;
+      for (let i = 0; i < FAHNE; i++) {
+        const a = von + (bis - von) * i / (FAHNE - 1), t = zeit - a, h = a / lebt;
+        const s = q.quillt ? L * (1 - Math.exp(-a / brems)) : L * (1.2 * a / (a + brems) + 0.045 * a), f = Math.min(1, s / L);
+        // Wirbel, die mit dem Strahl groesser werden; ihr Muster haengt an der Zeit des Ausatmens und dreht sich langsam weiter.
+        const B = mund + (q.quillt ? 0.16 : 0.15) * s * Math.sqrt(breite) + wolke * (0.02 * g + 0.1 * L) * h * 2.1, k = B * Math.min(1, f * 1.6);
+        const quer = k * (0.8 * Math.sin(t * 2.3 + z + a * 0.8) + 0.42 * Math.sin(t * 4.3 + z * 1.7 - a * 1.1) + 0.14 * Math.sin(t * 8.1 + z * 2.3 + a * 1.6)), laengs = k * (0.6 * Math.sin(t * 2.9 + z * 1.3 + a) + 0.3 * Math.sin(t * 5.1 + z * 0.7 - a * 1.1));
+        const w = w0 * (0.35 + 0.65 * f) + 0.04 * Math.sin(uhr * 1.7 + e.saat - a), cw = Math.cos(w), sw = Math.sin(w), tief = 1 / Math.max(0.14, 1 - 0.88 * zu * (1 - Math.pow(1 - h, 1.8)));
+        const sx = rx * cw - ry * sw, sy = rx * sw + ry * cw, v0 = u * mund * (q.quillt ? 0.8 * (0.45 + 0.55 * weich(0, 0.45, a)) : 0.6);
+        let x = sx * (s * (1 - 0.55 * zu) + laengs) - ry * (quer + v0), y = sy * (s * (1 - 0.55 * zu) + laengs) + rx * (quer + v0);
+        x = (x + zx * zu * 0.05 * f) * tief; y = (y + zy * zu * 0.05 * f) * tief + (q.quillt ? 0.022 : 0.009) * g * a * a * (1 - zu);
+        Ka[i * 4] = q.mx + x / seite; Ka[i * 4 + 1] = q.my + y; Ka[i * 4 + 2] = uhr - a; Ka[i * 4 + 3] = (mund * 0.7 * (q.quillt ? 0.25 + 0.75 * weich(0, 0.45, a) : 1) + (B - mund) * 0.62) * tief;
+      }
+      gl.uniform4fv(fahne.ort.K, Ka);
+      gl.uniform4f(fahne.ort.w, 0.0014, 0.02, z % 100, q.quillt ? 1.3 : 0.55);
+      gl.uniform4f(fahne.ort.h, AL, AQ, beginn, T);
+      gl.uniform3f(fahne.ort.v, uhr, FAHNE - 1, q.quillt ? 0.8 : 1.25);
+      gl.uniform3f(fahne.ort.u, lebt, (q.quillt ? 0.0022 : 0.0041) * (q.menge ?? 1) * Math.sqrt(g) * (1 - 0.2 * Math.abs(u)), staerke * Math.min(1, glueh * 2) * (1 - 0.35 * zu));
+      gl.drawArrays(gl.TRIANGLES, 0, AL * AQ * 6);
     }
   }
   /* Drift: Der Rauch quillt langsam als breites Band aus dem Mund und zieht bis zum zweiten
@@ -995,15 +1035,15 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     const stroeme = punkte.map(strom).filter(Boolean);
-    if (stroeme.length || punkte.some(q => q.gx != null || q.e.wolken.length)) {
+    if (punkte.length) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, glatt.fb); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
-      for (const q of punkte) if (q.gx != null) fahneZeichne(q);
+      for (const q of punkte) { if (q.gx != null) fahneZeichne(q); atemZeichne(q); }
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, glatt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, wo.fb);
       gl.blitFramebuffer(0, 0, wo.b, wo.h, 0, 0, wo.b, wo.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-      for (const w of stroeme) male(P.strom, wo, di, null, { ...w, n: [w.n[0], w.n[1] * staerke * Math.min(1, glueh * 2), w.n[2]], i: farbe });
+      for (const w of stroeme) male(P.strom, wo, di, null, { ...w, n: [w.n[0], w.n[1] * 0.5 * staerke * Math.min(1, glueh * 2), w.n[2]], i: farbe });
       for (const q of punkte) if (q.mx != null) wolken(q, (w, a, o) => {
         const zu = q.zu ?? 0, blende = weich(0, w.mund ? 0.12 : 0.05, a) * (1 - weich(w.mund ? 0.3 : 0.5, 1, a));
-        drauf(P.wolke, wo, { m: [o.x, o.y, o.r * 1.5], v: [w.saat, ...farbe], n: o.n, k: staerke * Math.min(1, (w.mund ? 0.3 : 0.44 + 0.16 * zu) * w.k) * Math.max(zu, weich(0.2, 0.62, o.bahn)) * blende / Math.pow(o.tief, 0.45) * Math.min(1, glueh * 2), z: uhr * 0.8 });
+        drauf(P.wolke, wo, { m: [o.x, o.y, o.r * 1.5], v: [w.saat, ...farbe], n: o.n, k: staerke * Math.min(1, (w.mund ? 0.1 : 0.13 + 0.2 * zu) * w.k) * Math.max(zu, weich(0.2, 0.62, o.bahn)) * blende / Math.pow(o.tief, 0.45) * Math.min(1, glueh * 2), z: uhr * 0.8 });
       });
       male(P.ueber, null, wo, null);
     }
