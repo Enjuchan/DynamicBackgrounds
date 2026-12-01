@@ -77,8 +77,8 @@ major release.
   even a listener.
 - **Ember and smoke.** Lets the cigarette in an image glow and smoke. Right-click
   an image, choose "Place ember and smoke" and click the ember, where its smoke
-  rises to, the lips, and how far the smoke is blown: the breath slows down there
-  and billows into a cloud. "Straight up", "Ember only" and "Exhale only" skip
+  rises to, the lips, and how strong the breath is: the stream holds together up
+  to that point, then it fans out and moves on. "Straight up", "Ember only" and "Exhale only" skip
   steps. An image can have up to eight smokers, each with its own size and look.
   Marks can be dragged, and a click on one adjusts or removes only that ember
   or exhale.
