@@ -686,7 +686,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
      liegt viel Rauch hintereinander, dort leuchten die Linien von selbst. */
   const FAHNE = 96, FL = 300, FQ = 64;
   const fahne = (() => {
-    const p = gl.createProgram(), vtext = '#version 300 es\nprecision highp float;uniform vec4 K[96];uniform vec4 w,h;uniform vec3 v;uniform float s;out float G,A,D;vec4 k(int i){return K[clamp(i,0,95)];}vec3 F(float y,float g){int i=int(floor(y));float f=y-float(i);vec4 p0=k(i-1),p1=k(i),p2=k(i+1),p3=k(i+2);vec4 P=.5*(2.*p1+(p2-p0)*f+(2.*p0-5.*p1+4.*p2-p3)*f*f+(3.*p1-p0-3.*p2+p3)*f*f*f);vec2 d=((p2-p0).xy*(1.-f)+(p3-p1).xy*f)*vec2(s,1.);d=length(d)>1e-6?normalize(d):vec2(0.,1.);vec2 o=vec2(d.y,-d.x);float a=max(v.x-P.z,0.),t=P.z*v.z+w.z,m=smoothstep(.0,w.w,a),W=max(P.w,.0004);float S=sin(t*2.1+g*2.2)*.46+sin(t*3.7+g*3.9+1.7)*.3+sin(t*6.1-g*5.3+.6)*.17*m+sin(t*9.7+g*7.1+2.2)*.04*m;float H=sin(t*2.9+g*2.7+4.)*.5+sin(t*5.3-g*4.6+.9)*.3+sin(t*8.3+g*6.4)*.16*m;return vec3(P.xy*vec2(s,1.)+o*W*mix(g*.9,S+g*.32,m)+d*W*H*.85*m*m,P.z);}void main(){int c=gl_VertexID/6,n=gl_VertexID-c*6,N=int(h.y),a=c/N,b=c-a*N;int da=(n==1||n==2||n==4)?1:0,db=(n==2||n==4||n==5)?1:0;float y=float(a+da)/h.x*v.y,g=float(b+db)/h.y*2.-1.;vec3 X=F(y,g),g1=F(y,g+.025),g0=F(y,g-.025),y1=F(y+.3,g),y0=F(max(y-.3,0.),g);vec2 dg=(g1-g0).xy/.05,dt=(y1-y0).xy/max(y0.z-y1.z,.012);D=1./(abs(dg.x*dt.y-dg.y*dt.x)+w.x+w.y*smoothstep(.1,3.,v.x-X.z));A=max(v.x-X.z,0.);if(h.w>0.){float E=(X.z-h.z)/h.w;D*=E<=0.||E>=1.?0.:smoothstep(0.,.06,E)*(1.-.25*E)*(1.-smoothstep(.6,1.,E));}G=g;gl_Position=vec4(X.xy*vec2(1./s,1.)*2.-1.,0.,1.);}';
+    const p = gl.createProgram(), vtext = '#version 300 es\nprecision highp float;uniform vec4 K[96];uniform vec4 w,h;uniform vec3 v;uniform float s;out float G,A,D;vec4 k(int i){return K[clamp(i,0,95)];}vec3 F(float y,float g){int i=int(floor(y));float f=y-float(i);vec4 p0=k(i-1),p1=k(i),p2=k(i+1),p3=k(i+2);vec4 P=.5*(2.*p1+(p2-p0)*f+(2.*p0-5.*p1+4.*p2-p3)*f*f+(3.*p1-p0-3.*p2+p3)*f*f*f);vec2 d=((p2-p0).xy*(1.-f)+(p3-p1).xy*f)*vec2(s,1.);d=length(d)>1e-6?normalize(d):vec2(0.,1.);vec2 o=vec2(d.y,-d.x);float a=max(v.x-P.z,0.),t=P.z*v.z+w.z,m=smoothstep(.0,w.w,a),W=max(P.w,.0004);float S=sin(t*2.1+g*2.2)*.46+sin(t*3.7+g*3.9+1.7)*.3+sin(t*6.1-g*5.3+.6)*.17*m+sin(t*9.7+g*7.1+2.2)*.04*m;float H=sin(t*2.9+g*2.7+4.)*.5+sin(t*5.3-g*4.6+.9)*.3+sin(t*8.3+g*6.4)*.16*m;vec2 X=P.xy*vec2(s,1.)+o*W*mix(g*.9,S+g*.32,m)+d*W*H*.85*m*m;X=max(X,-X*.55);vec2 e=vec2(s,1.)-X;e=max(e,-e*.55);return vec3(vec2(s,1.)-e,P.z);}void main(){int c=gl_VertexID/6,n=gl_VertexID-c*6,N=int(h.y),a=c/N,b=c-a*N;int da=(n==1||n==2||n==4)?1:0,db=(n==2||n==4||n==5)?1:0;float y=float(a+da)/h.x*v.y,g=float(b+db)/h.y*2.-1.;vec3 X=F(y,g),g1=F(y,g+.025),g0=F(y,g-.025),y1=F(y+.3,g),y0=F(max(y-.3,0.),g);vec2 dg=(g1-g0).xy/.05,dt=(y1-y0).xy/max(y0.z-y1.z,.012);D=1./(abs(dg.x*dt.y-dg.y*dt.x)+w.x+w.y*smoothstep(.1,3.,v.x-X.z));A=max(v.x-X.z,0.);if(h.w>0.){float E=(X.z-h.z)/h.w;D*=E<=0.||E>=1.?0.:smoothstep(0.,.06,E)*(1.-.25*E)*(1.-smoothstep(.6,1.,E));}G=g;gl_Position=vec4(X.xy*vec2(1./s,1.)*2.-1.,0.,1.);}';
     const ftext = '#version 300 es\nprecision highp float;in float G,A,D;out vec4 o;uniform vec3 n,u;void main(){float d=D*u.y*smoothstep(0.,.3,1.-G*G)*(1.-smoothstep(.33*u.x,u.x,A))*smoothstep(0.,.05,A);float a=clamp(1.-exp(-d),0.,.85)*u.z;vec3 C=mix(vec3(.76,.8,.87),vec3(1.),clamp(.2+d*.9,0.,1.))*n;o=vec4(C*a,a);}';
     gl.attachShader(p, shader(gl.VERTEX_SHADER, vtext)); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, ftext)); gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
@@ -822,6 +822,22 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
      L ist die Kraft, nicht das Ende. */
   const atemTempo = L => 0.32 + 1.5 * L;
   function atemWeg(L, a) { const kern = L / atemTempo(L); return a < kern ? a / kern * L : L * Math.pow(1 + 2 * (a - kern) / kern, 0.42); }
+  /* RAND: Wer ueber den Rand hinaus kaeme, staut sich davor, laeuft an ihm entlang und rollt ein
+     Stueck zurueck. Gerechnet wird ungestoert weiter, umgelenkt erst beim Zeichnen; seit sagt, zu
+     welcher Seite. x und y in Hoehen. */
+  function rand(x, y, seit) {
+    const enge = 0.05;
+    for (let i = 0; i < 2; i++) {
+      const l = enge - x, r = x - (seite - enge), u = enge - y, o = y - (1 - enge);
+      if (l > 0) { x = enge + 0.16 * (1 - Math.exp(-l * 1.1)) - 0.5 * enge * Math.exp(-l * 9) * Math.min(1, l * 20); y += seit * l * 0.75; }
+      else if (r > 0) { x = seite - enge - 0.16 * (1 - Math.exp(-r * 1.1)) + 0.5 * enge * Math.exp(-r * 9) * Math.min(1, r * 20); y += seit * r * 0.75; }
+      if (u > 0) { y = enge + 0.16 * (1 - Math.exp(-u * 1.1)) - 0.5 * enge * Math.exp(-u * 9) * Math.min(1, u * 20); x += seit * u * 0.75; }
+      else if (o > 0) { y = 1 - enge - 0.16 * (1 - Math.exp(-o * 1.1)) + 0.5 * enge * Math.exp(-o * 9) * Math.min(1, o * 20); x += seit * o * 0.75; }
+    }
+    return [Math.min(seite + 0.02, Math.max(-0.02, x)), Math.min(1.02, Math.max(-0.02, y))];
+  }
+  // Wohin die Marken einer Glut am Rand ausweichen, wechselt langsam, damit die Fahne zusammenhaengt.
+  const seitAb = (e, t) => Math.sin(t * 0.8 + e.saat) + 0.35 * Math.sin(t * 1.9 + e.saat * 2);
   /** Luft, die gerade gepustet wird, an einer Stelle: Sie nimmt die Fahnen mit. */
   function wind(x, y) {
     let wx = 0, wy = 0;
@@ -871,7 +887,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     const K = new Float32Array(FAHNE * 4), b = fahnenBreite(q);
     const breit = a => b[0] * (1 + a * 1.5) + b[1] * a * (0.35 + 0.65 * Math.min(a, 3) / 3);
     K.set([q.gx, q.gy, uhr, b[0]]);
-    for (let i = 0; i < FAHNE - 1; i++) { const m = e.marken[Math.min(i, n - 1)]; K.set([m.x, m.y, m.t, breit(uhr - m.t)], (i + 1) * 4); }
+    for (let i = 0; i < FAHNE - 1; i++) { const m = e.marken[Math.min(i, n - 1)], [x, y] = rand(m.x * seite, m.y, seitAb(e, m.t)); K.set([x / seite, y, m.t, breit(uhr - m.t)], (i + 1) * 4); }
     gl.useProgram(fahne.p);
     gl.bindFramebuffer(gl.FRAMEBUFFER, glatt.fb); gl.viewport(0, 0, wo.b, wo.h);
     gl.uniform4fv(fahne.ort.K, K); gl.uniform1f(fahne.ort.s, seite); gl.uniform3f(fahne.ort.n, ...farbeGlut);
@@ -921,7 +937,8 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
         const vor = s * (1 - zu) + zu * Math.min(s, L * 1.2) * 0.45;
         let x = sx * (vor + laengs) - ry * (quer + v0), y = sy * (vor + laengs) + rx * (quer + v0);
         x = (x + zx * zu * 0.05 * f) * tief; y = (y + zy * zu * 0.05 * f) * tief + (q.quillt ? 0.022 : 0.009) * g * a * a * (1 - zu);
-        Ka[i * 4] = q.mx + x / seite; Ka[i * 4 + 1] = q.my + y; Ka[i * 4 + 2] = uhr - a; Ka[i * 4 + 3] = (mund * 0.7 * (q.quillt ? 0.25 + 0.75 * weich(0, 0.45, a) : 1) + (B - mund) * 0.62) * tief;
+        [x, y] = rand(q.mx * seite + x, q.my + y, u * 1.3 + 0.35 * Math.sin(t * 2.1 + z));
+        Ka[i * 4] = x / seite; Ka[i * 4 + 1] = y; Ka[i * 4 + 2] = uhr - a; Ka[i * 4 + 3] = (mund * 0.7 * (q.quillt ? 0.25 + 0.75 * weich(0, 0.45, a) : 1) + (B - mund) * 0.62) * tief;
       }
       gl.uniform4fv(fahne.ort.K, Ka);
       gl.uniform4f(fahne.ort.w, 0.0014, 0.02, z % 100, q.quillt ? 1.3 : kern * 2.4 + 0.2);
@@ -983,7 +1000,8 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
       }
       const quer = w.s * eng * 0.5 * a;
       // Warme Luft: Am Ende steigt die Wolke ein wenig.
-      male_(w, a, { x: q.mx + (rx * vor - ry * quer) / seite, y: q.my + ry * vor + rx * quer + 0.025 * g * a * a, r: Math.max(0.005, (zu ? (1 - zu) * eng + zu * (0.012 + 0.075 * bahn * (q.wolke ?? 1)) * g * (0.6 + 0.4 * breite) : eng) * w.r * tief), tief, n: [rx, ry, 1 + 1.6 * (1 - zu) * Math.pow(1 - bahn, 1.2)], bahn });
+      const [wx, wy] = rand(q.mx * seite + rx * vor - ry * quer, q.my + ry * vor + rx * quer + 0.025 * g * a * a, w.s);
+      male_(w, a, { x: wx / seite, y: wy, r: Math.max(0.005, (zu ? (1 - zu) * eng + zu * (0.012 + 0.075 * bahn * (q.wolke ?? 1)) * g * (0.6 + 0.4 * breite) : eng) * w.r * tief), tief, n: [rx, ry, 1 + 1.6 * (1 - zu) * Math.pow(1 - bahn, 1.2)], bahn });
     }
   }
   /** Werte des Strahls einer Figur, solange noch Rauch unterwegs ist. */
@@ -1016,7 +1034,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
       for (const q of punkte) if (q.gx != null) for (const m of q.e.marken) {
         const a = uhr - m.t;
         const T = fahnenZeit();
-        if (a > 0.45 * T && a < T) { const [b, w] = fahnenBreite(q), r = (b * (1 + a * 1.5) + w * a) * 1.3 + 0.02 * verteilen; drauf(P.dunst, c.vorn, { m: [m.x, m.y, r], n: [0, 1, 1], k: 0.006 * Math.pow(m.k, 0.6) * dt * Math.min(1.5, q.glutGroesse ?? q.groesse ?? 1) }); }
+        if (a > 0.45 * T && a < T) { const [b, w] = fahnenBreite(q), r = (b * (1 + a * 1.5) + w * a) * 1.3 + 0.02 * verteilen; const [x, y] = rand(m.x * seite, m.y, seitAb(q.e, m.t)); drauf(P.dunst, c.vorn, { m: [x / seite, y, r], n: [0, 1, 1], k: 0.006 * Math.pow(m.k, 0.6) * dt * Math.min(1.5, q.glutGroesse ?? q.groesse ?? 1) }); }
       }
       for (const q of punkte) if (q.mx != null) wolken(q, (w, a, o) => {
         if (a > 0.5) drauf(P.fleck, c.vorn, { m: [o.x, o.y, o.r * 1.5], v: [w.saat, 0, 0, 0], n: o.n, k: 0.34 * w.k * (1 - 0.6 * (q.zu ?? 0)) * Math.sin(Math.PI * (a - 0.5) / 0.5) * dt / w.lebt, f: 0.12, z: uhr * 0.8 });
