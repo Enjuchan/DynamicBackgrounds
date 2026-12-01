@@ -298,7 +298,6 @@ const GLUT_GRENZEN = {
 const GLUT_BILD = {
   linger:   { ...GLUT_GRENZEN.linger, name: 'Smoke stays', suffix: ' s' },
   spread:   { ...GLUT_GRENZEN.spread, name: 'Smoke spreads', suffix: ' %' },
-  speed:    { ...GLUT_GRENZEN.speed, name: 'Smoke speed', suffix: ' %' },
   interval: { ...GLUT_GRENZEN.interval, name: 'Time between puffs', suffix: ' s' }
 };
 const GLUT_FIGUR = {
@@ -308,10 +307,12 @@ const GLUT_FIGUR = {
   width:      { min: 20, max: 300, standard: 100, name: 'Smoke width', suffix: ' %', feld: 'breite', teil: 'mund' },
   cloud:      { min: 0, max: 300, standard: 100, name: 'Cloud size', suffix: ' %', feld: 'wolke', teil: 'mund', blow: true },
   viewer:     { min: 0, max: 100, standard: 0, name: 'Toward viewer', suffix: ' %', feld: 'zu', teil: 'mund', blow: true },
+  speed:      { min: 10, max: 300, standard: 100, name: 'Smoke speed', suffix: ' %', feld: 'tempoMund', teil: 'mund' },
   emberSize:  { min: 10, max: 300, standard: 100, name: 'Size', suffix: ' %', feld: 'glutGroesse', teil: 'glut' },
   emberSmoke: { min: 0, max: 400, standard: 100, name: 'Smoke', suffix: ' %', feld: 'rauch', teil: 'glut' },
   emberRise:  { min: 10, max: 300, standard: 100, name: 'Rise', suffix: ' %', feld: 'steigen', teil: 'glut' },
   emberWidth: { min: 50, max: 400, standard: 100, name: 'Smoke width', suffix: ' %', feld: 'dicke', teil: 'glut' },
+  emberSpeed: { min: 10, max: 300, standard: 100, name: 'Smoke speed', suffix: ' %', feld: 'tempoGlut', teil: 'glut' },
   emberGlow:  { min: 0, max: 250, standard: 100, name: 'Glow', suffix: ' %', feld: 'licht', teil: 'glut' }
 };
 const GLUT_FARBEN = { '#ff6fb5': 'Pink', '#b98cff': 'Lilac', '#6f9dff': 'Blue', '#5fe3e8': 'Turquoise', '#7dffa0': 'Green', '#ffd166': 'Gold', '#ff8a4c': 'Orange', '#ff4d4d': 'Red' };
@@ -356,7 +357,8 @@ function glutAufFlaeche(eintrag, seite, x = 50, y = 50, pusten = true, takt = 18
     const g = glimmen && p.g ? um(p.g) : null, m = pusten && p.m ? um(p.m) : null;
     for (const [k, f] of Object.entries(GLUT_FIGUR)) if (o[k] != null && (f.teil === 'glut' ? g : m)) aus[f.feld] = o[k] / (f.teiler ?? 100);
     // Die Groesse gehoert zum Bild: Wird es beschnitten und damit groesser gezeigt, waechst alles mit.
-    // Wer der Glut keine eigene Groesse gibt, meint mit size beide.
+    // Wer der Glut keine eigene Groesse und kein eigenes Tempo gibt, meint mit size und speed beide.
+    if (g && o.emberSpeed == null && o.speed != null) aus.tempoGlut = o.speed / 100;
     aus.groesse = (o.size ?? 100) / 100 / vy;
     aus.glutGroesse = (o.emberSize ?? o.size ?? 100) / 100 / vy;
     if (g) {
@@ -799,42 +801,43 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
   const zufall = (a, b) => a + (b - a) * Math.random();
   // Hoeher schaukelt die Verstaerkung Zacken in Rastergroesse auf, fast so schnell wie die Stroemung selbst.
   const VERSTAERKEN = 0.6;
-  /* tempo verlangsamt oder beschleunigt den Rauch, nicht den Menschen: Die Rechnung laeuft in Rauchzeit,
-     deshalb werden Ziehen, Halten, Ausatmen, Pausen und Verweilen in sie umgerechnet. */
-  const ZUG = () => 2.1 * tempo, HALTEN = () => 1.1 * tempo;
+  /* Geatmet wird in echten Sekunden (uhrEcht). Der Rauch jeder Figur hat eigene Uhren, uG fuer die Glut
+     und uM fuer den Mund: tempo, tempoGlut und tempoMund verlangsamen den Rauch, nicht den Menschen. */
+  const ZUG = 2.1, HALTEN = 1.1;
   // Jede Figur hat ihren eigenen Zufall: Sonst flackern und steigen zwei Zigaretten im Gleichtakt.
   function eigen(q) {
-    return { saat: zufall(0, 1000), w1: zufall(0.5, 1), w2: zufall(1.3, 2.4), w3: zufall(3, 5.5), tempo: zufall(0.85, 1.15), beginn: uhr + q.ab * tempo, runde: 0, kraft: 1, lang: 1, weit: 0, wolken: [], naechste: 0, marken: [], naechsteMarke: 0, atem: [] };
+    return { saat: zufall(0, 1000), w1: zufall(0.5, 1), w2: zufall(1.3, 2.4), w3: zufall(3, 5.5), tempo: zufall(0.85, 1.15), beginn: uhrEcht + q.ab, uG: uhr, uM: uhr, runde: 0, kraft: 1, lang: 1, weit: 0, wolken: [], naechste: 0, marken: [], naechsteMarke: 0, atem: [] };
   }
-  const atemDauer = (q, e) => (q.dauer ?? 3.2) * e.lang * tempo;
+  const atemDauer = (q, e) => (q.dauer ?? 3.2) * e.lang;
   /** Wo im Atemzug: wie stark gezogen und wie stark gepustet wird (0 bis 1), a ist der Anteil des Pustens. */
   function lage(q) {
-    const e = q.e, t = uhr - e.beginn;
+    const e = q.e, t = uhrEcht - e.beginn;
     if (q.mx == null || t < 0) return { zug: 0, aus: 0, a: -1 };
-    const a = (t - ZUG() - HALTEN()) / atemDauer(q, e);
+    const a = (t - ZUG - HALTEN) / atemDauer(q, e);
     return {
-      zug: t < ZUG() + 0.7 * tempo ? weich(0, ZUG() * 0.6, t) * (1 - weich(ZUG() * 0.75, ZUG() + 0.7 * tempo, t)) : 0,
+      zug: t < ZUG + 0.7 ? weich(0, ZUG * 0.6, t) * (1 - weich(ZUG * 0.75, ZUG + 0.7, t)) : 0,
       // Schnell da, lange kraeftig, am Ende geht die Luft aus.
       aus: a > 0 && a < 1 ? weich(0, 0.07, a) * (1 - 0.22 * a) * (1 - weich(0.62, 1, a)) : 0, a
     };
   }
   function runde(q) {
-    const e = q.e, t = uhr - e.beginn;
-    if (q.mx == null || t < Math.max(abstand * tempo * (e.warte ?? 1), ZUG() + HALTEN() + atemDauer(q, e) + 1.2 * tempo)) return;
-    e.beginn = uhr; e.runde++; e.warte = zufall(0.75, 1.25); e.kraft = zufall(0.85, 1.1); e.lang = zufall(0.85, 1.15); e.weit = 0;
+    const e = q.e, t = uhrEcht - e.beginn;
+    if (q.mx == null || t < Math.max(abstand * (e.warte ?? 1), ZUG + HALTEN + atemDauer(q, e) + 1.2)) return;
+    e.beginn = uhrEcht; e.runde++; e.warte = zufall(0.75, 1.25); e.kraft = zufall(0.85, 1.1); e.lang = zufall(0.85, 1.15); e.weit = 0;
   }
   /* Wie weit gepusteter Rauch nach der Zeit a ist. Bis L (dem zweiten Punkt) haelt der Strahl
      zusammen und sein Tempo, dahinter wird er langsamer, wie er breiter wird, laeuft aber weiter:
      L ist die Kraft, nicht das Ende. */
   const atemTempo = L => 0.32 + 1.5 * L;
   function atemWeg(L, a) { const kern = L / atemTempo(L); return a < kern ? a / kern * L : L * Math.pow(1 + 2 * (a - kern) / kern, 0.42); }
+  const tM = q => q.tempoMund ?? 1, tG = q => q.tempoGlut ?? 1;
   /* RAND: Wer ueber den Rand hinaus kaeme, staut sich davor, laeuft an ihm entlang und rollt ein
      Stueck zurueck. Die Waende stehen etwas ausserhalb: Dort, wo er sich staut, liegen die Schleier eng
      und unruhig uebereinander, das soll man nicht sehen. Gerechnet wird ungestoert weiter, umgelenkt erst beim Zeichnen; seit sagt, zu
      welcher Seite. x und y in Hoehen. */
   function rand(x, y, seit) {
     // Weicher Knick statt einer Grenze: Faelle mit hartem Uebergang liessen die Schleier zittern.
-    const E = -0.13, w = 0.04, sp = d => d > 12 * w ? 0 : d < -12 * w ? -d : w * Math.log1p(Math.exp(-d / w)), zur = o => 0.3 * (1 - Math.exp(-o * 0.8));
+    const E = -0.28, w = 0.05, sp = d => d > 12 * w ? 0 : d < -12 * w ? -d : w * Math.log1p(Math.exp(-d / w)), zur = o => 0.3 * (1 - Math.exp(-o * 0.8));
     let l = sp(x - E), r = sp(seite - E - x), u = sp(y - E), o = sp(1 - E - y);
     x += l + zur(l) - r - zur(r); y += u + zur(u) - o - zur(o);
     x += seit * 0.7 * (u + o); y += seit * 0.7 * (l + r);
@@ -852,12 +855,12 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
       if (!l || l.aus <= 0.01) continue;
       const a = px * rx + py * ry, n = -px * ry + py * rx, zu = q.quillt ? 0 : q.zu ?? 0, g = q.groesse ?? 1;
       if (a > -0.02 && a < weg * 5) {
-        const aus = Math.max(0, a - weg), b = 0.02 * g + 0.05 * Math.max(0, a) + 0.2 * aus, U = (q.quillt ? 0.1 + 0.3 * weg : atemTempo(weg)) * l.aus * (1 - 0.75 * zu) / (1 + 1.6 * aus / weg), s = Math.exp(-n * n / (b * b));
+        const aus = Math.max(0, a - weg), b = 0.02 * g + 0.05 * Math.max(0, a) + 0.2 * aus, U = (q.quillt ? 0.1 + 0.3 * weg : atemTempo(weg)) * l.aus * tM(q) * (1 - 0.75 * zu) / (1 + 1.6 * aus / weg), s = Math.exp(-n * n / (b * b));
         wx += rx * U * s; wy += ry * U * s;
         // Neben dem Strahl weicht die Luft zur Seite.
         wx += -ry * n * U * s * 2; wy += rx * n * U * s * 2;
       }
-      if (zu > 0) { const d = Math.hypot(px, py) + 0.02, s = 0.5 * zu * l.aus * Math.exp(-d * d / 0.09); wx += px / d * s; wy += py / d * s; }
+      if (zu > 0) { const d = Math.hypot(px, py) + 0.02, s = 0.5 * zu * l.aus * tM(q) * Math.exp(-d * d / 0.09); wx += px / d * s; wy += py / d * s; }
     }
     return [wx, wy];
   }
@@ -866,20 +869,21 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
   function fahneStroemt(q, l) {
     const e = q.e, g = q.glutGroesse ?? q.groesse ?? 1, weg = Math.hypot(q.ex ?? 0, q.ey ?? 0), steigen = q.steigen ?? 1;
     const rx = weg > 0.004 ? q.ex / weg : 0, ry = weg > 0.004 ? q.ey / weg : 1, U = 0.17 * Math.sqrt(g) * steigen, trag = Math.min(1.6, Math.max(0.12, weg / U));
-    if (uhr >= e.naechsteMarke) {
-      e.naechsteMarke = Math.max(uhr, e.naechsteMarke + (fahnenZeit() + 0.4) / (FAHNE - 1));
-      const z = (uhr + e.saat) * e.tempo, w = 0.1 * Math.sin(z * e.w2) + 0.07 * Math.sin(z * e.w1 + 2);
-      e.marken.unshift({ x: q.gx, y: q.gy, t: uhr, vx: (rx * Math.cos(w) - ry * Math.sin(w)) * U, vy: (rx * Math.sin(w) + ry * Math.cos(w)) * U, k: (q.rauch ?? 1) * (1 - 0.6 * l.zug) });
+    if (e.uG >= e.naechsteMarke) {
+      e.naechsteMarke = Math.max(e.uG, e.naechsteMarke + (fahnenZeit() + 0.4) / (FAHNE - 1));
+      const z = (e.uG + e.saat) * e.tempo, w = 0.1 * Math.sin(z * e.w2) + 0.07 * Math.sin(z * e.w1 + 2);
+      e.marken.unshift({ x: q.gx, y: q.gy, t: e.uG, vx: (rx * Math.cos(w) - ry * Math.sin(w)) * U, vy: (rx * Math.sin(w) + ry * Math.cos(w)) * U, k: (q.rauch ?? 1) * (1 - 0.6 * l.zug) });
       if (e.marken.length > FAHNE - 1) e.marken.length = FAHNE - 1;
     }
+    const k = tG(q);
     for (const m of e.marken) {
-      const a = uhr - m.t, h = m.y * 5.2 - uhr * 0.7 * e.tempo + e.saat, stark = Math.min(1, a / 1.3) * 0.17 * Math.sqrt(g) * (0.45 + 0.55 * Math.sqrt(verteilen));
+      const a = e.uG - m.t, h = m.y * 5.2 - e.uG * 0.7 * e.tempo + e.saat, stark = Math.min(1, a / 1.3) * 0.17 * Math.sqrt(g) * (0.45 + 0.55 * Math.sqrt(verteilen));
       const quer = stark * (Math.sin(h * e.w1 * 1.6) * 0.65 + Math.sin(h * 1.7 + e.saat) * 0.5 + Math.sin(h * 2.4 + e.saat * 2) * 0.12);
-      const auf = U * (0.9 + 0.35 * Math.min(a, 1)) / (1 + 0.16 * a), [wx, wy] = wind(m.x, m.y), f = 1 - Math.exp(-dt / trag);
+      const auf = U * (0.9 + 0.35 * Math.min(a, 1)) / (1 + 0.16 * a), [wx, wy] = wind(m.x, m.y), f = 1 - Math.exp(-dt * k / trag);
       m.vx += (quer * 0.62 - m.vx) * f; m.vy += (auf - m.vy) * f;
       m.wx = (m.wx ?? 0) + (wx - (m.wx ?? 0)) * (1 - Math.exp(-dt / (Math.hypot(wx, wy) > Math.hypot(m.wx ?? 0, m.wy ?? 0) ? 0.06 : 0.7)));
       m.wy = (m.wy ?? 0) + (wy - (m.wy ?? 0)) * (1 - Math.exp(-dt / (Math.hypot(wx, wy) > Math.hypot(m.wx ?? 0, m.wy ?? 0) ? 0.06 : 0.7)));
-      m.x += (m.vx + m.wx) * dt / seite; m.y += (m.vy + m.wy) * dt;
+      m.x += (m.vx * k + m.wx) * dt / seite; m.y += (m.vy * k + m.wy) * dt;
     }
   }
   /** Wie lange eine Fahne sichtbar ist. Verweilen reicht von 3 bis 600 s, die Fahne von 2 bis 12 s, den Rest traegt der Dunst. */
@@ -891,20 +895,20 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     if (n < 2) return;
     const K = new Float32Array(FAHNE * 4), b = fahnenBreite(q);
     const weg = Math.hypot(q.ex ?? 0, q.ey ?? 0), rx = weg > 0.004 ? q.ex / weg : 0, ry = weg > 0.004 ? q.ey / weg : 1;
-    const breit = a => b[0] * (1 + a * 1.5) + b[1] * a * (0.35 + 0.65 * Math.min(a, 3) / 3), M = e.marken, alt = Math.min(uhr - M[n - 1].t, fahnenZeit());
+    const breit = a => b[0] * (1 + a * 1.5) + b[1] * a * (0.35 + 0.65 * Math.min(a, 3) / 3), M = e.marken, alt = Math.min(e.uG - M[n - 1].t, fahnenZeit());
     /* An festen Altern abgetastet, nicht an den Marken: Die ruecken bei jeder neuen um eins weiter, und
        mit ihnen ruckte die ganze Flaeche. */
-    const kopf = { x: q.gx, y: q.gy, t: uhr }, bei = i => i < 0 ? kopf : M[Math.min(i, n - 1)];
+    const kopf = { x: q.gx, y: q.gy, t: e.uG }, bei = i => i < 0 ? kopf : M[Math.min(i, n - 1)];
     let i = 0;
     for (let k = 0; k < FAHNE; k++) {
-      const t = uhr - alt * k / (FAHNE - 1);
+      const t = e.uG - alt * k / (FAHNE - 1);
       while (i < n && M[i].t > t) i++;
       const p0 = bei(i - 2), p1 = bei(i - 1), p2 = bei(i), p3 = bei(i + 1), d = p1.t - p2.t, f = d > 1e-5 ? Math.min(1, Math.max(0, (p1.t - t) / d)) : 0;
       // Steigungen nach der Zeit: Die Marken liegen nicht gleich weit auseinander.
       const s1 = p0.t - p2.t > 1e-5 ? d / (p0.t - p2.t) : 0, s2 = p1.t - p3.t > 1e-5 ? d / (p1.t - p3.t) : 0, f2 = f * f, f3 = f2 * f;
       const mische = (a, b1, c, e2) => (2 * f3 - 3 * f2 + 1) * b1 + (f3 - 2 * f2 + f) * (c - a) * s1 + (3 * f2 - 2 * f3) * c + (f3 - f2) * (e2 - b1) * s2;
       const [x, y] = rand(mische(p0.x, p1.x, p2.x, p3.x) * seite, mische(p0.y, p1.y, p2.y, p3.y), seitAb(e, t));
-      K[k * 4] = x / seite; K[k * 4 + 1] = y; K[k * 4 + 2] = t; K[k * 4 + 3] = breit(uhr - t);
+      K[k * 4] = x / seite; K[k * 4 + 1] = y; K[k * 4 + 2] = t; K[k * 4 + 3] = breit(e.uG - t);
     }
     gl.useProgram(fahne.p);
     gl.bindFramebuffer(gl.FRAMEBUFFER, glatt.fb); gl.viewport(0, 0, wo.b, wo.h);
@@ -914,7 +918,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
       gl.uniform4f(fahne.ort.w, 0.0008, 0.0034, (e.saat + z) % 100, 2.4);
       gl.uniform4f(fahne.ort.h, FL, FQ, 0, 0);
       gl.uniform4f(fahne.ort.r, rx, ry, rx * 0.12, 1);
-      gl.uniform3f(fahne.ort.v, uhr, FAHNE - 1, e.tempo);
+      gl.uniform3f(fahne.ort.v, e.uG, FAHNE - 1, e.tempo);
       gl.uniform3f(fahne.ort.u, fahnenZeit(), m * k, staerke * Math.min(1, glueh * 1.5));
       gl.drawArrays(gl.TRIANGLES, 0, FL * FQ * 6);
     }
@@ -927,16 +931,16 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
   /** Jeder Atemzug lebt fuer sich weiter, bis er verweht ist: Der naechste beginnt oft, bevor es so weit ist. */
   function merkeAtem(q, l) {
     const e = q.e, T = atemDauer(q, e);
-    if (l.a > 0 && l.a < 1 && e.atem[0]?.runde !== e.runde) e.atem.unshift({ runde: e.runde, beginn: uhr - l.a * T, T, kraft: e.kraft });
-    while (e.atem.length && uhr - e.atem.at(-1).beginn > e.atem.at(-1).T + atemLebt(q)) e.atem.pop();
+    if (l.a > 0 && l.a < 1 && e.atem[0]?.runde !== e.runde) { const f = tempo * tM(q); e.atem.unshift({ runde: e.runde, beginn: e.uM - l.a * T * f, T: T * f, kraft: e.kraft }); }
+    while (e.atem.length && e.uM - e.atem.at(-1).beginn > e.atem.at(-1).T + atemLebt(q)) e.atem.pop();
   }
   function atemZeichne(q) {
     if (q.mx != null) for (let i = q.e.atem.length - 1; i >= 0; i--) zugZeichne(q, q.e.atem[i]);
   }
   function zugZeichne(q, zug) {
-    const e = q.e, T = zug.T, zeit = uhr - zug.beginn, lebt = atemLebt(q);
+    const e = q.e, T = zug.T, zeit = e.uM - zug.beginn, lebt = atemLebt(q);
     const g = q.groesse ?? 1, zu = q.quillt ? 0 : q.zu ?? 0, weg = Math.hypot(q.dx, q.dy) || 1e-4, rx = q.dx / weg, ry = q.dy / weg, breite = q.breite ?? 1, wolke = q.wolke ?? 1;
-    const L = q.quillt ? Math.max(0.05, weg) : Math.max(0.04, weg * zug.kraft), brems = 1.7, kern = L / atemTempo(L), mund = (q.quillt ? 0.017 * breite : 0.0065 * Math.sqrt(breite)) * g, beginn = zug.beginn, von = Math.max(0, uhr - beginn - T);
+    const L = q.quillt ? Math.max(0.05, weg) : Math.max(0.04, weg * zug.kraft), brems = 1.7, kern = L / atemTempo(L), mund = (q.quillt ? 0.017 * breite : 0.0065 * Math.sqrt(breite)) * g, beginn = zug.beginn, von = Math.max(0, e.uM - beginn - T);
     gl.useProgram(fahne.p);
     gl.bindFramebuffer(gl.FRAMEBUFFER, glatt.fb); gl.viewport(0, 0, wo.b, wo.h);
     gl.uniform1f(fahne.ort.s, seite); gl.uniform3f(fahne.ort.n, ...farbe); gl.uniform4f(fahne.ort.r, rx, ry, rx, ry);
@@ -957,12 +961,12 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
         let x = sx * (vor + laengs) - ry * (quer + v0), y = sy * (vor + laengs) + rx * (quer + v0);
         x = (x + zx * zu * 0.05 * f) * tief; y = (y + zy * zu * 0.05 * f) * tief + (q.quillt ? 0.022 : 0.009) * g * a * a * (1 - zu);
         [x, y] = rand(q.mx * seite + x, q.my + y, u * 1.3 + 0.35 * Math.sin(t * 2.1 + z));
-        Ka[i * 4] = x / seite; Ka[i * 4 + 1] = y; Ka[i * 4 + 2] = uhr - a; Ka[i * 4 + 3] = (mund * 0.7 * (q.quillt ? 0.25 + 0.75 * weich(0, 0.45, a) : 1) + (B - mund) * 0.62) * tief;
+        Ka[i * 4] = x / seite; Ka[i * 4 + 1] = y; Ka[i * 4 + 2] = e.uM - a; Ka[i * 4 + 3] = (mund * 0.7 * (q.quillt ? 0.25 + 0.75 * weich(0, 0.45, a) : 1) + (B - mund) * 0.62) * tief;
       }
       gl.uniform4fv(fahne.ort.K, Ka);
       gl.uniform4f(fahne.ort.w, 0.0014, 0.02, z % 100, q.quillt ? 1.3 : kern * 2.4 + 0.2);
       gl.uniform4f(fahne.ort.h, AL, AQ, beginn, T);
-      gl.uniform3f(fahne.ort.v, uhr, FAHNE - 1, q.quillt ? 0.9 : 1.6);
+      gl.uniform3f(fahne.ort.v, e.uM, FAHNE - 1, q.quillt ? 0.9 : 1.6);
       gl.uniform3f(fahne.ort.u, lebt, (q.quillt ? 0.0022 : 0.0041) * (q.menge ?? 1) * Math.sqrt(g) * (1 - 0.2 * Math.abs(u)), staerke * Math.min(1, glueh * 2) * (1 - 0.35 * zu));
       gl.drawArrays(gl.TRIANGLES, 0, AL * AQ * 6);
     }
@@ -971,7 +975,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
      Punkt. Gestroemt wie der Faden der Glut, nur breiter und kaum warm; die Falten
      macht die Stroemung. */
   function quelle(q, l) {
-    const e = q.e, g = q.groesse ?? 1, weg = Math.hypot(q.dx, q.dy) || 1e-4, rx = q.dx / weg, ry = q.dy / weg, z = (uhr + e.saat) * e.tempo;
+    const e = q.e, g = q.groesse ?? 1, weg = Math.hypot(q.dx, q.dy) || 1e-4, rx = q.dx / weg, ry = q.dy / weg, z = (e.uM + e.saat) * e.tempo;
     const a = Math.min(1, Math.max(0, l.a)), druck = weich(0, 0.12, a) * (1 - weich(0.7, 1, a)), L = Math.max(0.05, weg), w = 0.16 * Math.sin(z * 0.9) * Math.sin(z * 0.37 + 2) + 0.06 * Math.sin(z * 2.1);
     const dx = rx * Math.cos(w) - ry * Math.sin(w), dy = rx * Math.sin(w) + ry * Math.cos(w), U = (0.09 + 0.36 * L) * (0.35 + 0.65 * druck);
     const mund = 0.02 * g * (q.breite ?? 1), r = Math.max(0.0055, 0.4 * mund);
@@ -979,9 +983,9 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     const dicht = 0.3 * (q.menge ?? 1) * Math.pow(druck, 0.8) * Math.min(1, U * dt * 1.2 / r + 0.04);
     inRauch(P.band, { m: [q.mx, q.my, mund], v: [dx, dy, r, U * dt], k: dicht, f: 0.28, z: z * 0.55, n: [e.saat % 50, 0, 0] });
     // Darueber lockere Wolken, langsam und gross: Das Band allein sieht aus wie Sahne.
-    if (druck > 0.03 && uhr >= e.naechste) {
-      e.naechste = uhr + zufall(0.12, 0.2) * tempo;
-      e.wolken.push({ t: uhr, saat: zufall(0, 400), w: zufall(-0.22, 0.22), l: L * zufall(0.8, 1.12), lebt: zufall(3.6, 5), k: (0.4 + 0.6 * druck) * (q.menge ?? 1), r: zufall(0.8, 1.2), s: zufall(-1, 1), mund });
+    if (druck > 0.03 && uhrEcht >= e.naechste) {
+      e.naechste = uhrEcht + zufall(0.12, 0.2);
+      e.wolken.push({ t: e.uM, saat: zufall(0, 400), w: zufall(-0.22, 0.22), l: L * zufall(0.8, 1.12), lebt: zufall(3.6, 5), k: (0.4 + 0.6 * druck) * (q.menge ?? 1), r: zufall(0.8, 1.2), s: zufall(-1, 1), mund });
     }
   }
   function puste(q, l) {
@@ -989,7 +993,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     const rx = q.dx / weg, ry = q.dy / weg, flach = 1 - 0.75 * zu;
     const L = Math.max(0.02, weg * e.kraft);
     const druck = l.aus, b = Math.max(0.0085, 0.0095 * g), U = atemTempo(L) * druck * flach;
-    const breite = 0.09 * (q.breite ?? 1), z = uhr * e.tempo + e.saat, w = 0.035 * Math.sin(z * 2.3) + 0.02 * Math.sin(z * 5.9);
+    const breite = 0.09 * (q.breite ?? 1), z = e.uM * e.tempo + e.saat, w = 0.035 * Math.sin(z * 2.3) + 0.02 * Math.sin(z * 5.9);
     const dx = rx * Math.cos(w) - ry * Math.sin(w), dy = rx * Math.sin(w) + ry * Math.cos(w);
     const Lj = Math.max(0.02, 2.2 * L * (0.35 + 0.65 * Math.pow(druck, 0.6)));
     e.weit = Math.min(Lj, e.weit + Math.max(0.03, U / (1 + e.weit / L)) * dt);
@@ -998,18 +1002,18 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
       // Zum Betrachter drueckt der Atem vom Mund aus nach allen Seiten.
       inLuft(P.quelle, { m: [q.mx + rx * L * 0.3 / seite, q.my + ry * L * 0.3, 0.05 + 0.12 * L], k: 3.2 * zu * druck });
     }
-    if (druck > 0.02 && uhr >= e.naechste) {
+    if (druck > 0.02 && uhrEcht >= e.naechste) {
       const oeffnen = 0.1 * (q.breite ?? 1) + 0.35 * zu;
-      e.naechste = uhr + (0.07 + 0.05 * zu) * zufall(0.8, 1.2) * tempo;
-      e.wolken.push({ t: uhr, saat: zufall(0, 400), w: (zufall(-1, 1) + zufall(-1, 1)) * 0.5 * oeffnen * 1.3, l: L * zufall(0.8, 1.1), lebt: 2 * zufall(0.85, 1.2), k: (0.35 + 0.65 * druck) * menge, r: zufall(0.8, 1.25), s: zufall(-1, 1) });
+      e.naechste = uhrEcht + (0.07 + 0.05 * zu) * zufall(0.8, 1.2);
+      e.wolken.push({ t: e.uM, saat: zufall(0, 400), w: (zufall(-1, 1) + zufall(-1, 1)) * 0.5 * oeffnen * 1.3, l: L * zufall(0.8, 1.1), lebt: 2 * zufall(0.85, 1.2), k: (0.35 + 0.65 * druck) * menge, r: zufall(0.8, 1.25), s: zufall(-1, 1) });
     }
   }
   /** Wo jede Wolke gerade ist und wie gross. Zum Betrachter hin waechst sie mit der Naehe. */
   function wolken(q, male_) {
     const e = q.e, zu = q.zu ?? 0, g = q.groesse ?? 1, weg = Math.hypot(q.dx, q.dy) || 1e-4, breite = q.breite ?? 1;
-    e.wolken = e.wolken.filter(w => uhr - w.t < w.lebt);
+    e.wolken = e.wolken.filter(w => e.uM - w.t < w.lebt);
     for (const w of e.wolken) {
-      const a = (uhr - w.t) / w.lebt, tief = 1 / Math.max(0.12, 1 - 0.9 * zu * (1 - Math.pow(1 - a, 1.7)));
+      const a = (e.uM - w.t) / w.lebt, tief = 1 / Math.max(0.12, 1 - 0.9 * zu * (1 - Math.pow(1 - a, 1.7)));
       const bahn = 1 - Math.pow(1 - a, 3.6 - 1.4 * zu), cw = Math.cos(w.w), sw = Math.sin(w.w), rx = (q.dx * cw - q.dy * sw) / weg, ry = (q.dx * sw + q.dy * cw) / weg;
       const fern = atemWeg(w.l, a * w.lebt), eng = 0.006 * g + (0.04 * fern + 0.17 * Math.max(0, fern - 0.75 * w.l)) * breite + (0.022 * g + 0.05 * w.l) * (q.wolke ?? 1) * a * a, vor = fern * (1 - zu) + zu * w.l * bahn;
       if (w.mund) {
@@ -1025,11 +1029,11 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
   }
   /** Werte des Strahls einer Figur, solange noch Rauch unterwegs ist. */
   function strom(q) {
-    const e = q.e, l = lage(q), g = q.groesse ?? 1, T = atemDauer(q, e), t = l.a * T;
+    const e = q.e, l = lage(q), g = q.groesse ?? 1, T = atemDauer(q, e) * tempo * tM(q), t = l.a * T;
     if (q.mx == null || q.quillt || l.a <= 0 || t > T + 3) return null;
     const zu = q.zu ?? 0, weg = Math.hypot(q.dx, q.dy) || 1e-4, L = Math.max(0.03, weg * e.kraft);
     if (zu >= 1) return null;
-    const z = uhr * e.tempo + e.saat, w = 0.03 * Math.sin(z * 1.9) + 0.015 * Math.sin(z * 4.3), rx = q.dx / weg, ry = q.dy / weg;
+    const z = e.uM * e.tempo + e.saat, w = 0.03 * Math.sin(z * 1.9) + 0.015 * Math.sin(z * 4.3), rx = q.dx / weg, ry = q.dy / weg;
     return {
       m: [q.mx, q.my, 2.4 * L], v: [rx * Math.cos(w) - ry * Math.sin(w), rx * Math.sin(w) + ry * Math.cos(w), 3 * L / atemTempo(L), Math.max(0.0045, 0.0078 * g * Math.sqrt(q.breite ?? 1))],
       n: [T, 1.5 * (q.menge ?? 1) * (1 - zu), (e.saat + e.beginn) % 61], k: 0.06 * (q.breite ?? 1), f: t, z: t,
@@ -1037,7 +1041,8 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     };
   }
   function schritt() {
-    uhr += dt;
+    uhr += dt; uhrEcht += dt / tempo;
+    for (const q of punkte) { q.e.uG += dt * tG(q); q.e.uM += dt * tM(q); }
     male(P.trage, v.hinten, v.vorn, v.vorn, { k: Math.exp(-0.8 * dt) }); v.tausche();
     if (aktiv) for (const q of punkte) {
       runde(q);
@@ -1051,12 +1056,12 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
       gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
       // Was am Ende einer Fahne verblasst, bleibt als Dunst im Bild.
       for (const q of punkte) if (q.gx != null) for (const m of q.e.marken) {
-        const a = uhr - m.t;
+        const a = q.e.uG - m.t;
         const T = fahnenZeit();
-        if (a > 0.45 * T && a < T) { const [b, w] = fahnenBreite(q), r = (b * (1 + a * 1.5) + w * a) * 1.3 + 0.02 * verteilen; const [x, y] = rand(m.x * seite, m.y, seitAb(q.e, m.t)); drauf(P.dunst, c.vorn, { m: [x / seite, y, r], n: [0, 1, 1], k: 0.006 * Math.pow(m.k, 0.6) * dt * Math.min(1.5, q.glutGroesse ?? q.groesse ?? 1) }); }
+        if (a > 0.45 * T && a < T) { const [b, w] = fahnenBreite(q), r = (b * (1 + a * 1.5) + w * a) * 1.3 + 0.02 * verteilen; const [x, y] = rand(m.x * seite, m.y, seitAb(q.e, m.t)); drauf(P.dunst, c.vorn, { m: [x / seite, y, r], n: [0, 1, 1], k: 0.006 * Math.pow(m.k, 0.6) * dt * tG(q) * Math.min(1.5, q.glutGroesse ?? q.groesse ?? 1) }); }
       }
       for (const q of punkte) if (q.mx != null) wolken(q, (w, a, o) => {
-        if (a > 0.5) drauf(P.fleck, c.vorn, { m: [o.x, o.y, o.r * 1.5], v: [w.saat, 0, 0, 0], n: o.n, k: 0.34 * w.k * (1 - 0.6 * (q.zu ?? 0)) * Math.sin(Math.PI * (a - 0.5) / 0.5) * dt / w.lebt, f: 0.12, z: uhr * 0.8 });
+        if (a > 0.5) drauf(P.fleck, c.vorn, { m: [o.x, o.y, o.r * 1.5], v: [w.saat, 0, 0, 0], n: o.n, k: 0.34 * w.k * (1 - 0.6 * (q.zu ?? 0)) * Math.sin(Math.PI * (a - 0.5) / 0.5) * dt * tM(q) / w.lebt, f: 0.12, z: uhr * 0.8 });
       });
       gl.disable(gl.BLEND);
     }
@@ -1120,10 +1125,9 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     /** Dieselben Figuren mit neuen Werten oder an neuer Stelle, ohne den Atem neu zu beginnen. */
     verschiebe(liste) { if (punkte.length === liste.length) punkte = punkte.map((q, i) => ({ ...liste[i], e: q.e })); },
     werte(w) { if (w.farbe) farbe = w.farbe; if (w.farbeGlut) farbeGlut = w.farbeGlut; if (w.abstand) abstand = w.abstand; if (w.verweilen) verweilen = w.verweilen; if (w.verteilen != null) verteilen = w.verteilen;
-      // Laufende Atemzuege mitnehmen, sonst springen sie beim Verstellen an eine andere Stelle.
-      if (w.tempo > 0 && w.tempo !== tempo) { for (const q of punkte) q.e.beginn = uhr - (uhr - q.e.beginn) * w.tempo / tempo; tempo = w.tempo; }
+      if (w.tempo > 0) tempo = w.tempo;
      },
-    weiter(sekunden) { if (sekunden > 0) bildDauer = sekunden; uhrEcht += sekunden; const n = Math.max(1, Math.ceil(sekunden * Math.max(1, tempo) / TAKT - 1e-6)); if (sekunden > 0) { dt = sekunden * tempo / n; for (let i = 0; i < n; i++) schritt(); glueh += ((aktiv ? 1 : 0) - glueh) * (1 - Math.exp(-sekunden * 2.2)); } zeichne(); },
+    weiter(sekunden) { if (sekunden > 0) bildDauer = sekunden; const n = Math.max(1, Math.ceil(sekunden * Math.max(1, tempo) / TAKT - 1e-6)); if (sekunden > 0) { dt = sekunden * tempo / n; for (let i = 0; i < n; i++) schritt(); glueh += ((aktiv ? 1 : 0) - glueh) * (1 - Math.exp(-sekunden * 2.2)); } zeichne(); },
     ende() { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
   };
 }
@@ -11088,7 +11092,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       const e = wahl(), alle = e.color === 'custom' ? e.custom : e.color;
       const ton = (f, natur) => f === 'natural' ? natur : f === 'white' ? [1, 1, 1] : rauchTon(f === 'accent' ? getComputedStyle(document.documentElement).getPropertyValue('--db-accent-1') : f);
       return { staerke: e.strength / 100, werte: {
-        abstand: o.interval ?? e.interval, verweilen: o.linger ?? e.linger, verteilen: (o.spread ?? e.spread) / 100, tempo: (o.speed ?? e.speed) / 100,
+        abstand: o.interval ?? e.interval, verweilen: o.linger ?? e.linger, verteilen: (o.spread ?? e.spread) / 100, tempo: e.speed / 100,
         farbe: ton(o.color ?? alle, GLUT_NATUR.mund), farbeGlut: ton(o.emberColor ?? o.color ?? alle, GLUT_NATUR.glut)
       } };
     }
@@ -11248,7 +11252,8 @@ input.DynamicBackgrounds-numField:focus-visible {
       const teilVon = k => k === 'style' ? 'mund' : GLUT_FIGUR[k]?.teil;
       const fuerEine = k => o.wahl != null && teilVon(k) === o.wahl.teil;
       const holeRoh = k => (fuerEine(k) ? o.liste[o.wahl.i].o?.[k] : undefined) ?? o.optionen[k];
-      const hole = k => holeRoh(k) ?? (k === 'emberSize' ? (o.wahl ? o.liste[o.wahl.i].o?.size : undefined) ?? o.optionen.size : undefined);
+      const erbt = { emberSize: 'size', emberSpeed: 'speed' };
+      const hole = k => holeRoh(k) ?? (erbt[k] ? (o.wahl ? o.liste[o.wahl.i].o?.[erbt[k]] : undefined) ?? o.optionen[erbt[k]] : undefined);
       /** Mit angewaehltem Teil (Pusten oder Glut einer Figur) gilt ein Wert nur fuer ihn, sonst fuer alle. */
       function setze(k, wert) {
         if (fuerEine(k)) { o.liste[o.wahl.i].o = { ...o.liste[o.wahl.i].o, [k]: wert }; return; }
@@ -11263,7 +11268,7 @@ input.DynamicBackgrounds-numField:focus-visible {
         const karte = titel => { const k = el('div', 'emberCard'), kopf = el('div', 'emberHead'), reihen = el('div', 'emberRows'); kopf.append(el('span', 'emberTitle', titel)); k.append(kopf, reihen); pult.append(k); return { kopf, reihen }; };
         const regler = (ort, vor, k, g) => {
           const z = el('div', 'emberGroup'), r = el('input', 'emberRange'), zahl = el('span', 'emberValue');
-          r.type = 'range'; r.min = g.min; r.max = g.max; r.step = g.step || 1; r.value = hole(k) ?? e[k] ?? g.standard; r.setAttribute('aria-label', vor + g.name);
+          r.type = 'range'; r.min = g.min; r.max = g.max; r.step = g.step || 1; r.value = hole(k) ?? (GLUT_BILD[k] ? e[k] : undefined) ?? g.standard; r.setAttribute('aria-label', vor + g.name);
           zahl.textContent = r.value + g.suffix;
           r.addEventListener('input', () => { setze(k, +r.value); zahl.textContent = r.value + g.suffix; wirke(); }, { signal });
           z.append(el('span', 'emberLabel', g.name), r, zahl);
