@@ -302,8 +302,8 @@ const GLUT_BILD = {
 const GLUT_FIGUR = {
   size:       { min: 10, max: 300, standard: 100, name: 'Size', suffix: ' %', feld: 'groesse', teil: 'mund' },
   amount:     { min: 10, max: 250, standard: 100, name: 'Amount', suffix: ' %', feld: 'menge', teil: 'mund' },
-  breath:     { min: 1, max: 8, standard: 3.2, step: 0.1, name: 'Breath length', suffix: ' s', feld: 'dauer', teiler: 1, teil: 'mund' },
-  width:      { min: 20, max: 300, standard: 100, name: 'Jet width', suffix: ' %', feld: 'breite', teil: 'mund', blow: true },
+  breath:     { min: 1, max: 15, standard: 3.2, step: 0.1, name: 'Breath length', suffix: ' s', feld: 'dauer', teiler: 1, teil: 'mund' },
+  width:      { min: 20, max: 300, standard: 100, name: 'Smoke width', suffix: ' %', feld: 'breite', teil: 'mund' },
   cloud:      { min: 0, max: 300, standard: 100, name: 'Cloud size', suffix: ' %', feld: 'wolke', teil: 'mund', blow: true },
   viewer:     { min: 0, max: 100, standard: 0, name: 'Toward viewer', suffix: ' %', feld: 'zu', teil: 'mund', blow: true },
   emberSize:  { min: 10, max: 300, standard: 100, name: 'Size', suffix: ' %', feld: 'glutGroesse', teil: 'glut' },
@@ -687,12 +687,12 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     // Geschwindigkeit in xy, in z die Quelle: Dort weitet sich die Luft.
     trage: programm('void main(){vec2 w=texture(b,u).xy;o=vec4(texture(a,u-d*w/vec2(s,1.)).xy*k,0.,1.);}'),
     // Dichte und Waerme, scharf abgetastet; wo sich die Luft weitet, wird der Rauch duenner. f ist die Ausbreitung.
-    trageDicht: programm(K + 'vec4 cr(vec2 q){vec2 x=q/t-.5,f=fract(x),c=floor(x)+.5;vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f),w=w1+w2;vec2 p0=(c-1.)*t,p1=(c+w2/w)*t,p2=(c+2.)*t;float S=w.x*w0.y+w0.x*w.y+w.x*w.y+w3.x*w.y+w.x*w3.y;return (texture(a,vec2(p1.x,p0.y))*w.x*w0.y+texture(a,vec2(p0.x,p1.y))*w0.x*w.y+texture(a,p1)*w.x*w.y+texture(a,vec2(p2.x,p1.y))*w3.x*w.y+texture(a,vec2(p1.x,p2.y))*w.x*w3.y)/S;}void main(){vec3 w=texture(b,u).xyz;vec2 p=u*vec2(s,1.);w.xy+=(K(p*1.3+3.)*.017+K(p*3.1)*.013+K(p*7.3+8.)*.01+K(p*15.)*.006)*f;vec2 q=clamp(u-d*w.xy/vec2(s,1.),t*.5,1.-t*.5),h=t*.5;vec4 A=texture(a,q-h),B=texture(a,q+h),C=texture(a,q+vec2(h.x,-h.y)),D=texture(a,q+vec2(-h.x,h.y));vec2 y=texture(a,q).xy;float A2=1.-smoothstep(.0,.35,y.y/(y.x+.02));vec2 e=t*(2.+4.*A2);vec4 M=(texture(a,q+vec2(e.x,0.))+texture(a,q-vec2(e.x,0.))+texture(a,q+vec2(0.,e.y))+texture(a,q-vec2(0.,e.y)))*.25;vec4 c=mix(clamp(cr(q),min(min(A,B),min(C,D)),max(max(A,B),max(C,D))),M,1.-exp(-d*(.1+(.25+2.2*A2)*f)));o=vec4(c.x*k*exp(-w.z*d*.8),c.y*exp(-d*.55),0.,1.);}'),
+    trageDicht: programm(K + 'vec4 cr(vec2 q){vec2 x=q/t-.5,f=fract(x),c=floor(x)+.5;vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f),w=w1+w2;vec2 p0=(c-1.)*t,p1=(c+w2/w)*t,p2=(c+2.)*t;float S=w.x*w0.y+w0.x*w.y+w.x*w.y+w3.x*w.y+w.x*w3.y;return (texture(a,vec2(p1.x,p0.y))*w.x*w0.y+texture(a,vec2(p0.x,p1.y))*w0.x*w.y+texture(a,p1)*w.x*w.y+texture(a,vec2(p2.x,p1.y))*w3.x*w.y+texture(a,vec2(p1.x,p2.y))*w.x*w3.y)/S;}void main(){vec3 w=texture(b,u).xyz;vec2 p=u*vec2(s,1.);w.xy+=(K(p*1.3+3.)*.017+K(p*3.1)*.013+K(p*7.3+8.)*.01+K(p*15.)*.006)*f;vec2 q=clamp(u-d*w.xy/vec2(s,1.),t*.5,1.-t*.5),h=t*.5;vec4 A=texture(a,q-h),B=texture(a,q+h),C=texture(a,q+vec2(h.x,-h.y)),D=texture(a,q+vec2(-h.x,h.y));vec2 y=texture(a,q).xy;float A2=1.-smoothstep(.0,.1,y.y/(y.x+.02));vec2 e=t*(2.+4.*A2);vec4 M=(texture(a,q+vec2(e.x,0.))+texture(a,q-vec2(e.x,0.))+texture(a,q+vec2(0.,e.y))+texture(a,q-vec2(0.,e.y)))*.25;vec4 c=mix(clamp(cr(q),min(min(A,B),min(C,D)),max(max(A,B),max(C,D))),M,1.-exp(-d*(.1+(.25+2.2*A2)*f)));o=vec4(c.x*k*exp(-w.z*d*.8),c.y*exp(-d*.55),0.,1.);}'),
     // Warmer Rauch steigt; je weiter er sich abkuehlt, desto weniger. Unruhe nur, wo er warm ist.
     auftrieb: programm(K + 'void main(){vec4 w=texture(a,u);float c=texture(b,u).y;vec2 p=u*vec2(s,1.);vec2 r=K(p*7.)*.5+K(p*17.+5.)*.35;o=vec4(w.xy+(vec2(0.,min(c,2.)*.75)+r*smoothstep(0.,.5,c)*.3)*d,w.z,1.);}'),
     /* Atem und Faden: laengs des Wegs wird die Geschwindigkeit vorgegeben, vorn schnell, hinten
        langsam. Weil sie abnimmt, weicht die Luft zur Seite aus und der Strahl wird von selbst breiter. */
-    strahl: programm(K + 'uniform vec3 n;void main(){vec4 w=texture(a,u);vec2 p=(u-m.xy)*vec2(s,1.);float x=dot(p,v.xy),y=dot(p,vec2(-v.y,v.x)),q=clamp(x/m.z,0.,1.),b=v.w+k*max(x,0.);float U=v.z*(1.-.9*pow(q,1.25)),g=smoothstep(-b,b*.3,x)*(1.-smoothstep(f*.75,f+b,x))*(1.-smoothstep(.7,1.12,x/m.z));float h=g*exp(-y*y/(b*b)),j=g*exp(-y*y/(b*b*2.5));vec2 l=p*(1./(b*1.6+.01)),o2=p*17.;l=K(l+n.z)*.5+K(o2+n.z*.7)*.5;o=vec4(mix(w.xy,v.xy*U,h*(1.-exp(-d*n.x)))+l*j*v.z*q*n.y*d,w.z,1.);}'),
+    strahl: programm(K + 'uniform vec3 n;void main(){vec4 w=texture(a,u);vec2 p=(u-m.xy)*vec2(s,1.);float x=dot(p,v.xy),y=dot(p,vec2(-v.y,v.x)),q=clamp(x/m.z,0.,1.),b=v.w+k*max(x,0.);float U=v.z*(1.-.9*pow(q,1.25)),g=smoothstep(-b,b*.3,x)*(1.-smoothstep(f*.75,f+b,x))*(1.-smoothstep(.7,1.12,x/m.z));float h=g*exp(-y*y/(b*b)),j=g*exp(-y*y/(b*b*2.5));vec2 l=p*(1./(v.w*2.+k*m.z*.6+.03)),o2=p*17.;l=K(l+n.z)*.5+K(o2+n.z*.7)*.5;o=vec4(mix(w.xy,v.xy*U,h*(1.-exp(-d*n.x)))+l*j*v.z*q*n.y*d,w.z,1.);}'),
     quelle: programm('void main(){vec4 w=texture(a,u);vec2 p=(u-m.xy)*vec2(s,1.);w.z+=k*exp(-dot(p,p)/(m.z*m.z));o=w;}'),
     strich: programm('void main(){vec2 p=(u-m.xy)*vec2(s,1.);p-=v.xy*clamp(dot(p,v.xy)/max(dot(v.xy,v.xy),1e-9),0.,1.);o=texture(a,u)+vec4(v.zw,0.,0.)*exp(-dot(p,p)/(m.z*m.z));}'),
     schiebe: programm('void main(){vec4 w=texture(a,u);vec2 p=(u-m.xy)*vec2(s,1.);w.xy+=v.xy*exp(-dot(p,p)/(m.z*m.z));o=w;}'),
@@ -765,6 +765,8 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
   function inRauch(prog, w) { male(prog, c.hinten, c.vorn, null, w); c.tausche(); }
   const weich = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
   const zufall = (a, b) => a + (b - a) * Math.random();
+  // Hoeher schaukelt die Verstaerkung Zacken in Rastergroesse auf, fast so schnell wie die Stroemung selbst.
+  const VERSTAERKEN = 0.6;
   const ZUG = 2.1, HALTEN = 1.1;
   // Jede Figur hat ihren eigenen Zufall: Sonst flackern und steigen zwei Zigaretten im Gleichtakt.
   function eigen(q) {
@@ -799,19 +801,34 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     const dicht = 0.62 * rauch * puls * Math.min(1, soll / r) * Math.min(1, U * dt * 1.1 / r + 0.06);
     inRauch(P.strich, { m: [q.gx, q.gy + 0.002 * g, r], v: [dx * U * dt, dy * U * dt, dicht, dicht * 0.95 * Math.min(1.3, g) * (q.steigen ?? 1)] });
   }
+  /* Drift: Der Rauch quillt langsam als breites Band aus dem Mund und zieht bis zum zweiten
+     Punkt. Gestroemt wie der Faden der Glut, nur breiter und kaum warm; viele Straenge
+     nebeneinander, jeder mit eigenem Atem, geben die Falten. */
+  function quelle(q, l) {
+    const e = q.e, g = q.groesse ?? 1, weg = Math.hypot(q.dx, q.dy) || 1e-4, rx = q.dx / weg, ry = q.dy / weg, z = (uhr + e.saat) * e.tempo;
+    const a = Math.min(1, Math.max(0, l.a)), druck = weich(0, 0.12, a) * (1 - weich(0.7, 1, a)), L = Math.max(0.05, weg), w = 0.16 * Math.sin(z * 0.9) * Math.sin(z * 0.37 + 2) + 0.06 * Math.sin(z * 2.1);
+    const dx = rx * Math.cos(w) - ry * Math.sin(w), dy = rx * Math.sin(w) + ry * Math.cos(w), U = (0.09 + 0.36 * L) * (0.35 + 0.65 * druck);
+    const mund = 0.02 * g * (q.breite ?? 1), r = Math.max(0.0026, 0.0031 * g);
+    inLuft(P.strahl, { m: [q.mx, q.my, L * 1.1], v: [dx, dy, U, Math.max(0.011, mund * 1.5)], k: 0.15, f: L * 1.3, z: z * 0.7, n: [7, 6, e.saat % 89] });
+    for (let i = -1; i <= 1; i += 0.25) {
+      const puls = (0.5 + 0.5 * Math.sin(z * (1.9 + 1.1 * i) + i * 9.3) * Math.sin(z * 1.13 + i * 4)) * (1 - 0.55 * i * i), quer = mund * (i + 0.18 * Math.sin(z * 1.7 + i * 5));
+      const dicht = 0.62 * (q.menge ?? 1) * Math.pow(druck, 0.8) * puls * Math.min(1, U * dt * 1.15 / r + 0.04);
+      inRauch(P.strich, { m: [q.mx - ry * quer / seite, q.my + rx * quer, r], v: [dx * U * dt, dy * U * dt, dicht, dicht * 0.28] });
+    }
+  }
   function puste(q, l) {
-    const e = q.e, g = q.groesse ?? 1, zu = q.quillt ? 0 : q.zu ?? 0, menge = q.menge ?? 1, weg = Math.hypot(q.dx, q.dy) || 1e-4;
+    const e = q.e, g = q.groesse ?? 1, zu = q.zu ?? 0, menge = q.menge ?? 1, weg = Math.hypot(q.dx, q.dy) || 1e-4;
     const rx = q.dx / weg, ry = q.dy / weg, flach = 1 - 0.75 * zu;
-    const L = q.quillt ? Math.min(weg, 0.09 * g) : Math.max(0.02, weg * e.kraft);
-    const druck = l.aus, b = Math.max(0.0085, 0.0095 * g), U = (q.quillt ? L / 0.9 : L / 0.5 + 0.12) * druck * flach;
-    const breite = (q.quillt ? 0.4 : 0.11 * (q.breite ?? 1)), z = uhr * e.tempo + e.saat, w = 0.035 * Math.sin(z * 2.3) + 0.02 * Math.sin(z * 5.9);
+    const L = Math.max(0.02, weg * e.kraft);
+    const druck = l.aus, b = Math.max(0.0085, 0.0095 * g), U = (L / 0.5 + 0.12) * druck * flach;
+    const breite = 0.11 * (q.breite ?? 1), z = uhr * e.tempo + e.saat, w = 0.035 * Math.sin(z * 2.3) + 0.02 * Math.sin(z * 5.9);
     const dx = rx * Math.cos(w) - ry * Math.sin(w), dy = rx * Math.sin(w) + ry * Math.cos(w);
     const Lj = Math.max(0.02, L * (0.35 + 0.65 * Math.pow(druck, 0.6)));
     e.weit = Math.min(L, e.weit + Math.max(0.03, U * (1 - 0.85 * Math.pow(e.weit / L, 1.2))) * dt);
-    inLuft(P.strahl, { m: [q.mx, q.my, Lj], v: [dx, dy, U, b], k: breite, f: Math.min(e.weit, Lj), z: z * 3, n: [q.quillt ? 30 : 2.2, 6, e.saat + e.beginn % 89] });
+    inLuft(P.strahl, { m: [q.mx, q.my, Lj], v: [dx, dy, U, b], k: breite, f: Math.min(e.weit, Lj), z: z * 3, n: [2.2, 6, e.saat + e.beginn % 89] });
     // Am Ziel quillt er auf: Dort weitet sich die Luft, sobald der Strahl da ist.
     const da = weich(0.7, 0.98, e.weit / L) * druck * (1 - zu);
-    if (!q.quillt && da > 0) {
+    if (da > 0) {
       const wolke = q.wolke ?? 1, R = (0.03 + 0.14 * L) * (0.5 + 0.5 * wolke);
       inLuft(P.quelle, { m: [q.mx + rx * L * 0.92 / seite, q.my + ry * L * 0.92, R], k: 1.1 * wolke * da });
       // Kleine Stoesse quer durcheinander: Sonst rollt sich die Wolke zu zwei glatten Wirbeln ein.
@@ -825,35 +842,35 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
       inLuft(P.quelle, { m: [q.mx + rx * L * 0.3 / seite, q.my + ry * L * 0.3, 0.05 + 0.12 * L], k: 3.2 * zu * druck });
     }
     if (druck > 0.02 && uhr >= e.naechste) {
-      const oeffnen = q.quillt ? 0.5 : 0.1 * (q.breite ?? 1) + 0.35 * zu;
+      const oeffnen = 0.1 * (q.breite ?? 1) + 0.35 * zu;
       e.naechste = uhr + (0.07 + 0.05 * zu) * zufall(0.8, 1.2);
-      e.wolken.push({ t: uhr, saat: zufall(0, 400), w: (zufall(-1, 1) + zufall(-1, 1)) * 0.5 * oeffnen * 1.3, l: Lj * zufall(0.86, 1.1), lebt: (q.quillt ? 2.8 : 2) * zufall(0.85, 1.2), k: (0.35 + 0.65 * druck) * menge, r: zufall(0.8, 1.25), s: zufall(-1, 1) });
+      e.wolken.push({ t: uhr, saat: zufall(0, 400), w: (zufall(-1, 1) + zufall(-1, 1)) * 0.5 * oeffnen * 1.3, l: Lj * zufall(0.86, 1.1), lebt: 2 * zufall(0.85, 1.2), k: (0.35 + 0.65 * druck) * menge, r: zufall(0.8, 1.25), s: zufall(-1, 1) });
     }
   }
   /** Wo jede Wolke gerade ist und wie gross. Zum Betrachter hin waechst sie mit der Naehe. */
   function wolken(q, male_) {
-    const e = q.e, zu = q.quillt ? 0 : q.zu ?? 0, g = q.groesse ?? 1, weg = Math.hypot(q.dx, q.dy) || 1e-4, breite = q.breite ?? 1;
+    const e = q.e, zu = q.zu ?? 0, g = q.groesse ?? 1, weg = Math.hypot(q.dx, q.dy) || 1e-4, breite = q.breite ?? 1;
     e.wolken = e.wolken.filter(w => uhr - w.t < w.lebt);
     for (const w of e.wolken) {
       const a = (uhr - w.t) / w.lebt, tief = 1 / Math.max(0.12, 1 - 0.9 * zu * (1 - Math.pow(1 - a, 1.7)));
       const bahn = 1 - Math.pow(1 - a, 3.6 - 1.4 * zu), cw = Math.cos(w.w), sw = Math.sin(w.w), rx = (q.dx * cw - q.dy * sw) / weg, ry = (q.dx * sw + q.dy * cw) / weg;
-      const eng = 0.006 * g + w.l * 0.13 * breite * Math.pow(bahn, 1.3) + (q.quillt ? 0.035 * g * a : (0.022 * g + 0.065 * w.l) * (q.wolke ?? 1) * a * a);
+      const eng = 0.006 * g + w.l * 0.13 * breite * Math.pow(bahn, 1.3) + (0.022 * g + 0.065 * w.l) * (q.wolke ?? 1) * a * a;
       const quer = w.s * eng * 0.5 * a;
-      // Warme Luft: Am Ende steigt die Wolke ein wenig, gequollener Rauch mehr.
-      male_(w, a, { x: q.mx + (rx * w.l * bahn - ry * quer) / seite, y: q.my + ry * w.l * bahn + rx * quer + (q.quillt ? 0.1 : 0.025) * g * a * a, r: Math.max(0.005, (zu ? (1 - zu) * eng + zu * (0.012 + 0.075 * bahn * (q.wolke ?? 1)) * g * (0.6 + 0.4 * breite) : eng) * w.r * tief), tief, n: [rx, ry, 1 + (q.quillt ? 0.2 : 1.6) * (1 - zu) * Math.pow(1 - bahn, 1.2)], bahn });
+      // Warme Luft: Am Ende steigt die Wolke ein wenig.
+      male_(w, a, { x: q.mx + (rx * w.l * bahn - ry * quer) / seite, y: q.my + ry * w.l * bahn + rx * quer + 0.025 * g * a * a, r: Math.max(0.005, (zu ? (1 - zu) * eng + zu * (0.012 + 0.075 * bahn * (q.wolke ?? 1)) * g * (0.6 + 0.4 * breite) : eng) * w.r * tief), tief, n: [rx, ry, 1 + 1.6 * (1 - zu) * Math.pow(1 - bahn, 1.2)], bahn });
     }
   }
   /** Werte des Strahls einer Figur, solange noch Rauch unterwegs ist. */
   function strom(q) {
     const e = q.e, l = lage(q), g = q.groesse ?? 1, T = atemDauer(q, e), t = l.a * T;
-    if (q.mx == null || l.a <= 0 || t > T + 3) return null;
-    const zu = q.quillt ? 0 : q.zu ?? 0, weg = Math.hypot(q.dx, q.dy) || 1e-4, L = q.quillt ? Math.min(weg, 0.1 * g) : Math.max(0.03, weg * e.kraft);
+    if (q.mx == null || q.quillt || l.a <= 0 || t > T + 3) return null;
+    const zu = q.zu ?? 0, weg = Math.hypot(q.dx, q.dy) || 1e-4, L = Math.max(0.03, weg * e.kraft);
     if (zu >= 1) return null;
     const z = uhr * e.tempo + e.saat, w = 0.03 * Math.sin(z * 1.9) + 0.015 * Math.sin(z * 4.3), rx = q.dx / weg, ry = q.dy / weg;
     return {
-      m: [q.mx, q.my, L], v: [rx * Math.cos(w) - ry * Math.sin(w), rx * Math.sin(w) + ry * Math.cos(w), q.quillt ? 0.7 : 0.34 + 0.12 * L, Math.max(0.0045, 0.0078 * g * Math.sqrt(q.breite ?? 1))],
-      n: [T, 1.5 * (q.menge ?? 1) * (1 - zu), (e.saat + e.beginn) % 61], k: q.quillt ? 0.3 : 0.125 * (q.breite ?? 1), f: t, z: t,
-      j: [(q.quillt ? 0.05 * g : (0.025 * g + 0.1 * L) * (q.wolke ?? 1)), (q.quillt ? 0.03 : 0.006) * g, q.quillt ? 0.7 : 1]
+      m: [q.mx, q.my, L], v: [rx * Math.cos(w) - ry * Math.sin(w), rx * Math.sin(w) + ry * Math.cos(w), 0.34 + 0.12 * L, Math.max(0.0045, 0.0078 * g * Math.sqrt(q.breite ?? 1))],
+      n: [T, 1.5 * (q.menge ?? 1) * (1 - zu), (e.saat + e.beginn) % 61], k: 0.125 * (q.breite ?? 1), f: t, z: t,
+      j: [(0.025 * g + 0.1 * L) * (q.wolke ?? 1), 0.006 * g, 1]
     };
   }
   function schritt() {
@@ -863,18 +880,18 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
       runde(q);
       const l = lage(q);
       if (q.gx != null) faden(q, l);
-      if (l.aus > 0.01) puste(q, l);
+      if (q.quillt) { if (l.a > 0 && l.a < 1) quelle(q, l); } else if (l.aus > 0.01) puste(q, l);
     }
     if (aktiv) {
       gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
       for (const q of punkte) if (q.mx != null) wolken(q, (w, a, o) => {
-        if (a > 0.5) drauf(P.fleck, c.vorn, { m: [o.x, o.y, o.r * 1.5], v: [w.saat, 0, 0, 0], n: o.n, k: 0.34 * w.k * (1 - 0.6 * (q.quillt ? 0 : q.zu ?? 0)) * Math.sin(Math.PI * (a - 0.5) / 0.5) * dt / w.lebt, f: q.quillt ? 0.5 : 0.12, z: uhr * 0.8 });
+        if (a > 0.5) drauf(P.fleck, c.vorn, { m: [o.x, o.y, o.r * 1.5], v: [w.saat, 0, 0, 0], n: o.n, k: 0.34 * w.k * (1 - 0.6 * (q.zu ?? 0)) * Math.sin(Math.PI * (a - 0.5) / 0.5) * dt / w.lebt, f: 0.12, z: uhr * 0.8 });
       });
       gl.disable(gl.BLEND);
     }
     male(P.auftrieb, v.hinten, v.vorn, c.vorn, { z: uhr * 1.1 }); v.tausche();
     male(P.wirbel, wi, v.vorn);
-    male(P.verstaerke, v.hinten, v.vorn, wi, { k: 6 }); v.tausche();
+    male(P.verstaerke, v.hinten, v.vorn, wi, { k: VERSTAERKEN }); v.tausche();
     inLuft(P.wand, {});
     male(P.divergenz, di, v.vorn);
     for (let i = 0; i < DRUCK; i++) { male(P.loese, dr.hinten, dr.vorn, di); dr.tausche(); }
@@ -892,8 +909,8 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
       gl.bindFramebuffer(gl.FRAMEBUFFER, wo.fb); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
       for (const w of stroeme) male(P.strom, wo, di, null, { ...w, n: [w.n[0], w.n[1] * staerke * Math.min(1, glueh * 2), w.n[2]], i: farbe });
       for (const q of punkte) if (q.mx != null) wolken(q, (w, a, o) => {
-        const zu = q.quillt ? 0 : q.zu ?? 0, blende = weich(0, 0.05, a) * (1 - weich(0.5, 1, a));
-        drauf(P.wolke, wo, { m: [o.x, o.y, o.r * 1.5], v: [w.saat, ...farbe], n: o.n, k: staerke * Math.min(1, (0.44 + 0.16 * zu) * w.k) * Math.max(zu, weich(q.quillt ? 0 : 0.2, q.quillt ? 0.1 : 0.62, o.bahn)) * blende / Math.pow(o.tief, 0.45) * Math.min(1, glueh * 2), z: uhr * 0.8 });
+        const zu = q.zu ?? 0, blende = weich(0, 0.05, a) * (1 - weich(0.5, 1, a));
+        drauf(P.wolke, wo, { m: [o.x, o.y, o.r * 1.5], v: [w.saat, ...farbe], n: o.n, k: staerke * Math.min(1, (0.44 + 0.16 * zu) * w.k) * Math.max(zu, weich(0.2, 0.62, o.bahn)) * blende / Math.pow(o.tief, 0.45) * Math.min(1, glueh * 2), z: uhr * 0.8 });
       });
       male(P.ueber, null, wo, null);
     }
