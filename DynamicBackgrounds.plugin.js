@@ -687,7 +687,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
   const FAHNE = 96, FL = 300, FQ = 64;
   const fahne = (() => {
     const p = gl.createProgram(), vtext = '#version 300 es\nprecision highp float;uniform vec4 K[96];uniform vec4 w;uniform vec3 v;uniform float s;out float G,A,D;vec4 k(int i){return K[clamp(i,0,95)];}vec3 F(float y,float g){int i=int(floor(y));float f=y-float(i);vec4 p0=k(i-1),p1=k(i),p2=k(i+1),p3=k(i+2);vec3 P=.5*(2.*p1+(p2-p0)*f+(2.*p0-5.*p1+4.*p2-p3)*f*f+(3.*p1-p0-3.*p2+p3)*f*f*f).xyz;vec2 d=((p2-p0).xy*(1.-f)+(p3-p1).xy*f)*vec2(s,1.);d=length(d)>1e-6?normalize(d):vec2(0.,1.);vec2 o=vec2(d.y,-d.x);float a=max(v.x-P.z,0.),t=P.z*v.z+w.z,m=smoothstep(.0,2.4,a),W=w.x*(1.+a*1.5)+w.y*a*(.35+.65*min(a,3.)/3.);float S=sin(t*2.1+g*2.2)*.46+sin(t*3.7+g*3.9+1.7)*.3+sin(t*6.1-g*5.3+.6)*.17*m+sin(t*9.7+g*7.1+2.2)*.04*m;float H=sin(t*2.9+g*2.7+4.)*.5+sin(t*5.3-g*4.6+.9)*.3+sin(t*8.3+g*6.4)*.16*m;return vec3(P.xy*vec2(s,1.)+o*W*mix(g*.9,S+g*.32,m)+d*W*H*.85*m*m,P.z);}void main(){int c=gl_VertexID/6,n=gl_VertexID-c*6,a=c/64,b=c-a*64;int da=(n==1||n==2||n==4)?1:0,db=(n==2||n==4||n==5)?1:0;float y=float(a+da)/300.*v.y,g=float(b+db)/32.-1.;vec3 X=F(y,g),g1=F(y,g+.025),g0=F(y,g-.025),y1=F(y+.3,g),y0=F(max(y-.3,0.),g);vec2 dg=(g1-g0).xy/.05,dt=(y1-y0).xy/max(y0.z-y1.z,.012);D=1./(abs(dg.x*dt.y-dg.y*dt.x)+.0008+.0034*smoothstep(.1,3.,v.x-X.z));A=max(v.x-X.z,0.);G=g;gl_Position=vec4(X.xy*vec2(1./s,1.)*2.-1.,0.,1.);}';
-    const ftext = '#version 300 es\nprecision highp float;in float G,A,D;out vec4 o;uniform vec3 n,u;void main(){float d=D*u.y*smoothstep(0.,.3,1.-G*G)*(1.-smoothstep(1.6,4.8,A))*smoothstep(0.,.05,A);float a=clamp(1.-exp(-d),0.,.85)*u.z;vec3 C=mix(vec3(.76,.8,.87),vec3(1.),clamp(.2+d*.9,0.,1.))*n;o=vec4(C*a,a);}';
+    const ftext = '#version 300 es\nprecision highp float;in float G,A,D;out vec4 o;uniform vec3 n,u;void main(){float d=D*u.y*smoothstep(0.,.3,1.-G*G)*(1.-smoothstep(.33*u.x,u.x,A))*smoothstep(0.,.05,A);float a=clamp(1.-exp(-d),0.,.85)*u.z;vec3 C=mix(vec3(.76,.8,.87),vec3(1.),clamp(.2+d*.9,0.,1.))*n;o=vec4(C*a,a);}';
     gl.attachShader(p, shader(gl.VERTEX_SHADER, vtext)); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, ftext)); gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
     return { p, ort: ortVon(p, ['K', 'w', 'v', 's', 'n', 'u']) };
@@ -841,13 +841,13 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     const e = q.e, g = q.glutGroesse ?? q.groesse ?? 1, weg = Math.hypot(q.ex ?? 0, q.ey ?? 0), steigen = q.steigen ?? 1;
     const rx = weg > 0.004 ? q.ex / weg : 0, ry = weg > 0.004 ? q.ey / weg : 1, U = 0.17 * Math.sqrt(g) * steigen, trag = Math.min(1.6, Math.max(0.12, weg / U));
     if (uhr >= e.naechsteMarke) {
-      e.naechsteMarke = Math.max(uhr, e.naechsteMarke + 0.055);
+      e.naechsteMarke = Math.max(uhr, e.naechsteMarke + (fahnenZeit() + 0.4) / (FAHNE - 1));
       const z = (uhr + e.saat) * e.tempo, w = 0.1 * Math.sin(z * e.w2) + 0.07 * Math.sin(z * e.w1 + 2);
       e.marken.unshift({ x: q.gx, y: q.gy, t: uhr, vx: (rx * Math.cos(w) - ry * Math.sin(w)) * U, vy: (rx * Math.sin(w) + ry * Math.cos(w)) * U, k: (q.rauch ?? 1) * (1 - 0.6 * l.zug) });
       if (e.marken.length > FAHNE - 1) e.marken.length = FAHNE - 1;
     }
     for (const m of e.marken) {
-      const a = uhr - m.t, h = m.y * 5.2 - uhr * 0.7 * e.tempo + e.saat, stark = Math.min(1, a / 1.3) * 0.17 * Math.sqrt(g);
+      const a = uhr - m.t, h = m.y * 5.2 - uhr * 0.7 * e.tempo + e.saat, stark = Math.min(1, a / 1.3) * 0.17 * Math.sqrt(g) * (0.45 + 0.55 * Math.sqrt(verteilen));
       const quer = stark * (Math.sin(h * e.w1 * 1.6) * 0.6 + Math.sin(h * 1.9 + m.x * seite * 4 + e.saat) * 0.5 + Math.sin(h * 3.3 + e.saat * 2) * 0.22);
       const auf = U * (0.9 + 0.35 * Math.min(a, 1)) / (1 + 0.16 * a), [wx, wy] = wind(m.x, m.y), f = 1 - Math.exp(-dt / trag);
       m.vx += (quer * 0.62 - m.vx) * f; m.vy += (auf - m.vy) * f;
@@ -856,8 +856,10 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
       m.x += (m.vx + m.wx) * dt / seite; m.y += (m.vy + m.wy) * dt;
     }
   }
+  /** Wie lange eine Fahne sichtbar ist. Verweilen reicht von 3 bis 600 s, die Fahne von 2 bis 12 s, den Rest traegt der Dunst. */
+  const fahnenZeit = () => 1.8 + 10 * Math.pow(Math.min(1, Math.max(0, Math.log(verweilen / 3) / Math.log(200))), 2.6);
   /** Wie breit die Fahne an der Glut ist und wie schnell sie breiter wird. */
-  const fahnenBreite = q => { const g = q.glutGroesse ?? q.groesse ?? 1, d = Math.sqrt(q.dicke ?? 1); return [Math.max(0.0012, 0.0026 * g * d), 0.026 * Math.pow(g, 0.8) * d]; };
+  const fahnenBreite = q => { const g = q.glutGroesse ?? q.groesse ?? 1, d = Math.sqrt(q.dicke ?? 1); return [Math.max(0.0012, 0.0026 * g * d), 0.026 * Math.pow(g, 0.8) * d * (0.3 + 0.7 * Math.pow(verteilen, 0.8))]; };
   function fahneZeichne(q) {
     const e = q.e, n = e.marken.length;
     if (n < 2) return;
@@ -871,7 +873,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     for (const [z, k] of [[0, 1], [37.7, 0.7]]) {
       gl.uniform4f(fahne.ort.w, b[0], b[1] * (z ? 0.8 : 1), (e.saat + z) % 100, 0);
       gl.uniform3f(fahne.ort.v, uhr, Math.min(n, FAHNE - 1), e.tempo);
-      gl.uniform3f(fahne.ort.u, 0, m * k, staerke * Math.min(1, glueh * 1.5));
+      gl.uniform3f(fahne.ort.u, fahnenZeit(), m * k, staerke * Math.min(1, glueh * 1.5));
       gl.drawArrays(gl.TRIANGLES, 0, FL * FQ * 6);
     }
   }
@@ -969,7 +971,8 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
       // Was am Ende einer Fahne verblasst, bleibt als Dunst im Bild.
       for (const q of punkte) if (q.gx != null) for (const m of q.e.marken) {
         const a = uhr - m.t;
-        if (a > 2.2 && a < 4.8) { const [b, w] = fahnenBreite(q), r = (b * (1 + a * 1.5) + w * a) * 1.3; drauf(P.dunst, c.vorn, { m: [m.x, m.y, r], n: [0, 1, 1], k: 0.006 * Math.pow(m.k, 0.6) * dt * Math.min(1.5, q.glutGroesse ?? q.groesse ?? 1) }); }
+        const T = fahnenZeit();
+        if (a > 0.45 * T && a < T) { const [b, w] = fahnenBreite(q), r = (b * (1 + a * 1.5) + w * a) * 1.3 + 0.02 * verteilen; drauf(P.dunst, c.vorn, { m: [m.x, m.y, r], n: [0, 1, 1], k: 0.006 * Math.pow(m.k, 0.6) * dt * Math.min(1.5, q.glutGroesse ?? q.groesse ?? 1) }); }
       }
       for (const q of punkte) if (q.mx != null) wolken(q, (w, a, o) => {
         if (a > 0.5) drauf(P.fleck, c.vorn, { m: [o.x, o.y, o.r * 1.5], v: [w.saat, 0, 0, 0], n: o.n, k: 0.34 * w.k * (1 - 0.6 * (q.zu ?? 0)) * Math.sin(Math.PI * (a - 0.5) / 0.5) * dt / w.lebt, f: 0.12, z: uhr * 0.8 });
