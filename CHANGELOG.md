@@ -88,7 +88,7 @@ major release.
   changes, and nothing is drawn into the image itself. "Next without points" goes
   on to the next image, "Sliders for all images" copies the look to every image. The settings have a switch each for the ember and for
   exhaling, smoke strength, time between puffs, how long the smoke lingers, how
-  far it spreads, a button that removes the points of all images, and the smoke color.
+  far it spreads, its speed, a button that removes the points of all images, and the smoke color.
   Ember smoke and exhaled smoke can have different colors; "Natural" makes the
   first bluish and the second slightly warm. As long as no image has points, nothing runs. The points belong to the
   content of the image and are not part of the ZIP export.

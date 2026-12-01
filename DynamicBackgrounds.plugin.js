@@ -240,7 +240,7 @@ const BEREICHE = {
   ambient:    [['transition', 'ambient'], ['transition', 'ambientSpeed'], ['transition', 'atmosphere'], ['transition', 'atmosphereStrength'], ['transition', 'atmosphereSpeed'], [null, 'atmospherePause']],
   image:      [['adjustment', 'dimming'], ['adjustment', 'blur'], ['adjustment', 'grayscale'], ['adjustment', 'saturate'], ['adjustment', 'contrast'], ['adjustment', 'xPosition'], ['adjustment', 'yPosition'], ['adjustment', 'parallax']],
   // Wie bei Diashow und Uebergang: Der Schalter gehoert nicht zum Reset.
-  ember:      [['ember', 'glow'], ['ember', 'exhale'], ['ember', 'strength'], ['ember', 'interval'], ['ember', 'linger'], ['ember', 'spread'], ['ember', 'color'], ['ember', 'custom']],
+  ember:      [['ember', 'glow'], ['ember', 'exhale'], ['ember', 'strength'], ['ember', 'interval'], ['ember', 'linger'], ['ember', 'spread'], ['ember', 'speed'], ['ember', 'color'], ['ember', 'custom']],
   hover:      [[null, 'hoverEffect']],
   photo:      [[null, 'photoKey']],
   /* Weder der Schalter privacyHidden noch die Liste der privaten Kategorien
@@ -289,7 +289,8 @@ const GLUT_GRENZEN = {
   strength: { min: 10, max: 100, standard: 80 },
   interval: { min: 8, max: 90, standard: 18 },
   linger:   { min: 3, max: 600, standard: 120 },
-  spread:   { min: 0, max: 300, standard: 100 }
+  spread:   { min: 0, max: 300, standard: 100 },
+  speed:    { min: 10, max: 300, standard: 100 }
 };
 /* Was ein Bild fuer sich festlegen kann; fehlt ein Wert, gelten die Einstellungen. Das
    Gemeinsame betrifft den Rauch im ganzen Bild, weil er sich dort vermischt. Ohne style quillt
@@ -297,6 +298,7 @@ const GLUT_GRENZEN = {
 const GLUT_BILD = {
   linger:   { ...GLUT_GRENZEN.linger, name: 'Smoke stays', suffix: ' s' },
   spread:   { ...GLUT_GRENZEN.spread, name: 'Smoke spreads', suffix: ' %' },
+  speed:    { ...GLUT_GRENZEN.speed, name: 'Smoke speed', suffix: ' %' },
   interval: { ...GLUT_GRENZEN.interval, name: 'Time between puffs', suffix: ' s' }
 };
 const GLUT_FIGUR = {
@@ -686,7 +688,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
      liegt viel Rauch hintereinander, dort leuchten die Linien von selbst. */
   const FAHNE = 96, FL = 300, FQ = 64;
   const fahne = (() => {
-    const p = gl.createProgram(), vtext = '#version 300 es\nprecision highp float;uniform vec4 K[96];uniform vec4 w,h,r;uniform vec3 v;uniform float s;out float G,A,D;vec4 k(int i){return K[clamp(i,0,95)];}vec3 F(float y,float g){int i=int(floor(y));float f=y-float(i);vec4 p0=k(i-1),p1=k(i),p2=k(i+1),p3=k(i+2);vec4 P=.5*(2.*p1+(p2-p0)*f+(2.*p0-5.*p1+4.*p2-p3)*f*f+(3.*p1-p0-3.*p2+p3)*f*f*f);float a=max(v.x-P.z,0.);vec2 d=normalize(mix(r.xy,r.zw,smoothstep(0.,1.6,a)));vec2 o=vec2(d.y,-d.x);float t=P.z*v.z+w.z,m=smoothstep(.0,w.w,a),W=max(P.w,.0004);float S=sin(t*2.1+g*2.2)*.46+sin(t*3.7+g*3.9+1.7)*.3+sin(t*6.1-g*5.3+.6)*.17*m+sin(t*9.7+g*7.1+2.2)*.04*m;float H=sin(t*2.9+g*2.7+4.)*.5+sin(t*5.3-g*4.6+.9)*.3+sin(t*8.3+g*6.4)*.16*m;vec2 X=P.xy*vec2(s,1.)+o*W*mix(g*.9,S+g*.32,m)+d*W*H*.85*m*m;X=max(X,-X*.55);vec2 e=vec2(s,1.)-X;e=max(e,-e*.55);return vec3(vec2(s,1.)-e,P.z);}void main(){int c=gl_VertexID/6,n=gl_VertexID-c*6,N=int(h.y),a=c/N,b=c-a*N;int da=(n==1||n==2||n==4)?1:0,db=(n==2||n==4||n==5)?1:0;float y=float(a+da)/h.x*v.y,g=float(b+db)/h.y*2.-1.;vec3 X=F(y,g),g1=F(y,g+.025),g0=F(y,g-.025),y1=F(y+.3,g),y0=F(max(y-.3,0.),g);vec2 dg=(g1-g0).xy/.05,dt=(y1-y0).xy/max(y0.z-y1.z,.012);D=1./(abs(dg.x*dt.y-dg.y*dt.x)+w.x+w.y*smoothstep(.1,3.,v.x-X.z));A=max(v.x-X.z,0.);if(h.w>0.){float E=(X.z-h.z)/h.w;D*=E<=0.||E>=1.?0.:smoothstep(0.,.06,E)*(1.-.25*E)*(1.-smoothstep(.6,1.,E));}G=g;gl_Position=vec4(X.xy*vec2(1./s,1.)*2.-1.,0.,1.);}';
+    const p = gl.createProgram(), vtext = '#version 300 es\nprecision highp float;uniform vec4 K[96];uniform vec4 w,h,r;uniform vec3 v;uniform float s;out float G,A,D;vec4 k(int i){return K[clamp(i,0,95)];}vec3 F(float y,float g){int i=int(floor(y));float f=y-float(i);vec4 p0=k(i-1),p1=k(i),p2=k(i+1),p3=k(i+2);vec4 P=.5*(2.*p1+(p2-p0)*f+(2.*p0-5.*p1+4.*p2-p3)*f*f+(3.*p1-p0-3.*p2+p3)*f*f*f);float a=max(v.x-P.z,0.);vec2 d=normalize(mix(r.xy,r.zw,smoothstep(0.,1.6,a)));vec2 o=vec2(d.y,-d.x);float t=P.z*v.z+w.z,m=smoothstep(.0,w.w,a),W=max(P.w,.0004);float S=sin(t*2.1+g*2.2)*.46+sin(t*3.7+g*3.9+1.7)*.3+sin(t*6.1-g*5.3+.6)*.17*m+sin(t*9.7+g*7.1+2.2)*.04*m;float H=sin(t*2.9+g*2.7+4.)*.5+sin(t*5.3-g*4.6+.9)*.3+sin(t*8.3+g*6.4)*.16*m;vec2 X=P.xy*vec2(s,1.)+o*W*mix(g*.9,S+g*.32,m)+d*W*H*.85*m*m;return vec3(X,P.z);}void main(){int c=gl_VertexID/6,n=gl_VertexID-c*6,N=int(h.y),a=c/N,b=c-a*N;int da=(n==1||n==2||n==4)?1:0,db=(n==2||n==4||n==5)?1:0;float y=float(a+da)/h.x*v.y,g=float(b+db)/h.y*2.-1.;vec3 X=F(y,g),g1=F(y,g+.025),g0=F(y,g-.025),y1=F(y+.3,g),y0=F(max(y-.3,0.),g);vec2 dg=(g1-g0).xy/.05,dt=(y1-y0).xy/max(y0.z-y1.z,.012);D=1./(abs(dg.x*dt.y-dg.y*dt.x)+w.x+w.y*smoothstep(.1,3.,v.x-X.z));A=max(v.x-X.z,0.);if(h.w>0.){float E=(X.z-h.z)/h.w;D*=E<=0.||E>=1.?0.:smoothstep(0.,.06,E)*(1.-.25*E)*(1.-smoothstep(.6,1.,E));}G=g;gl_Position=vec4(X.xy*vec2(1./s,1.)*2.-1.,0.,1.);}';
     const ftext = '#version 300 es\nprecision highp float;in float G,A,D;out vec4 o;uniform vec3 n,u;void main(){float d=D*u.y*smoothstep(0.,.3,1.-G*G)*(1.-smoothstep(.33*u.x,u.x,A))*smoothstep(0.,.05,A);float a=clamp(1.-exp(-d),0.,.85)*u.z;vec3 C=mix(vec3(.76,.8,.87),vec3(1.),clamp(.2+d*.9,0.,1.))*n;o=vec4(C*a,a);}';
     gl.attachShader(p, shader(gl.VERTEX_SHADER, vtext)); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, ftext)); gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
@@ -754,7 +756,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
   };
   const paar = (b, h, art) => { const x = { vorn: feld(b, h, art), hinten: feld(b, h, art), tausche() { [x.vorn, x.hinten] = [x.hinten, x.vorn]; } }; return x; };
   let v, c, dr, di, wi, wo, akku, glatt, bildDauer = 1 / 60, seite = 0, staerke = 0.8, dt = TAKT;
-  let punkte = [], aktiv = false, uhr = 0, glueh = 0, farbe = [1, 1, 1], farbeGlut = [0.78, 0.87, 1], abstand = 18, verweilen = 120, verteilen = 1;
+  let punkte = [], aktiv = false, uhr = 0, glueh = 0, farbe = [1, 1, 1], farbeGlut = [0.78, 0.87, 1], abstand = 18, verweilen = 120, verteilen = 1, tempo = 1, uhrEcht = 0;
   const felder = () => [v?.vorn, v?.hinten, c?.vorn, c?.hinten, dr?.vorn, dr?.hinten, di, wi, wo, akku].filter(Boolean);
   function baue() {
     for (const x of felder()) { gl.deleteTexture(x.tex); gl.deleteFramebuffer(x.fb); }
@@ -797,26 +799,28 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
   const zufall = (a, b) => a + (b - a) * Math.random();
   // Hoeher schaukelt die Verstaerkung Zacken in Rastergroesse auf, fast so schnell wie die Stroemung selbst.
   const VERSTAERKEN = 0.6;
-  const ZUG = 2.1, HALTEN = 1.1;
+  /* tempo verlangsamt oder beschleunigt den Rauch, nicht den Menschen: Die Rechnung laeuft in Rauchzeit,
+     deshalb werden Ziehen, Halten, Ausatmen, Pausen und Verweilen in sie umgerechnet. */
+  const ZUG = () => 2.1 * tempo, HALTEN = () => 1.1 * tempo;
   // Jede Figur hat ihren eigenen Zufall: Sonst flackern und steigen zwei Zigaretten im Gleichtakt.
   function eigen(q) {
-    return { saat: zufall(0, 1000), w1: zufall(0.5, 1), w2: zufall(1.3, 2.4), w3: zufall(3, 5.5), tempo: zufall(0.85, 1.15), beginn: uhr + q.ab, runde: 0, kraft: 1, lang: 1, weit: 0, wolken: [], naechste: 0, marken: [], naechsteMarke: 0, atem: [] };
+    return { saat: zufall(0, 1000), w1: zufall(0.5, 1), w2: zufall(1.3, 2.4), w3: zufall(3, 5.5), tempo: zufall(0.85, 1.15), beginn: uhr + q.ab * tempo, runde: 0, kraft: 1, lang: 1, weit: 0, wolken: [], naechste: 0, marken: [], naechsteMarke: 0, atem: [] };
   }
-  const atemDauer = (q, e) => (q.dauer ?? 3.2) * e.lang;
+  const atemDauer = (q, e) => (q.dauer ?? 3.2) * e.lang * tempo;
   /** Wo im Atemzug: wie stark gezogen und wie stark gepustet wird (0 bis 1), a ist der Anteil des Pustens. */
   function lage(q) {
     const e = q.e, t = uhr - e.beginn;
     if (q.mx == null || t < 0) return { zug: 0, aus: 0, a: -1 };
-    const a = (t - ZUG - HALTEN) / atemDauer(q, e);
+    const a = (t - ZUG() - HALTEN()) / atemDauer(q, e);
     return {
-      zug: t < ZUG + 0.7 ? weich(0, ZUG * 0.6, t) * (1 - weich(ZUG * 0.75, ZUG + 0.7, t)) : 0,
+      zug: t < ZUG() + 0.7 * tempo ? weich(0, ZUG() * 0.6, t) * (1 - weich(ZUG() * 0.75, ZUG() + 0.7 * tempo, t)) : 0,
       // Schnell da, lange kraeftig, am Ende geht die Luft aus.
       aus: a > 0 && a < 1 ? weich(0, 0.07, a) * (1 - 0.22 * a) * (1 - weich(0.62, 1, a)) : 0, a
     };
   }
   function runde(q) {
     const e = q.e, t = uhr - e.beginn;
-    if (q.mx == null || t < Math.max(abstand * (e.warte ?? 1), ZUG + HALTEN + atemDauer(q, e) + 1.2)) return;
+    if (q.mx == null || t < Math.max(abstand * tempo * (e.warte ?? 1), ZUG() + HALTEN() + atemDauer(q, e) + 1.2 * tempo)) return;
     e.beginn = uhr; e.runde++; e.warte = zufall(0.75, 1.25); e.kraft = zufall(0.85, 1.1); e.lang = zufall(0.85, 1.15); e.weit = 0;
   }
   /* Wie weit gepusteter Rauch nach der Zeit a ist. Bis L (dem zweiten Punkt) haelt der Strahl
@@ -825,11 +829,12 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
   const atemTempo = L => 0.32 + 1.5 * L;
   function atemWeg(L, a) { const kern = L / atemTempo(L); return a < kern ? a / kern * L : L * Math.pow(1 + 2 * (a - kern) / kern, 0.42); }
   /* RAND: Wer ueber den Rand hinaus kaeme, staut sich davor, laeuft an ihm entlang und rollt ein
-     Stueck zurueck. Gerechnet wird ungestoert weiter, umgelenkt erst beim Zeichnen; seit sagt, zu
+     Stueck zurueck. Die Waende stehen etwas ausserhalb: Dort, wo er sich staut, liegen die Schleier eng
+     und unruhig uebereinander, das soll man nicht sehen. Gerechnet wird ungestoert weiter, umgelenkt erst beim Zeichnen; seit sagt, zu
      welcher Seite. x und y in Hoehen. */
   function rand(x, y, seit) {
     // Weicher Knick statt einer Grenze: Faelle mit hartem Uebergang liessen die Schleier zittern.
-    const E = 0.05, w = 0.03, sp = d => d > 12 * w ? 0 : d < -12 * w ? -d : w * Math.log1p(Math.exp(-d / w)), zur = o => 0.15 * (1 - Math.exp(-o * 0.9));
+    const E = -0.13, w = 0.04, sp = d => d > 12 * w ? 0 : d < -12 * w ? -d : w * Math.log1p(Math.exp(-d / w)), zur = o => 0.3 * (1 - Math.exp(-o * 0.8));
     let l = sp(x - E), r = sp(seite - E - x), u = sp(y - E), o = sp(1 - E - y);
     x += l + zur(l) - r - zur(r); y += u + zur(u) - o - zur(o);
     x += seit * 0.7 * (u + o); y += seit * 0.7 * (l + r);
@@ -975,7 +980,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     inRauch(P.band, { m: [q.mx, q.my, mund], v: [dx, dy, r, U * dt], k: dicht, f: 0.28, z: z * 0.55, n: [e.saat % 50, 0, 0] });
     // Darueber lockere Wolken, langsam und gross: Das Band allein sieht aus wie Sahne.
     if (druck > 0.03 && uhr >= e.naechste) {
-      e.naechste = uhr + zufall(0.12, 0.2);
+      e.naechste = uhr + zufall(0.12, 0.2) * tempo;
       e.wolken.push({ t: uhr, saat: zufall(0, 400), w: zufall(-0.22, 0.22), l: L * zufall(0.8, 1.12), lebt: zufall(3.6, 5), k: (0.4 + 0.6 * druck) * (q.menge ?? 1), r: zufall(0.8, 1.2), s: zufall(-1, 1), mund });
     }
   }
@@ -995,7 +1000,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     }
     if (druck > 0.02 && uhr >= e.naechste) {
       const oeffnen = 0.1 * (q.breite ?? 1) + 0.35 * zu;
-      e.naechste = uhr + (0.07 + 0.05 * zu) * zufall(0.8, 1.2);
+      e.naechste = uhr + (0.07 + 0.05 * zu) * zufall(0.8, 1.2) * tempo;
       e.wolken.push({ t: uhr, saat: zufall(0, 400), w: (zufall(-1, 1) + zufall(-1, 1)) * 0.5 * oeffnen * 1.3, l: L * zufall(0.8, 1.1), lebt: 2 * zufall(0.85, 1.2), k: (0.35 + 0.65 * druck) * menge, r: zufall(0.8, 1.25), s: zufall(-1, 1) });
     }
   }
@@ -1063,7 +1068,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     for (let i = 0; i < DRUCK; i++) { male(P.loese, dr.hinten, dr.vorn, di); dr.tausche(); }
     male(P.ziehe, v.hinten, v.vorn, dr.vorn); v.tausche();
     inLuft(P.wand, {});
-    male(P.trageDicht, c.hinten, c.vorn, v.vorn, { k: Math.exp(-(aktiv ? Math.LN2 / verweilen : 1.1) * dt), f: verteilen, z: uhr * 0.22 }); c.tausche();
+    male(P.trageDicht, c.hinten, c.vorn, v.vorn, { k: Math.exp(-(aktiv ? Math.LN2 / verweilen : 1.1) * dt / tempo), f: verteilen, z: uhr * 0.22 }); c.tausche();
   }
   function zeichne() {
     if (!c) return;
@@ -1092,7 +1097,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
       gl.blendFunc(gl.ONE, gl.ONE);
       for (const q of punkte) {
         if (q.gx == null) continue;
-        const e = q.e, z = (uhr + e.saat) * e.tempo, l = lage(q), ruhig = 0.5 + 0.5 * Math.sin(z * e.w2) * Math.sin(z * e.w1), zittern = 0.04 * Math.sin(z * 13) + 0.03 * Math.sin(z * 29);
+        const e = q.e, z = (uhrEcht + e.saat) * e.tempo, l = lage(q), ruhig = 0.5 + 0.5 * Math.sin(z * e.w2) * Math.sin(z * e.w1), zittern = 0.04 * Math.sin(z * 13) + 0.03 * Math.sin(z * 29);
         male(P.glut, null, c.vorn, null, { m: [q.gx, q.gy, (0.0105 + 0.004 * l.zug) * (q.glutGroesse ?? q.groesse ?? 1)], k: (0.28 + (q.mx == null ? 0.34 : 0.12) * ruhig + zittern + l.zug) * glueh * (q.licht ?? 1) });
       }
     }
@@ -1114,8 +1119,11 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     },
     /** Dieselben Figuren mit neuen Werten oder an neuer Stelle, ohne den Atem neu zu beginnen. */
     verschiebe(liste) { if (punkte.length === liste.length) punkte = punkte.map((q, i) => ({ ...liste[i], e: q.e })); },
-    werte(w) { if (w.farbe) farbe = w.farbe; if (w.farbeGlut) farbeGlut = w.farbeGlut; if (w.abstand) abstand = w.abstand; if (w.verweilen) verweilen = w.verweilen; if (w.verteilen != null) verteilen = w.verteilen; },
-    weiter(sekunden) { if (sekunden > 0) bildDauer = sekunden; const n = Math.max(1, Math.ceil(sekunden / TAKT - 1e-6)); if (sekunden > 0) { dt = sekunden / n; for (let i = 0; i < n; i++) schritt(); glueh += ((aktiv ? 1 : 0) - glueh) * (1 - Math.exp(-sekunden * 2.2)); } zeichne(); },
+    werte(w) { if (w.farbe) farbe = w.farbe; if (w.farbeGlut) farbeGlut = w.farbeGlut; if (w.abstand) abstand = w.abstand; if (w.verweilen) verweilen = w.verweilen; if (w.verteilen != null) verteilen = w.verteilen;
+      // Laufende Atemzuege mitnehmen, sonst springen sie beim Verstellen an eine andere Stelle.
+      if (w.tempo > 0 && w.tempo !== tempo) { for (const q of punkte) q.e.beginn = uhr - (uhr - q.e.beginn) * w.tempo / tempo; tempo = w.tempo; }
+     },
+    weiter(sekunden) { if (sekunden > 0) bildDauer = sekunden; uhrEcht += sekunden; const n = Math.max(1, Math.ceil(sekunden * Math.max(1, tempo) / TAKT - 1e-6)); if (sekunden > 0) { dt = sekunden * tempo / n; for (let i = 0; i < n; i++) schritt(); glueh += ((aktiv ? 1 : 0) - glueh) * (1 - Math.exp(-sekunden * 2.2)); } zeichne(); },
     ende() { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
   };
 }
@@ -6674,6 +6682,7 @@ module.exports = meta => {
           jsx(SliderRow, { key: 'in', label: 'Time between puffs', value: settings.ember.interval, min: GLUT_GRENZEN.interval.min, max: GLUT_GRENZEN.interval.max, suffix: ' s', standard: GLUT_GRENZEN.interval.standard, disabled: !settings.ember.enabled || !settings.ember.exhale, onCommit: v => setzeEinstellung('ember', 'interval', v) }),
           jsx(SliderRow, { key: 'li', label: 'Smoke lingers', value: settings.ember.linger, min: GLUT_GRENZEN.linger.min, max: GLUT_GRENZEN.linger.max, step: 5, suffix: ' s', standard: GLUT_GRENZEN.linger.standard, disabled: !settings.ember.enabled, onCommit: v => setzeEinstellung('ember', 'linger', v) }),
           jsx(SliderRow, { key: 'sp', label: 'Smoke spreads', value: settings.ember.spread, min: GLUT_GRENZEN.spread.min, max: GLUT_GRENZEN.spread.max, step: 5, suffix: ' %', standard: GLUT_GRENZEN.spread.standard, disabled: !settings.ember.enabled, onCommit: v => setzeEinstellung('ember', 'spread', v) }),
+          jsx(SliderRow, { key: 'sd', label: 'Smoke speed', value: settings.ember.speed, min: GLUT_GRENZEN.speed.min, max: GLUT_GRENZEN.speed.max, step: 5, suffix: ' %', standard: GLUT_GRENZEN.speed.standard, disabled: !settings.ember.enabled, onCommit: v => setzeEinstellung('ember', 'speed', v) }),
           jsx('div', { key: 'co', className: 'DynamicBackgrounds-row stacked' }, [
             jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, 'Smoke color'),
             jsx('div', { key: 'c', className: 'DynamicBackgrounds-filterChips' }, [
@@ -11079,7 +11088,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       const e = wahl(), alle = e.color === 'custom' ? e.custom : e.color;
       const ton = (f, natur) => f === 'natural' ? natur : f === 'white' ? [1, 1, 1] : rauchTon(f === 'accent' ? getComputedStyle(document.documentElement).getPropertyValue('--db-accent-1') : f);
       return { staerke: e.strength / 100, werte: {
-        abstand: o.interval ?? e.interval, verweilen: o.linger ?? e.linger, verteilen: (o.spread ?? e.spread) / 100,
+        abstand: o.interval ?? e.interval, verweilen: o.linger ?? e.linger, verteilen: (o.spread ?? e.spread) / 100, tempo: (o.speed ?? e.speed) / 100,
         farbe: ton(o.color ?? alle, GLUT_NATUR.mund), farbeGlut: ton(o.emberColor ?? o.color ?? alle, GLUT_NATUR.glut)
       } };
     }
