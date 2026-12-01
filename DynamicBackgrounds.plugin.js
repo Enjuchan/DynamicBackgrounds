@@ -670,7 +670,7 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
 function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1 / 60 } = {}) {
   const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, powerPreference: 'low-power' });
   if (!gl || !gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) return null;
-  gl.getExtension('OES_texture_float_linear');
+  const genau = gl.getExtension('EXT_color_buffer_float') && gl.getExtension('OES_texture_float_linear') && gl.getExtension('EXT_float_blend');
   const kopf = '#version 300 es\nprecision highp float;in vec2 u;out vec4 o;uniform sampler2D a,b;uniform vec2 t;uniform float s,d,k,f,z;uniform vec3 m;uniform vec4 v;';
   const shader = (art, text) => { const x = gl.createShader(art); gl.shaderSource(x, text); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
   const vert = shader(gl.VERTEX_SHADER, '#version 300 es\nin vec2 p;out vec2 u;void main(){u=p*.5+.5;gl_Position=vec4(p,0.,1.);}');
@@ -718,7 +718,8 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
        langsam. Weil sie abnimmt, weicht die Luft zur Seite aus und der Strahl wird von selbst breiter. */
     strahl: programm(K + 'uniform vec3 n;void main(){vec4 w=texture(a,u);vec2 p=(u-m.xy)*vec2(s,1.);float x=dot(p,v.xy),y=dot(p,vec2(-v.y,v.x)),q=clamp(x/m.z,0.,1.),b=v.w+k*max(x,0.);float U=v.z*(1.-.9*pow(q,1.25)),g=smoothstep(-b,b*.3,x)*(1.-smoothstep(f*.75,f+b,x))*(1.-smoothstep(.7,1.12,x/m.z));float h=g*exp(-y*y/(b*b)),j=g*exp(-y*y/(b*b*2.5));vec2 l=p*(1./(v.w*2.+k*m.z*.6+.03)),o2=p*17.;l=K(l+n.z)*.5+K(o2+n.z*.7)*.5;o=vec4(mix(w.xy,v.xy*U,h*(1.-exp(-d*n.x)))+l*j*v.z*q*n.y*d,w.z,1.);}'),
     quelle: programm('void main(){vec4 w=texture(a,u);vec2 p=(u-m.xy)*vec2(s,1.);w.z+=k*exp(-dot(p,p)/(m.z*m.z));o=w;}'),
-    dunst: programm('void main(){vec2 p=(u-m.xy)*vec2(s,1.)/m.z;o=vec4(0.,0.,k*exp(-dot(p,p)),0.);}'),
+    dunst: programm('uniform vec3 n;void main(){vec2 p=(u-m.xy)*vec2(s,1.)/m.z;float g=k*exp(-dot(p,p));o=vec4(g*n.x,g*n.y,0.,0.);}'),
+    trageDunst: programm(K + 'void main(){vec2 p=u*vec2(s,1.),w=texture(b,u).xy+(K(p*1.3+3.)*.02+K(p*3.1)*.014+K(p*6.7+8.)*.008)*f;vec2 q=clamp(u-d*w/vec2(s,1.),t*.5,1.-t*.5),e=t*1.4;vec4 M=(texture(a,q+vec2(e.x,0.))+texture(a,q-vec2(e.x,0.))+texture(a,q+vec2(0.,e.y))+texture(a,q-vec2(0.,e.y)))*.25;o=mix(texture(a,q),M,1.-exp(-d*(.3+1.2*f)))*k;}'),
     // Quer ueber den Mund ein weiches Band; die Dichte aendert sich darin nur sanft. Einzelne Straenge sieht man als Streifen.
     band: programm(N + 'uniform vec3 n;void main(){vec2 p=(u-m.xy)*vec2(s,1.);float x=dot(p,v.xy),y=dot(p,vec2(-v.y,v.x))/m.z,e=max(max(-x,x-v.w),0.)/v.z;float g=exp(-e*e)*exp(-y*y*2.2)*(.72+N(vec2(y*.75+n.x,z))*.85+N(vec2(y*1.5+n.x*2.,z*1.9))*.3);o=texture(a,u)+vec4(max(g,0.)*k,max(g,0.)*k*f,0.,0.);}'),
     schiebe: programm('void main(){vec4 w=texture(a,u);vec2 p=(u-m.xy)*vec2(s,1.);w.xy+=v.xy*exp(-dot(p,p)/(m.z*m.z));o=w;}'),
@@ -730,7 +731,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     wand: programm('void main(){vec4 w=texture(a,u);vec2 q=smoothstep(vec2(0.),1.5*t,min(u,1.-u)-t*.5);o=vec4(w.xy*q,w.z,1.);}'),
     glut: programm('void main(){vec2 p=(u-m.xy)*vec2(s,1.);float r=length(p)/m.z,n=fract(sin(dot(floor(p*900.),vec2(12.9,78.2)))*43758.5);float e=exp(-r*r*2.2)*(.75+.35*n),g=exp(-r*1.05)*.34+exp(-r*.22)*.07;o=vec4((vec3(1.,.42,.1)*e+vec3(1.,.2,.04)*g+vec3(1.,.85,.5)*pow(e,4.)*.7)*k,0.);}'),
     /* Nur ein Wert je Stelle und ein schmaler Schein, sonst sieht man duenne Raender mehrfach. */
-    zeige: programm('uniform vec3 n;vec2 R(vec2 q){return clamp(q,vec2(.014/s,.014),1.-vec2(.014/s,.014));}void main(){vec2 q=R(u),e=t*1.2,l=t*3.;vec4 T=texture(a,q);vec4 M=(texture(a,R(u+e))+texture(a,R(u-e))+texture(a,R(u+vec2(e.x,-e.y)))+texture(a,R(u+vec2(-e.x,e.y))))*.25;float c=T.x,i=clamp((texture(a,R(u+vec2(-l.x,l.y))).x-texture(a,R(u+vec2(l.x,-l.y))).x)*-.5,-1.,1.);float A=1.-exp(-mix(c,M.x,.45)*1.25);vec3 F=mix(vec3(.68,.71,.78),vec3(.96,.97,1.),clamp(.55+i*.4+c*.22,0.,1.))*m;float B=1.-exp(-mix(T.z,M.z,.5));vec3 G=vec3(.86,.88,.92)*n;float S=1.-(1.-A)*(1.-B);vec3 C=F*A*(1.-B)+G*B;float y=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;S=clamp(S*k+y/255.*step(.002,S),0.,.94);o=vec4(C*k,S);}'),
+    zeige: programm('uniform vec3 n;vec2 R(vec2 q){return clamp(q,vec2(.014/s,.014),1.-vec2(.014/s,.014));}void main(){vec2 q=R(u),e=t*1.2,l=t*3.;vec4 T=texture(a,q);vec2 U=texture(b,q).xy;vec4 M=(texture(a,R(u+e))+texture(a,R(u-e))+texture(a,R(u+vec2(e.x,-e.y)))+texture(a,R(u+vec2(-e.x,e.y))))*.25;float c=T.x,i=clamp((texture(a,R(u+vec2(-l.x,l.y))).x-texture(a,R(u+vec2(l.x,-l.y))).x)*-.5,-1.,1.);float A=1.-exp(-mix(c,M.x,.45)*1.25-U.x*1.15);vec3 F=mix(vec3(.68,.71,.78),vec3(.96,.97,1.),clamp(.55+i*.4+c*.22,0.,1.))*m;float B=1.-exp(-U.y*1.15);vec3 G=vec3(.86,.88,.92)*n;float S=1.-(1.-A)*(1.-B);vec3 C=F*A*(1.-B)+G*B;float y=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;S=clamp(S*k+y/255.*step(.002,S),0.,.94);o=vec4(C*k,S);}'),
     /* Gepusteter Rauch besteht aus Wolken, die sich vom Mund loesen, langsamer und groesser werden;
        ihr Muster waechst mit. Nur gestroemt, wuerde daraus in zwei Dimensionen ein glattes Band.
        wolke zeichnet sie, fleck legt dasselbe Muster am Ende in den gestroemten Rauch. */
@@ -748,8 +749,8 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
     for (const [n, w] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, n, w);
-    const [innen, form] = art === 1 ? [gl.R16F, gl.RED] : art === 2 ? [gl.RG16F, gl.RG] : art === 8 ? [gl.RGBA8, gl.RGBA] : [gl.RGBA16F, gl.RGBA];
-    gl.texImage2D(gl.TEXTURE_2D, 0, innen, b, h, 0, form, art === 8 ? gl.UNSIGNED_BYTE : gl.HALF_FLOAT, null);
+    const [innen, form] = art === 1 ? [gl.R16F, gl.RED] : art === 2 ? [gl.RG16F, gl.RG] : art === 32 ? [gl.RG32F, gl.RG] : art === 8 ? [gl.RGBA8, gl.RGBA] : [gl.RGBA16F, gl.RGBA];
+    gl.texImage2D(gl.TEXTURE_2D, 0, innen, b, h, 0, form, art === 8 ? gl.UNSIGNED_BYTE : art === 32 ? gl.FLOAT : gl.HALF_FLOAT, null);
     const fb = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
@@ -757,13 +758,15 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     return { tex, fb, b, h };
   };
   const paar = (b, h, art) => { const x = { vorn: feld(b, h, art), hinten: feld(b, h, art), tausche() { [x.vorn, x.hinten] = [x.hinten, x.vorn]; } }; return x; };
-  let v, c, dr, di, wi, wo, akku, glatt, bildDauer = 1 / 60, seite = 0, staerke = 0.8, dt = TAKT;
-  let punkte = [], aktiv = false, uhr = 0, glueh = 0, farbe = [1, 1, 1], farbeGlut = [0.78, 0.87, 1], abstand = 18, verweilen = 120, verteilen = 1, tempo = 1, uhrEcht = 0;
-  const felder = () => [v?.vorn, v?.hinten, c?.vorn, c?.hinten, dr?.vorn, dr?.hinten, di, wi, wo, akku].filter(Boolean);
+  let v, c, du, dr, di, wi, wo, akku, glatt, bildDauer = 1 / 60, seite = 0, staerke = 0.8, dt = TAKT;
+  let punkte = [], aktiv = false, uhr = 0, glueh = 0, farbe = [1, 1, 1], farbeGlut = [0.78, 0.87, 1], abstand = 18, verweilen = 120, verteilen = 1, tempo = 1, uhrEcht = 0, vollGlut = 0, vollMund = 0;
+  const felder = () => [v?.vorn, v?.hinten, du?.vorn, du?.hinten, c?.vorn, c?.hinten, dr?.vorn, dr?.hinten, di, wi, wo, akku].filter(Boolean);
   function baue() {
     for (const x of felder()) { gl.deleteTexture(x.tex); gl.deleteFramebuffer(x.fb); }
     const gb = Math.round(GH * seite);
     v = paar(gb, GH, 4); dr = paar(gb, GH, 1); di = feld(gb, GH, 1); wi = feld(gb, GH, 1); c = paar(Math.round(DH * seite), DH, 4);
+    // Dunst grob, aber genau: Mit halber Genauigkeit schnitte jeder Schritt etwas ab, und nach einer Minute waere er weg.
+    du = paar(gb, GH, genau ? 32 : 2);
     // Fahnen, Strahl und Wolken sind weich, dafuer reicht eine kleinere Flaeche: Es liegt viel uebereinander.
     wo = feld(Math.round(720 * seite), 720, 8);
     akku = feld(wo.b, wo.h, 4);   // halbe Genauigkeit: In 8 Bit bliebe beim Ausblenden ein Rest stehen
@@ -1040,6 +1043,47 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
       j: [(0.025 * g + 0.1 * L) * (q.wolke ?? 1), 0.006 * g, 1]
     };
   }
+  /* DUNST: Was verweilt. Jede Fahne und jeder Atemzug legt ueber seine Lebenszeit eine feste Menge
+     Rauch ins Bild, auch was den Rand hinauszieht; es wird dann am Rand abgelegt, sonst bliebe bei
+     langem Verweilen nichts im Bild. Damit es nicht zuwaechst, kommt umso weniger dazu, je voller
+     es ist; voll ist die geschaetzte mittlere Dichte. */
+  const VOLL = 0.85;
+  function lege(x, y, r, menge, mund) {
+    x = Math.min(seite - 0.03, Math.max(0.03, x)); y = Math.min(0.97, Math.max(0.03, y));
+    drauf(P.dunst, du.vorn, { m: [x / seite, y, r], n: [mund ? 1 : 0, mund ? 0 : 1, 1], k: menge * seite / (Math.PI * r * r) });
+  }
+  function verweile() {
+    const halb = Math.exp(-(aktiv ? Math.LN2 / verweilen : 1.1) * dt / tempo);
+    vollGlut *= halb; vollMund *= halb;
+    if (!aktiv) return;
+    const T = fahnenZeit(), von = 1.4, bis = Math.max(2.4, Math.min(T, 4.6)), zahl = (bis - von) / ((T + 0.4) / (FAHNE - 1));
+    for (const q of punkte) {
+      const e = q.e;
+      if (q.gx != null) {
+        const [b, w] = fahnenBreite(q), R = 0.0021 * Math.sqrt(q.glutGroesse ?? q.groesse ?? 1) * Math.max(0, 1 - vollGlut / VOLL) * dt * tG(q);
+        for (const m of e.marken) {
+          const a = e.uG - m.t;
+          if (a < von || a > bis) continue;
+          const menge = R * Math.pow(m.k, 0.7) / zahl, [x, y] = rand(m.x * seite, m.y, seitAb(e, m.t));
+          lege(x, y, 0.06 + (b * (1 + a * 1.5) + w * a) * 1.3 + 0.02 * verteilen, menge, false);
+          vollGlut += menge;
+        }
+      }
+      if (q.mx != null) for (const zug of e.atem) {
+        const lebt = atemLebt(q), zeit = e.uM - zug.beginn, g = q.groesse ?? 1, zu = q.quillt ? 0 : q.zu ?? 0, weg = Math.hypot(q.dx, q.dy) || 1e-4, rx = q.dx / weg, ry = q.dy / weg, L = Math.max(0.04, weg * zug.kraft);
+        // Zufaellige Stellen des Atemzugs, je Schritt wenige: Im Mittel liegt am Ende seine ganze Menge im Bild.
+        const n = 3, fenster = lebt * 0.7, M = 0.034 * (q.menge ?? 1) * Math.pow(g, 0.7) * Math.min(1.6, zug.T / (3.2 * tempo * tM(q))) * Math.max(0, 1 - vollMund / VOLL) / (n * fenster / Math.max(1e-4, dt * tM(q))) * (zug.T + fenster) / zug.T;
+        for (let i = 0; i < n; i++) {
+          const a = zeit - zufall(0, zug.T) ;
+          if (a < 0.6 || a > 0.6 + fenster) continue;
+          const s = q.quillt ? L * (1 - Math.exp(-a / 1.7)) + (0.015 + 0.09 * L) * a : atemWeg(L, a) * 0.85, B = 0.03 * g + 0.16 * Math.max(0, s - (q.quillt ? 0 : 0.6 * L)), v0 = (zufall(-1, 1) + zufall(-1, 1)) * 0.5 * B;
+          const tief = 1 / Math.max(0.2, 1 - 0.8 * zu * a / lebt), vor = s * (1 - zu) + zu * Math.min(s, L) * 0.5, [x, y] = rand(q.mx * seite + (rx * vor - ry * v0) * tief, q.my + (ry * vor + rx * v0) * tief, zufall(-1, 1));
+          lege(x, y, 0.06 + 0.5 * B * tief, M, true);
+          vollMund += M;
+        }
+      }
+    }
+  }
   function schritt() {
     uhr += dt; uhrEcht += dt / tempo;
     for (const q of punkte) { q.e.uG += dt * tG(q); q.e.uM += dt * tM(q); }
@@ -1054,17 +1098,13 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     }
     if (aktiv) {
       gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
-      // Was am Ende einer Fahne verblasst, bleibt als Dunst im Bild.
-      for (const q of punkte) if (q.gx != null) for (const m of q.e.marken) {
-        const a = q.e.uG - m.t;
-        const T = fahnenZeit();
-        if (a > 0.45 * T && a < T) { const [b, w] = fahnenBreite(q), r = (b * (1 + a * 1.5) + w * a) * 1.3 + 0.02 * verteilen; const [x, y] = rand(m.x * seite, m.y, seitAb(q.e, m.t)); drauf(P.dunst, c.vorn, { m: [x / seite, y, r], n: [0, 1, 1], k: 0.006 * Math.pow(m.k, 0.6) * dt * tG(q) * Math.min(1.5, q.glutGroesse ?? q.groesse ?? 1) }); }
-      }
       for (const q of punkte) if (q.mx != null) wolken(q, (w, a, o) => {
-        if (a > 0.5) drauf(P.fleck, c.vorn, { m: [o.x, o.y, o.r * 1.5], v: [w.saat, 0, 0, 0], n: o.n, k: 0.34 * w.k * (1 - 0.6 * (q.zu ?? 0)) * Math.sin(Math.PI * (a - 0.5) / 0.5) * dt * tM(q) / w.lebt, f: 0.12, z: uhr * 0.8 });
+        if (a > 0.5) drauf(P.fleck, c.vorn, { m: [o.x, o.y, o.r * 1.5], v: [w.saat, 0, 0, 0], n: o.n, k: 0.2 * Math.max(0, 1 - vollMund / VOLL) * w.k * (1 - 0.6 * (q.zu ?? 0)) * Math.sin(Math.PI * (a - 0.5) / 0.5) * dt * tM(q) / w.lebt, f: 0.12, z: uhr * 0.8 });
       });
+      verweile();
       gl.disable(gl.BLEND);
-    }
+    } else verweile();
+    male(P.trageDunst, du.hinten, du.vorn, v.vorn, { k: Math.exp(-(aktiv ? Math.LN2 / verweilen : 1.1) * dt / tempo), f: verteilen, z: uhr * 0.2 }); du.tausche();
     male(P.auftrieb, v.hinten, v.vorn, c.vorn, { z: uhr * 1.1 }); v.tausche();
     male(P.wirbel, wi, v.vorn);
     male(P.verstaerke, v.hinten, v.vorn, wi, { k: VERSTAERKEN }); v.tausche();
@@ -1077,7 +1117,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
   }
   function zeichne() {
     if (!c) return;
-    male(P.zeige, null, c.vorn, null, { k: staerke, m: farbe, n: farbeGlut });
+    male(P.zeige, null, c.vorn, du.vorn, { k: staerke, m: farbe, n: farbeGlut });
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     const stroeme = punkte.map(strom).filter(Boolean);
@@ -1109,6 +1149,7 @@ function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 2
     gl.disable(gl.BLEND);
   }
   function wische() {
+    vollGlut = vollMund = 0;
     gl.clearColor(0, 0, 0, 0);
     for (const x of felder()) { gl.bindFramebuffer(gl.FRAMEBUFFER, x.fb); gl.clear(gl.COLOR_BUFFER_BIT); }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.clear(gl.COLOR_BUFFER_BIT);
