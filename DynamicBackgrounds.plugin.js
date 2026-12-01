@@ -278,30 +278,38 @@ function begrenzeZahl(wert, min, max, standard) {
 }
 
 /* GLUT UND MUND -----------------------------------------------------------
-   Punkte eines Bildes, gesetzt im Editor: { seite, punkte: [{ g, m, w }] }. g ist die
-   Glut, m der Mund, w die Stelle, auf die gepustet wird, jeweils [x, y] in Anteilen des
-   Bildes von links oben; m und w fehlen, wenn nur die Glut raucht. seite ist das
-   Seitenverhaeltnis des Bildes. Abgelegt unter dem Hash der Bilddaten: Eine id kann nach
-   dem Loeschen neu vergeben werden, und der Hash ueberlebt ein Wiederherstellen. */
+   Punkte eines Bildes, gesetzt im Editor: { seite, punkte: [{ g, e, m, w, o }], o }. Jeder
+   Punkt ist eine rauchende Figur: g die Glut, e wohin ihr Rauch aufsteigt (fehlt: nach oben),
+   m der Mund, w die Stelle, bis zu der gepustet wird, jeweils [x, y] in Anteilen des Bildes
+   von links oben. Ohne m und w raucht nur die Glut, ohne g wird nur gepustet. o am Punkt ist
+   das Aussehen dieser Figur, o am Eintrag gilt fuer alle. seite ist das Seitenverhaeltnis des
+   Bildes. Abgelegt unter dem Hash der Bilddaten: Eine id kann nach dem Loeschen neu vergeben
+   werden, und der Hash ueberlebt ein Wiederherstellen. */
 const GLUT_GRENZEN = {
   strength: { min: 10, max: 100, standard: 80 },
   interval: { min: 8, max: 90, standard: 18 },
   linger:   { min: 3, max: 600, standard: 120 },
   spread:   { min: 0, max: 300, standard: 100 }
 };
-/* Was ein Bild zusaetzlich fuer sich festlegen kann. Fehlt ein Wert, gelten die Einstellungen;
-   ohne style quillt der Rauch nur aus dem Mund (drift), mit blow wird er ausgepustet. */
+/* Was ein Bild fuer sich festlegen kann; fehlt ein Wert, gelten die Einstellungen. Das
+   Gemeinsame betrifft den Rauch im ganzen Bild, weil er sich dort vermischt. Ohne style quillt
+   der Rauch nur aus dem Mund (drift), mit blow wird er ausgepustet. */
 const GLUT_BILD = {
   linger:   { ...GLUT_GRENZEN.linger, name: 'Smoke stays', suffix: ' s' },
   spread:   { ...GLUT_GRENZEN.spread, name: 'Smoke spreads', suffix: ' %' },
-  interval: { ...GLUT_GRENZEN.interval, name: 'Time between puffs', suffix: ' s' },
-  amount:   { min: 20, max: 250, standard: 100, name: 'Amount', suffix: ' %' },
-  reach:    { min: 20, max: 150, standard: 70, name: 'Reach', suffix: ' %', blow: true },
-  fan:      { min: 4, max: 40, standard: 17, name: 'Fan out', suffix: ' deg', blow: true },
-  emberSmoke: { min: 0, max: 400, standard: 100, name: 'Ember smoke', suffix: ' %', ember: true },
-  emberRise:  { min: 10, max: 300, standard: 100, name: 'Ember rise', suffix: ' %', ember: true },
-  emberWidth: { min: 50, max: 400, standard: 100, name: 'Ember smoke width', suffix: ' %', ember: true },
-  emberGlow:  { min: 0, max: 250, standard: 100, name: 'Ember glow', suffix: ' %', ember: true }
+  interval: { ...GLUT_GRENZEN.interval, name: 'Time between puffs', suffix: ' s' }
+};
+const GLUT_FIGUR = {
+  size:       { min: 10, max: 300, standard: 100, name: 'Size', suffix: ' %', feld: 'groesse' },
+  amount:     { min: 10, max: 250, standard: 100, name: 'Amount', suffix: ' %', feld: 'menge', mund: true },
+  breath:     { min: 1, max: 8, standard: 3.2, step: 0.1, name: 'Breath length', suffix: ' s', feld: 'dauer', teiler: 1, mund: true },
+  width:      { min: 20, max: 300, standard: 100, name: 'Jet width', suffix: ' %', feld: 'breite', mund: true, blow: true },
+  cloud:      { min: 0, max: 300, standard: 100, name: 'Cloud size', suffix: ' %', feld: 'wolke', mund: true, blow: true },
+  viewer:     { min: 0, max: 100, standard: 0, name: 'Toward viewer', suffix: ' %', feld: 'zu', mund: true, blow: true },
+  emberSmoke: { min: 0, max: 400, standard: 100, name: 'Ember smoke', suffix: ' %', feld: 'rauch', ember: true },
+  emberRise:  { min: 10, max: 300, standard: 100, name: 'Ember rise', suffix: ' %', feld: 'steigen', ember: true },
+  emberWidth: { min: 50, max: 400, standard: 100, name: 'Ember smoke width', suffix: ' %', feld: 'dicke', ember: true },
+  emberGlow:  { min: 0, max: 250, standard: 100, name: 'Ember glow', suffix: ' %', feld: 'licht', ember: true }
 };
 const GLUT_FARBEN = { '#ff6fb5': 'Pink', '#b98cff': 'Lilac', '#6f9dff': 'Blue', '#5fe3e8': 'Turquoise', '#7dffa0': 'Green', '#ffd166': 'Gold', '#ff8a4c': 'Orange', '#ff4d4d': 'Red' };
 const glutFarben = { white: 'White', accent: 'Image color', custom: 'Custom' };
@@ -313,38 +321,45 @@ function bereinigeGlut(ember) {
   return e;
 }
 const istStelle = p => Array.isArray(p) && p.length === 2 && p.every(z => Number.isFinite(z) && z >= -0.5 && z <= 1.5);
-function leseGlutOptionen(o) {
+function leseGlutOptionen(o, nurFigur) {
   const aus = {};
   if (o?.style === 'blow' || o?.style === 'drift') aus.style = o.style;
-  if (o?.color === 'white' || o?.color === 'accent' || /^#[0-9a-f]{6}$/i.test(typeof o?.color === 'string' ? o.color : '')) aus.color = o.color;
-  for (const [k, g] of Object.entries(GLUT_BILD)) if (Number.isFinite(o?.[k])) aus[k] = Math.min(g.max, Math.max(g.min, o[k]));
+  if (!nurFigur && (o?.color === 'white' || o?.color === 'accent' || /^#[0-9a-f]{6}$/i.test(typeof o?.color === 'string' ? o.color : ''))) aus.color = o.color;
+  for (const [k, g] of Object.entries(nurFigur ? GLUT_FIGUR : { ...GLUT_BILD, ...GLUT_FIGUR })) if (Number.isFinite(o?.[k])) aus[k] = Math.min(g.max, Math.max(g.min, o[k]));
   return aus;
 }
 /** Gespeicherte Punkte lesen: Kaputtes faellt weg, null heisst keine. */
 function leseGlut(eintrag) {
   if (!eintrag || !(eintrag.seite > 0.05 && eintrag.seite < 20) || !Array.isArray(eintrag.punkte)) return null;
-  const punkte = eintrag.punkte.map(p => ({ ...(istStelle(p?.g) ? { g: p.g } : {}), ...(istStelle(p?.m) && istStelle(p?.w) ? { m: p.m, w: p.w } : {}) })).filter(p => p.g || p.m).slice(0, 8);
-  const o = leseGlutOptionen(eintrag.o);
-  return punkte.length ? { seite: eintrag.seite, punkte, ...(Object.keys(o).length ? { o } : {}) } : null;
+  const mitO = o => Object.keys(o).length ? { o } : {};
+  const punkte = eintrag.punkte.map(p => ({
+    ...(istStelle(p?.g) ? { g: p.g, ...(istStelle(p.e) ? { e: p.e } : {}) } : {}),
+    ...(istStelle(p?.m) && istStelle(p?.w) ? { m: p.m, w: p.w } : {}),
+    ...mitO(leseGlutOptionen(p?.o, true))
+  })).filter(p => p.g || p.m).slice(0, 8);
+  return punkte.length ? { seite: eintrag.seite, punkte, ...mitO(leseGlutOptionen(eintrag.o)) } : null;
 }
-/** Vom Bild auf die Flaeche, wie background-size: cover mit Position x und y in Prozent. Ergebnis fuer rauchMotor, y von unten;
+/** Vom Bild auf die Flaeche, wie background-size: cover mit Position x und y in Prozent. Ergebnis fuer glutMotor, y von unten;
     ohne gx nur Mund, ohne mx nur Glut. Was nach den Schaltern nichts mehr zeigt, faellt weg. */
 function glutAufFlaeche(eintrag, seite, x = 50, y = 50, pusten = true, takt = 18, glimmen = true) {
   const vx = Math.min(1, seite / eintrag.seite), vy = Math.min(1, eintrag.seite / seite);
   const um = p => [(p[0] - (1 - vx) * x / 100) / vx, (p[1] - (1 - vy) * y / 100) / vy];
-  const o = eintrag.o || {};
   return eintrag.punkte.map((p, i) => {
-    const aus = { ab: 1.5 + i * (o.interval ?? takt) / eintrag.punkte.length };
-    if (glimmen && p.g) {
-      const g = um(p.g); aus.gx = g[0]; aus.gy = 1 - g[1];
-      for (const [k, name] of [['emberSmoke', 'rauch'], ['emberRise', 'steigen'], ['emberWidth', 'dicke'], ['emberGlow', 'licht']]) if (o[k] != null) aus[name] = o[k] / 100;
+    const o = { ...eintrag.o, ...p.o }, aus = { ab: 1.5 + i * (eintrag.o?.interval ?? takt) / eintrag.punkte.length };
+    const g = glimmen && p.g ? um(p.g) : null, m = pusten && p.m ? um(p.m) : null;
+    for (const [k, f] of Object.entries(GLUT_FIGUR)) if (o[k] != null && !(f.ember && !g) && !(f.mund && !m)) aus[f.feld] = o[k] / (f.teiler ?? 100);
+    // Die Groesse gehoert zum Bild: Wird es beschnitten und damit groesser gezeigt, waechst alles mit.
+    aus.groesse = (aus.groesse ?? 1) / vy;
+    if (g) {
+      aus.gx = g[0]; aus.gy = 1 - g[1];
+      if (p.e) { const e = um(p.e); aus.ex = (e[0] - g[0]) * seite; aus.ey = g[1] - e[1]; }
     }
-    if (!pusten || !p.m) return aus;
-    const m = um(p.m), w = um(p.w);
-    if (o.amount != null) aus.menge = o.amount / 100;
-    // Die Reichweite zaehlt in Bildhoehen, deshalb waechst sie mit dem Beschnitt.
-    if (o.style === 'blow') { aus.weite = (o.reach ?? GLUT_BILD.reach.standard) / 100 / vy; aus.faecher = (o.fan ?? GLUT_BILD.fan.standard) * Math.PI / 180; }
-    return { ...aus, mx: m[0], my: 1 - m[1], w: Math.atan2(m[1] - w[1], (w[0] - m[0]) * seite) };
+    if (m) {
+      const w = um(p.w);
+      aus.mx = m[0]; aus.my = 1 - m[1]; aus.dx = (w[0] - m[0]) * seite; aus.dy = m[1] - w[1];
+      if (o.style !== 'blow') aus.quillt = true;
+    }
+    return aus;
   }).filter(q => q.gx != null || q.mx != null);
 }
 /** '#rrggbb' oder 'rgb(...)' als heller Rauchton: zu 70 Prozent gefaerbt, der Rest weiss. Unlesbares ist weiss. */
@@ -538,31 +553,20 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
     return { p, ort };
   };
   // Geschwindigkeit in Fensterhoehen je Sekunde; s ist das Seitenverhaeltnis, d die Zeit, k eine Staerke.
-  const AUFTRIEB = 'uniform float f;uniform vec3 m;vec2 g2(vec2 p){float n=sin(dot(p,vec2(127.1,311.7)))*43758.5453;float w=fract(n)*6.2832+m.x*(.6+fract(n*7.3)*1.2);return vec2(cos(w),sin(w));}float N(vec2 p){vec2 i=floor(p),q=fract(p),w=q*q*q*(q*(q*6.-15.)+10.);return mix(mix(dot(g2(i),q),dot(g2(i+vec2(1.,0.)),q-vec2(1.,0.)),w.x),mix(dot(g2(i+vec2(0.,1.)),q-vec2(0.,1.)),dot(g2(i+vec2(1.,1.)),q-vec2(1.,1.)),w.x),w.y);}vec2 K(vec2 p){float e=.04;return vec2(N(p+vec2(0.,e))-N(p-vec2(0.,e)),N(p-vec2(e,0.))-N(p+vec2(e,0.)))/(2.*e);}void main(){vec2 v=texture(a,u).xy;float c=texture(b,u).x;vec2 q=u*vec2(s,1.);vec2 w=K(q*4.)*.55+K(q*9.+3.)*.6+K(q*19.+9.)*.5,W=K(q*1.7+5.);o=vec4(v+(vec2(0.,min(c,1.5)*f)+W*.11+w*smoothstep(0.,.6,c)*k)*d,0.,1.);}';
-  const ZEIGE = 'float h(vec2 q){return texture(a,q).x;}void main(){float c=h(u);vec2 e=t*7.;float w=(h(u+vec2(e.x,0.))+h(u-vec2(e.x,0.))+h(u+vec2(0.,e.y))+h(u-vec2(0.,e.y)))*.25;float li=clamp((h(u+vec2(e.x,-e.y)*1.5)-h(u+vec2(-e.x,e.y)*1.5))*.55,-1.,1.);float A=(1.-exp(-pow(c*.7+w*.4+1e-5,.72)*1.75))*k;vec3 F=mix(vec3(.66,.69,.76),vec3(.95,.96,1.),clamp(.5+li*.5+c*.22,0.,1.));float z=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;A=clamp(A+z/255.*step(.002,A),0.,.92);o=vec4(F*A,A);}';
   const P = {
     trage: programm('void main(){vec2 v=texture(b,u).xy;o=texture(a,u-d*v/vec2(s,1.))*k;}'),
     // Dichte mit Catmull-Rom statt linear: sonst verschmieren die Schwaden zu Nebel. Fuenf Abtastungen
     // ohne die Ecken ergeben nicht 1, deshalb durch die Summe S: sonst verliert jeder Schritt Rauch.
     trageDicht: programm('vec4 cr(vec2 q){vec2 x=q/t-.5,f=fract(x),c=floor(x)+.5;vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f),w=w1+w2;vec2 p0=(c-1.)*t,p1=(c+w2/w)*t,p2=(c+2.)*t;float S=w.x*w0.y+w0.x*w.y+w.x*w.y+w3.x*w.y+w.x*w3.y;return (texture(a,vec2(p1.x,p0.y))*w.x*w0.y+texture(a,vec2(p0.x,p1.y))*w0.x*w.y+texture(a,p1)*w.x*w.y+texture(a,vec2(p2.x,p1.y))*w3.x*w.y+texture(a,vec2(p1.x,p2.y))*w.x*w3.y)/S;}void main(){vec2 v=texture(b,u).xy,q=u-d*v/vec2(s,1.);vec2 h=t*.5;vec4 A=texture(a,q-h),B=texture(a,q+h),C=texture(a,q+vec2(h.x,-h.y)),D=texture(a,q+vec2(-h.x,h.y));vec2 w=t*2.2;vec4 M=(texture(a,q+vec2(w.x,0.))+texture(a,q-vec2(w.x,0.))+texture(a,q+vec2(0.,w.y))+texture(a,q-vec2(0.,w.y)))*.25;o=mix(clamp(cr(q),min(min(A,B),min(C,D)),max(max(A,B),max(C,D))),M,1.-exp(-d*.3))*k*step(0.,q.x)*step(q.x,1.)*step(0.,q.y)*step(q.y,1.);}'),
     spritze: programm('uniform vec3 m;uniform vec4 v;void main(){vec2 q=(u-m.xy)*vec2(s,1.);float g=exp(-dot(q,q)/(m.z*m.z));o=texture(a,u)+v*g;}'),
-    auftrieb: programm(AUFTRIEB),
-    // Ruhiger: Rauch aus dem Bild soll schweben, nicht davonziehen.
-    schweben: programm(AUFTRIEB.replace('W*.11', 'W*.06')),
+    auftrieb: programm('uniform float f;uniform vec3 m;vec2 g2(vec2 p){float n=sin(dot(p,vec2(127.1,311.7)))*43758.5453;float w=fract(n)*6.2832+m.x*(.6+fract(n*7.3)*1.2);return vec2(cos(w),sin(w));}float N(vec2 p){vec2 i=floor(p),q=fract(p),w=q*q*q*(q*(q*6.-15.)+10.);return mix(mix(dot(g2(i),q),dot(g2(i+vec2(1.,0.)),q-vec2(1.,0.)),w.x),mix(dot(g2(i+vec2(0.,1.)),q-vec2(0.,1.)),dot(g2(i+vec2(1.,1.)),q-vec2(1.,1.)),w.x),w.y);}vec2 K(vec2 p){float e=.04;return vec2(N(p+vec2(0.,e))-N(p-vec2(0.,e)),N(p-vec2(e,0.))-N(p+vec2(e,0.)))/(2.*e);}void main(){vec2 v=texture(a,u).xy;float c=texture(b,u).x;vec2 q=u*vec2(s,1.);vec2 w=K(q*4.)*.55+K(q*9.+3.)*.6+K(q*19.+9.)*.5,W=K(q*1.7+5.);o=vec4(v+(vec2(0.,min(c,1.5)*f)+W*.11+w*smoothstep(0.,.6,c)*k)*d,0.,1.);}'),
     wirbel: programm('void main(){float l=texture(a,u-vec2(t.x,0.)).y,r2=texture(a,u+vec2(t.x,0.)).y,n=texture(a,u+vec2(0.,t.y)).x,m2=texture(a,u-vec2(0.,t.y)).x;o=vec4((r2-l-n+m2)*.5/t.y,0.,0.,1.);}'),
     verstaerke: programm('void main(){float l=abs(texture(b,u-vec2(t.x,0.)).x),r2=abs(texture(b,u+vec2(t.x,0.)).x),n=abs(texture(b,u+vec2(0.,t.y)).x),m2=abs(texture(b,u-vec2(0.,t.y)).x),c=texture(b,u).x;vec2 g=vec2(n-m2,l-r2);g/=length(g)+1e-3;o=vec4(texture(a,u).xy+g*vec2(1.,1.)*c*k*t.y*d,0.,1.);}'),
     divergenz: programm('void main(){float l=texture(a,u-vec2(t.x,0.)).x,r2=texture(a,u+vec2(t.x,0.)).x,m2=texture(a,u-vec2(0.,t.y)).y,n=texture(a,u+vec2(0.,t.y)).y;o=vec4((r2-l+n-m2)*.5/t.y,0.,0.,1.);}'),
     // Druck ausserhalb ist 0: offene Raender. Mit Waenden im Druck und offenen Raendern in der Stroemung ginge Rauch verloren.
     loese: programm('float Q(vec2 q){return texture(a,q).x*step(0.,q.x)*step(q.x,1.)*step(0.,q.y)*step(q.y,1.);}void main(){float l=Q(u-vec2(t.x,0.)),r2=Q(u+vec2(t.x,0.)),m2=Q(u-vec2(0.,t.y)),n=Q(u+vec2(0.,t.y));o=vec4((l+r2+m2+n-texture(b,u).x*t.y*t.y)*.25,0.,0.,1.);}'),
     ziehe: programm('float Q(vec2 q){return texture(b,q).x*step(0.,q.x)*step(q.x,1.)*step(0.,q.y)*step(q.y,1.);}void main(){float l=Q(u-vec2(t.x,0.)),r2=Q(u+vec2(t.x,0.)),m2=Q(u-vec2(0.,t.y)),n=Q(u+vec2(0.,t.y));o=vec4(texture(a,u).xy-vec2(r2-l,n-m2)*.5/t.y,0.,1.);}'),
-    // Glut: nur Licht (Deckkraft 0), ein heller Kern mit Koernung und ein weicher Schein.
-    glut: programm('uniform vec3 m;void main(){vec2 p=(u-m.xy)*vec2(s,1.);float r=length(p)/m.z,n=fract(sin(dot(floor(p*900.),vec2(12.9,78.2)))*43758.5);float e=exp(-r*r*2.2)*(.75+.35*n),g=exp(-r*1.05)*.34+exp(-r*.22)*.07;o=vec4((vec3(1.,.42,.1)*e+vec3(1.,.2,.04)*g+vec3(1.,.85,.5)*pow(e,4.)*.7)*k,0.);}'),
-    zeige: programm(ZEIGE),
-    // Mit Punkten hat die Flaeche Waende: Der Rauch soll sich im Bild verteilen, statt am Rand hinauszuziehen.
-    loeseZu: programm('void main(){o=vec4((texture(a,u-vec2(t.x,0.)).x+texture(a,u+vec2(t.x,0.)).x+texture(a,u-vec2(0.,t.y)).x+texture(a,u+vec2(0.,t.y)).x-texture(b,u).x*t.y*t.y)*.25,0.,0.,1.);}'),
-    zieheZu: programm('void main(){o=vec4(texture(a,u).xy-vec2(texture(b,u+vec2(t.x,0.)).x-texture(b,u-vec2(t.x,0.)).x,texture(b,u+vec2(0.,t.y)).x-texture(b,u-vec2(0.,t.y)).x)*.5/t.y,0.,1.);}'),
-    wand: programm('void main(){vec2 w=smoothstep(vec2(0.),vec2(1.5)*t,min(u,1.-u)-t*.5);o=vec4(texture(a,u).xy*w,0.,1.);}'),
-    zeigeFarbig: programm(ZEIGE.replace('float h(vec2 q){', 'uniform vec3 m;float h(vec2 q){q=clamp(q,vec2(.014/s,.014),1.-vec2(.014/s,.014));').replace('o=vec4(F*A,A)', 'o=vec4(F*m*A,A)'))
+    zeige: programm('float h(vec2 q){return texture(a,q).x;}void main(){float c=h(u);vec2 e=t*7.;float w=(h(u+vec2(e.x,0.))+h(u-vec2(e.x,0.))+h(u+vec2(0.,e.y))+h(u-vec2(0.,e.y)))*.25;float li=clamp((h(u+vec2(e.x,-e.y)*1.5)-h(u+vec2(-e.x,e.y)*1.5))*.55,-1.,1.);float A=(1.-exp(-pow(c*.7+w*.4+1e-5,.72)*1.75))*k;vec3 F=mix(vec3(.66,.69,.76),vec3(.95,.96,1.),clamp(.5+li*.5+c*.22,0.,1.));float z=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;A=clamp(A+z/255.*step(.002,A),0.,.92);o=vec4(F*A,A);}')
   };
   const puffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, puffer);
@@ -607,51 +611,6 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
     { x: 0.42, y: 0.03, w: 1.25, alle: 26, dauer: 3.8, ab: 12.5, kraft: 0.85 },
     { x: 0.74, y: 0.03, w: 2.0, alle: 31, dauer: 3.4, ab: 18, kraft: 0.75 }
   ];
-  /* GLUT UND MUND. Mit Punkten atmen nicht die Muender am Rand, sondern die Figuren im Bild:
-     Von jeder Glut steigt dauernd ein Faden; hat der Punkt einen Mund, folgen Zug (die Glut
-     wird hell), Halten und Ausatmen. punkte: { gx, gy, mx, my, w, ab } in Anteilen der
-     Flaeche, y von unten, ohne mx nur Glut, ohne gx nur Mund; w ist die Richtung, ab der Beginn in Sekunden. */
-  let punkte = null, aktiv = false, uhr = 0, glueh = 0, farbe = [1, 1, 1], abstand = 15, verweilen = 90, verteilen = 1;
-  const ZUG = 2.1, HALTEN = 1.1, AUS = 3.9;
-  const weich = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-  // Wo im Atemzug: wie stark gezogen und wie stark ausgeatmet wird (0 bis 1), a ist der Anteil des Ausatmens.
-  function zug(q) {
-    const t = uhr - q.ab;
-    if (q.mx == null || t < 0) return { zug: 0, aus: 0, a: 0 };
-    const r = t % Math.max(abstand, ZUG + HALTEN + AUS), a = (r - ZUG - HALTEN) / AUS;
-    return { zug: r < ZUG + 0.7 ? weich(0, ZUG * 0.6, r) * (1 - weich(ZUG * 0.75, ZUG + 0.7, r)) : 0, aus: a > 0 && a < 1 ? Math.sin(Math.PI * Math.pow(a, 0.55)) : 0, a };
-  }
-  function schiebe(x, y, r, vx, vy) { male(P.spritze, v.hinten, v.vorn, null, { m: [x, y, r], v: [vx * dt, vy * dt, 0, 0] }); v.tausche(); }
-  function fuelle(x, y, r, menge) { male(P.spritze, c.hinten, c.vorn, null, { m: [x, y, r], v: [menge * dt, 0, 0, 0] }); c.tausche(); }
-  function rauche(q) {
-    const l = zug(q), z = uhr + (q.gx ?? q.mx) * 17;
-    if (q.gx != null) {
-      // Beim Ziehen geht der Rauch in den Mund, der Faden wird duenner.
-      const steigen = q.steigen ?? 1, dicke = q.dicke ?? 1, rauch = q.rauch ?? 1;
-      if (rauch > 0) {
-        schiebe(q.gx, q.gy + 0.006, 0.012 * dicke, 0.35 * Math.sin(z * 1.3) + 0.25 * Math.sin(z * 3.1), 2.5 * steigen);
-        fuelle(q.gx + 0.0012 * Math.sin(z * 2.3), q.gy + 0.004, 0.0064 * dicke, 16 * rauch / dicke * (1 - 0.75 * l.zug));
-      }
-    }
-    if (l.aus > 0 && q.weite) {
-      /* Ausgepustet: Wolken laufen vom Mund im Kegel nach aussen, jede auf eigener Bahn, und
-         werden dabei groesser und duenner. Nur am Mund eingefuellt zieht die Stroemung alles
-         zu einem Strich zusammen, statt es aufzufaechern. */
-      const kraft = 0.7 + 1.1 * q.weite, vorn = q.weite * (0.04 + 0.96 * weich(0, 0.5, l.a)), zufall = n => { const x = Math.sin(n * 127.1 + q.ab * 3.7) * 43758.5453; return x - Math.floor(x); };
-      for (let i = 0; i < 16; i++) {
-        const lauf = uhr * 1.3 + i / 16, f = lauf - Math.floor(lauf), n = Math.floor(lauf) * 16 + i, d = vorn * Math.pow(f, 0.75);
-        const w = q.w + q.faecher * (zufall(n) + zufall(n + 0.5) - 1) * 1.15 + 0.05 * Math.sin(z * 1.9), r = 0.008 + d * Math.tan(q.faecher) * 0.3;
-        const x = q.mx + Math.cos(w) * d / seite, y = q.my + Math.sin(w) * d, blende = 1 - weich(0.6, 1, f);
-        fuelle(x, y, r, l.aus * blende * 9 * (q.menge ?? 1) * Math.pow(0.008 / r, 1.1));
-        schiebe(x, y, r * 1.3, Math.cos(w) * l.aus * blende * kraft, Math.sin(w) * l.aus * blende * kraft);
-      }
-      fuelle(q.mx, q.my, 0.009, l.aus * 4 * (q.menge ?? 1));
-    } else if (l.aus > 0) {
-      const w = q.w + 0.13 * Math.sin(z * 1.9) + 0.08 * Math.sin(z * 4.7), r = 0.013 + 0.02 * l.a;
-      schiebe(q.mx, q.my, r * 1.25, Math.cos(w) * l.aus * 7.5, Math.sin(w) * l.aus * 7.5);
-      fuelle(q.mx, q.my, r, l.aus * (0.85 + 0.15 * Math.sin(z * 9)) * 27 * (q.menge ?? 1));
-    }
-  }
   function atme(m) {
     const t = zeit - m.ab;
     if (t < 0) return;
@@ -666,64 +625,280 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
   }
   function schritt() {
     zeit += dt;
-    uhr += dt;
-    const still = !!punkte && punkte.some(q => q.weite);   // Gepustetes soll stehen und sich nicht gleich einrollen
-    male(P.trage, v.hinten, v.vorn, v.vorn, { k: Math.exp(-(still ? 1.5 : punkte ? 0.8 : 0.62) * dt) }); v.tausche();
-    if (!punkte) for (const m of muender) atme(m);
-    else if (aktiv) for (const q of punkte) rauche(q);
+    male(P.trage, v.hinten, v.vorn, v.vorn, { k: Math.exp(-0.62 * dt) }); v.tausche();
+    for (const m of muender) atme(m);
     // Leichte Zugluft, damit auch alter Rauch weiterzieht.
     male(P.spritze, v.hinten, v.vorn, null, { m: [0.5 + 0.4 * Math.sin(zeit * 0.23), 0.5 + 0.35 * Math.sin(zeit * 0.31 + 1), 0.22], v: [Math.cos(zeit * 0.37) * 0.05 * dt, Math.sin(zeit * 0.29) * 0.04 * dt, 0, 0] }); v.tausche();
-    if (punkte && aktiv && verteilen > 0) {
-      // Verteilen: Ein langsamer Umlauf und wandernde Boeen halten den Rauch ueber die ganze Flaeche in Bewegung.
-      const boee = (x, y, r, w, k) => schiebe(x, y, r, Math.cos(w) * k * verteilen, Math.sin(w) * k * verteilen);
-      const sinn = Math.sin(uhr * 0.11 + 0.6);
-      for (let i = 0; i < 6; i++) {
-        const a = i * Math.PI / 3 + uhr * 0.05;
-        boee(0.5 + 0.37 * Math.cos(a), 0.5 + 0.34 * Math.sin(a), 0.24, Math.atan2(Math.cos(a), -Math.sin(a) * seite * 0.9) , 0.24 * sinn);
-      }
-      for (let i = 0; i < 4; i++) boee(0.5 + 0.42 * Math.sin(uhr * (0.13 + i * 0.037) + i * 1.9), 0.5 + 0.38 * Math.sin(uhr * (0.17 + i * 0.029) + i * 2.6), 0.17, uhr * (i % 2 ? 0.21 : -0.17) + i * 1.57, 0.3);
-    }
-    if (punkte) male(P.schweben, v.hinten, v.vorn, c.vorn, { f: 0.012, k: still ? 0.55 : 1.1, m: [zeit, 0, 0] }); 
-    else male(P.auftrieb, v.hinten, v.vorn, c.vorn, { f: 0.022, k: 1.25, m: [zeit, 0, 0] }); v.tausche();
+    male(P.auftrieb, v.hinten, v.vorn, c.vorn, { f: 0.022, k: 1.25, m: [zeit, 0, 0] }); v.tausche();
     male(P.wirbel, wi, v.vorn);
-    male(P.verstaerke, v.hinten, v.vorn, wi, { k: still ? 1.6 : 5 }); v.tausche();
-    if (punkte) { male(P.wand, v.hinten, v.vorn); v.tausche(); }
+    male(P.verstaerke, v.hinten, v.vorn, wi, { k: 5 }); v.tausche();
     male(P.divergenz, di, v.vorn);
-    for (let i = 0; i < DRUCK; i++) { male(punkte ? P.loeseZu : P.loese, dr.hinten, dr.vorn, di); dr.tausche(); }
-    male(punkte ? P.zieheZu : P.ziehe, v.hinten, v.vorn, dr.vorn); v.tausche();
-    if (punkte) { male(P.wand, v.hinten, v.vorn); v.tausche(); }
-    male(P.trageDicht, c.hinten, c.vorn, v.vorn, { k: Math.exp(-(!punkte ? 0.03 : aktiv ? Math.LN2 / verweilen : 1.1) * dt) }); c.tausche();
+    for (let i = 0; i < DRUCK; i++) { male(P.loese, dr.hinten, dr.vorn, di); dr.tausche(); }
+    male(P.ziehe, v.hinten, v.vorn, dr.vorn); v.tausche();
+    male(P.trageDicht, c.hinten, c.vorn, v.vorn, { k: Math.exp(-0.03 * dt) }); c.tausche();
+  }
+  function zeichne() { male(P.zeige, null, c.vorn, null, { k: staerke }); }
+  return {
+    groesse(b, h) { canvas.width = b; canvas.height = h; const s = b / h; if (Math.abs(s - seite) > 0.01) { seite = s; baue(); } },
+    staerke(s) { staerke = s; },
+    weiter(echt) { const sekunden = echt * 0.75, n = Math.max(1, Math.ceil(sekunden / TAKT - 1e-6)); if (sekunden > 0) { dt = sekunden / n; for (let i = 0; i < n; i++) schritt(); } zeichne(); },
+    ende() { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
+  };
+}
+
+/* GLUT UND PUSTEN im Bild als Stroemung auf der Grafikkarte. Anders als bei der Atmosphaere
+   weht hier kein Wind: Rauch steigt, weil er warm ist, kuehlt ab, bleibt haengen und breitet
+   sich langsam aus; bewegt wird er sonst nur vom Pusten. Die Flaeche hat Waende, damit er im
+   Bild bleibt. Laengen in Hoehen der Flaeche, y von unten. Greift auf nichts ausserhalb zu,
+   weil der Quelltext als Ganzes in einen Worker geht.
+
+   punkte: { gx, gy, ex, ey, mx, my, dx, dy, ... }: Glut mit der Richtung ihres Fadens, Mund
+   mit dem Weg bis zu der Stelle, an der dem Atem die Kraft ausgeht. Ohne gx nur Mund, ohne mx
+   nur Glut. Dazu je Figur groesse, menge, breite, wolke, dauer, zu (0 bis 1, zum Betrachter),
+   rauch, steigen, dicke, licht, quillt. */
+function glutMotor(canvas, { hoehe: DH = 540, gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1 / 60 } = {}) {
+  const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, powerPreference: 'low-power' });
+  if (!gl || !gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) return null;
+  gl.getExtension('OES_texture_float_linear');
+  const kopf = '#version 300 es\nprecision highp float;in vec2 u;out vec4 o;uniform sampler2D a,b;uniform vec2 t;uniform float s,d,k,f,z;uniform vec3 m;uniform vec4 v;';
+  const shader = (art, text) => { const x = gl.createShader(art); gl.shaderSource(x, text); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
+  const vert = shader(gl.VERTEX_SHADER, '#version 300 es\nin vec2 p;out vec2 u;void main(){u=p*.5+.5;gl_Position=vec4(p,0.,1.);}');
+  const programm = text => {
+    const p = gl.createProgram();
+    gl.attachShader(p, vert); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, kopf + text)); gl.bindAttribLocation(p, 0, 'p'); gl.linkProgram(p);
+    const ort = {};
+    for (const n of ['a', 'b', 't', 's', 'd', 'k', 'f', 'z', 'm', 'v', 'n']) ort[n] = gl.getUniformLocation(p, n);
+    return { p, ort };
+  };
+  const N = 'vec2 g2(vec2 p){float n=sin(dot(p,vec2(127.1,311.7)))*43758.5453;float w=fract(n)*6.2832+z*(.6+fract(n*7.3)*1.2);return vec2(cos(w),sin(w));}float N(vec2 p){vec2 i=floor(p),q=fract(p),w=q*q*q*(q*(q*6.-15.)+10.);return mix(mix(dot(g2(i),q),dot(g2(i+vec2(1.,0.)),q-vec2(1.,0.)),w.x),mix(dot(g2(i+vec2(0.,1.)),q-vec2(0.,1.)),dot(g2(i+vec2(1.,1.)),q-vec2(1.,1.)),w.x),w.y);}';
+  const K = N + 'vec2 K(vec2 p){float e=.05;return vec2(N(p+vec2(0.,e))-N(p-vec2(0.,e)),N(p-vec2(e,0.))-N(p+vec2(e,0.)))/(2.*e);}';
+  const WOLKE = N + 'uniform vec3 n;float W(out float x){vec2 p=(u-m.xy)*vec2(s,1.)/m.z;p=vec2(dot(p,n.xy)/n.z,dot(p,vec2(-n.y,n.x)));float r=length(p);vec2 q=p*1.5+v.x;q+=vec2(N(q*1.1),N(q*1.1+9.))*.8;x=.5+N(q)*.95+N(q*2.3+4.)*.55+N(q*5.1)*.28;return clamp(exp(-r*r*1.1)*smoothstep(1.9,.9,r+x*.35)*smoothstep(.02,1.05,x),0.,1.);}';
+  const P = {
+    // Geschwindigkeit in xy, in z die Quelle: Dort weitet sich die Luft.
+    trage: programm('void main(){vec2 w=texture(b,u).xy;o=vec4(texture(a,u-d*w/vec2(s,1.)).xy*k,0.,1.);}'),
+    // Dichte und Waerme, scharf abgetastet; wo sich die Luft weitet, wird der Rauch duenner. f ist die Ausbreitung.
+    trageDicht: programm(K + 'vec4 cr(vec2 q){vec2 x=q/t-.5,f=fract(x),c=floor(x)+.5;vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f),w=w1+w2;vec2 p0=(c-1.)*t,p1=(c+w2/w)*t,p2=(c+2.)*t;float S=w.x*w0.y+w0.x*w.y+w.x*w.y+w3.x*w.y+w.x*w3.y;return (texture(a,vec2(p1.x,p0.y))*w.x*w0.y+texture(a,vec2(p0.x,p1.y))*w0.x*w.y+texture(a,p1)*w.x*w.y+texture(a,vec2(p2.x,p1.y))*w3.x*w.y+texture(a,vec2(p1.x,p2.y))*w.x*w3.y)/S;}void main(){vec3 w=texture(b,u).xyz;vec2 p=u*vec2(s,1.);w.xy+=(K(p*1.3+3.)*.017+K(p*3.1)*.013+K(p*7.3+8.)*.01+K(p*15.)*.006)*f;vec2 q=clamp(u-d*w.xy/vec2(s,1.),t*.5,1.-t*.5),h=t*.5;vec4 A=texture(a,q-h),B=texture(a,q+h),C=texture(a,q+vec2(h.x,-h.y)),D=texture(a,q+vec2(-h.x,h.y));vec2 y=texture(a,q).xy;float A2=1.-smoothstep(.0,.35,y.y/(y.x+.02));vec2 e=t*(2.+4.*A2);vec4 M=(texture(a,q+vec2(e.x,0.))+texture(a,q-vec2(e.x,0.))+texture(a,q+vec2(0.,e.y))+texture(a,q-vec2(0.,e.y)))*.25;vec4 c=mix(clamp(cr(q),min(min(A,B),min(C,D)),max(max(A,B),max(C,D))),M,1.-exp(-d*(.1+(.25+2.2*A2)*f)));o=vec4(c.x*k*exp(-w.z*d*.8),c.y*exp(-d*.55),0.,1.);}'),
+    // Warmer Rauch steigt; je weiter er sich abkuehlt, desto weniger. Unruhe nur, wo er warm ist.
+    auftrieb: programm(K + 'void main(){vec4 w=texture(a,u);float c=texture(b,u).y;vec2 p=u*vec2(s,1.);vec2 r=K(p*7.)*.5+K(p*17.+5.)*.35;o=vec4(w.xy+(vec2(0.,min(c,2.)*.75)+r*smoothstep(0.,.5,c)*.3)*d,w.z,1.);}'),
+    /* Atem und Faden: laengs des Wegs wird die Geschwindigkeit vorgegeben, vorn schnell, hinten
+       langsam. Weil sie abnimmt, weicht die Luft zur Seite aus und der Strahl wird von selbst breiter. */
+    strahl: programm(K + 'uniform vec3 n;void main(){vec4 w=texture(a,u);vec2 p=(u-m.xy)*vec2(s,1.);float x=dot(p,v.xy),y=dot(p,vec2(-v.y,v.x)),q=clamp(x/m.z,0.,1.),b=v.w+k*max(x,0.);float U=v.z*(1.-.9*pow(q,1.25)),g=smoothstep(-b,b*.3,x)*(1.-smoothstep(f*.75,f+b,x))*(1.-smoothstep(.7,1.12,x/m.z));float h=g*exp(-y*y/(b*b)),j=g*exp(-y*y/(b*b*2.5));vec2 l=p*(1./(b*1.6+.01)),o2=p*17.;l=K(l+n.z)*.5+K(o2+n.z*.7)*.5;o=vec4(mix(w.xy,v.xy*U,h*(1.-exp(-d*n.x)))+l*j*v.z*q*n.y*d,w.z,1.);}'),
+    quelle: programm('void main(){vec4 w=texture(a,u);vec2 p=(u-m.xy)*vec2(s,1.);w.z+=k*exp(-dot(p,p)/(m.z*m.z));o=w;}'),
+    strich: programm('void main(){vec2 p=(u-m.xy)*vec2(s,1.);p-=v.xy*clamp(dot(p,v.xy)/max(dot(v.xy,v.xy),1e-9),0.,1.);o=texture(a,u)+vec4(v.zw,0.,0.)*exp(-dot(p,p)/(m.z*m.z));}'),
+    schiebe: programm('void main(){vec4 w=texture(a,u);vec2 p=(u-m.xy)*vec2(s,1.);w.xy+=v.xy*exp(-dot(p,p)/(m.z*m.z));o=w;}'),
+    wirbel: programm('void main(){o=vec4((texture(a,u+vec2(t.x,0.)).y-texture(a,u-vec2(t.x,0.)).y-texture(a,u+vec2(0.,t.y)).x+texture(a,u-vec2(0.,t.y)).x)*.5/t.y,0.,0.,1.);}'),
+    verstaerke: programm('void main(){vec4 w=texture(a,u);float l=abs(texture(b,u-vec2(t.x,0.)).x),r=abs(texture(b,u+vec2(t.x,0.)).x),n=abs(texture(b,u+vec2(0.,t.y)).x),q=abs(texture(b,u-vec2(0.,t.y)).x),c=texture(b,u).x;vec2 g=vec2(n-q,l-r);g/=length(g)+1e-3;o=vec4(w.xy+g*c*k*t.y*d,w.z,1.);}'),
+    divergenz: programm('void main(){o=vec4((texture(a,u+vec2(t.x,0.)).x-texture(a,u-vec2(t.x,0.)).x+texture(a,u+vec2(0.,t.y)).y-texture(a,u-vec2(0.,t.y)).y)*.5/t.y-texture(a,u).z,0.,0.,1.);}'),
+    loese: programm('void main(){o=vec4((texture(a,u-vec2(t.x,0.)).x+texture(a,u+vec2(t.x,0.)).x+texture(a,u-vec2(0.,t.y)).x+texture(a,u+vec2(0.,t.y)).x-texture(b,u).x*t.y*t.y)*.25,0.,0.,1.);}'),
+    ziehe: programm('void main(){vec4 w=texture(a,u);o=vec4(w.xy-vec2(texture(b,u+vec2(t.x,0.)).x-texture(b,u-vec2(t.x,0.)).x,texture(b,u+vec2(0.,t.y)).x-texture(b,u-vec2(0.,t.y)).x)*.5/t.y,w.z,1.);}'),
+    wand: programm('void main(){vec4 w=texture(a,u);vec2 q=smoothstep(vec2(0.),1.5*t,min(u,1.-u)-t*.5);o=vec4(w.xy*q,w.z,1.);}'),
+    glut: programm('void main(){vec2 p=(u-m.xy)*vec2(s,1.);float r=length(p)/m.z,n=fract(sin(dot(floor(p*900.),vec2(12.9,78.2)))*43758.5);float e=exp(-r*r*2.2)*(.75+.35*n),g=exp(-r*1.05)*.34+exp(-r*.22)*.07;o=vec4((vec3(1.,.42,.1)*e+vec3(1.,.2,.04)*g+vec3(1.,.85,.5)*pow(e,4.)*.7)*k,0.);}'),
+    /* Nur ein Wert je Stelle und ein schmaler Schein: Mischt man weiter entfernte Nachbarn
+       hinzu, sieht man einen duennen Faden mehrfach. */
+    zeige: programm('float h(vec2 q){return texture(a,clamp(q,vec2(.014/s,.014),1.-vec2(.014/s,.014))).x;}void main(){float c=h(u);vec2 e=t*1.2;float w=(h(u+e)+h(u-e)+h(u+vec2(e.x,-e.y))+h(u+vec2(-e.x,e.y)))*.25;vec2 l=t*3.;float i=clamp((h(u+vec2(-l.x,l.y))-h(u+vec2(l.x,-l.y)))*-.5,-1.,1.);float A=(1.-exp(-pow(mix(c,w,.45)+1e-5,1.)*1.25))*k;vec3 F=mix(vec3(.68,.71,.78),vec3(.96,.97,1.),clamp(.55+i*.4+c*.22,0.,1.));float x=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;A=clamp(A+x/255.*step(.002,A),0.,.92);o=vec4(F*m*A,A);}'),
+    /* Gepusteter Rauch besteht aus Wolken, die sich vom Mund loesen, langsamer und groesser werden;
+       ihr Muster waechst mit. Nur gestroemt, wuerde daraus in zwei Dimensionen ein glattes Band.
+       wolke zeichnet sie, fleck legt dasselbe Muster am Ende in den gestroemten Rauch. */
+    wolke: programm(WOLKE + 'void main(){float x,A=W(x)*k;vec3 F=mix(vec3(.72,.75,.82),vec3(.97,.98,1.),clamp(x,0.,1.));o=vec4(F*v.yzw*A,A);}'),
+    fleck: programm(WOLKE + 'void main(){float x,A=W(x)*k;o=vec4(A,A*f,0.,0.);}'),
+    ueber: programm('void main(){o=texture(a,u);}')
+  };
+  const puffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, puffer);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  const feld = (b, h, art) => {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    for (const [n, w] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, n, w);
+    const [innen, form] = art === 1 ? [gl.R16F, gl.RED] : art === 2 ? [gl.RG16F, gl.RG] : art === 8 ? [gl.RGBA8, gl.RGBA] : [gl.RGBA16F, gl.RGBA];
+    gl.texImage2D(gl.TEXTURE_2D, 0, innen, b, h, 0, form, art === 8 ? gl.UNSIGNED_BYTE : gl.HALF_FLOAT, null);
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+    return { tex, fb, b, h };
+  };
+  const paar = (b, h, art) => { const x = { vorn: feld(b, h, art), hinten: feld(b, h, art), tausche() { [x.vorn, x.hinten] = [x.hinten, x.vorn]; } }; return x; };
+  let v, c, dr, di, wi, wo, seite = 0, staerke = 0.8, dt = TAKT;
+  let punkte = [], aktiv = false, uhr = 0, glueh = 0, farbe = [1, 1, 1], abstand = 18, verweilen = 120, verteilen = 1;
+  const felder = () => [v?.vorn, v?.hinten, c?.vorn, c?.hinten, dr?.vorn, dr?.hinten, di, wi, wo].filter(Boolean);
+  function baue() {
+    for (const x of felder()) { gl.deleteTexture(x.tex); gl.deleteFramebuffer(x.fb); }
+    const gb = Math.round(GH * seite);
+    v = paar(gb, GH, 4); dr = paar(gb, GH, 1); di = feld(gb, GH, 1); wi = feld(gb, GH, 1); c = paar(Math.round(DH * seite), DH, 2);
+    // Die Wolken sind weich, dafuer reicht eine kleine Flaeche: Es liegen viele uebereinander.
+    wo = feld(Math.round(400 * seite), 400, 8);
+  }
+  function male(prog, ziel, A, B, w = {}) {
+    gl.useProgram(prog.p);
+    const bez = ziel || { fb: null, b: canvas.width, h: canvas.height };
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bez.fb); gl.viewport(0, 0, bez.b, bez.h);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, A.tex); gl.uniform1i(prog.ort.a, 0);
+    if (B) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, B.tex); gl.uniform1i(prog.ort.b, 1); }
+    gl.uniform2f(prog.ort.t, 1 / A.b, 1 / A.h); gl.uniform1f(prog.ort.s, seite); gl.uniform1f(prog.ort.d, dt);
+    gl.uniform1f(prog.ort.k, w.k ?? 1); gl.uniform1f(prog.ort.f, w.f ?? 0); gl.uniform1f(prog.ort.z, w.z ?? 0);
+    if (w.m) gl.uniform3f(prog.ort.m, ...w.m);
+    if (w.v) gl.uniform4f(prog.ort.v, ...w.v);
+    if (w.n) gl.uniform3f(prog.ort.n, ...w.n);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  /** Nur der Ausschnitt um eine Wolke, obendrauf statt in ein neues Bild. */
+  function drauf(prog, ziel, w) {
+    const r = w.m[2] * 2.1 * w.n[2], x = Math.floor((w.m[0] - r / seite) * ziel.b), y = Math.floor((w.m[1] - r) * ziel.h);
+    gl.enable(gl.SCISSOR_TEST); gl.scissor(x, y, Math.ceil(2 * r / seite * ziel.b) + 2, Math.ceil(2 * r * ziel.h) + 2);
+    male(prog, ziel, di, null, w);
+    gl.disable(gl.SCISSOR_TEST);
+  }
+  function inLuft(prog, w) { male(prog, v.hinten, v.vorn, null, w); v.tausche(); }
+  function inRauch(prog, w) { male(prog, c.hinten, c.vorn, null, w); c.tausche(); }
+  const weich = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const zufall = (a, b) => a + (b - a) * Math.random();
+  const ZUG = 2.1, HALTEN = 1.1;
+  // Jede Figur hat ihren eigenen Zufall: Sonst flackern und steigen zwei Zigaretten im Gleichtakt.
+  function eigen(q) {
+    return { saat: zufall(0, 1000), w1: zufall(0.5, 1), w2: zufall(1.3, 2.4), w3: zufall(3, 5.5), tempo: zufall(0.85, 1.15), beginn: uhr + q.ab, runde: 0, kraft: 1, lang: 1, weit: 0, wolken: [], naechste: 0 };
+  }
+  const atemDauer = (q, e) => (q.dauer ?? 3.2) * e.lang;
+  /** Wo im Atemzug: wie stark gezogen und wie stark gepustet wird (0 bis 1), a ist der Anteil des Pustens. */
+  function lage(q) {
+    const e = q.e, t = uhr - e.beginn;
+    if (q.mx == null || t < 0) return { zug: 0, aus: 0, a: -1 };
+    const a = (t - ZUG - HALTEN) / atemDauer(q, e);
+    return {
+      zug: t < ZUG + 0.7 ? weich(0, ZUG * 0.6, t) * (1 - weich(ZUG * 0.75, ZUG + 0.7, t)) : 0,
+      // Schnell da, lange kraeftig, am Ende geht die Luft aus.
+      aus: a > 0 && a < 1 ? weich(0, 0.07, a) * (1 - 0.22 * a) * (1 - weich(0.62, 1, a)) : 0, a
+    };
+  }
+  function runde(q) {
+    const e = q.e, t = uhr - e.beginn;
+    if (q.mx == null || t < Math.max(abstand * (e.warte ?? 1), ZUG + HALTEN + atemDauer(q, e) + 0.5)) return;
+    e.beginn = uhr; e.warte = zufall(0.75, 1.25); e.kraft = zufall(0.85, 1.1); e.lang = zufall(0.85, 1.15); e.weit = 0;
+  }
+  function faden(q, l) {
+    const e = q.e, g = q.groesse ?? 1, z = (uhr + e.saat) * e.tempo, rauch = (q.rauch ?? 1) * (1 - 0.75 * l.zug);
+    if (rauch <= 0) return;
+    const weg = Math.hypot(q.ex ?? 0, q.ey ?? 0), L = weg > 0.004 ? weg : 0.07 * g, rx = weg > 0.004 ? q.ex / weg : 0, ry = weg > 0.004 ? q.ey / weg : 1;
+    // Duenner als das Raster geht nicht, dann wird er stattdessen blasser.
+    const soll = 0.0042 * g * (q.dicke ?? 1), r = Math.max(soll, 0.0026), U = 0.2 * Math.sqrt(g) * (q.steigen ?? 1);
+    const schwank = 0.35 * Math.sin(z * e.w1) * Math.sin(z * 0.31 + 1) + 0.16 * Math.sin(z * e.w2) + 0.07 * Math.sin(z * e.w3), puls = 1 + 0.12 * Math.sin(z * e.w2 * 1.7);
+    const w = schwank * 0.22, dx = rx * Math.cos(w) - ry * Math.sin(w), dy = rx * Math.sin(w) + ry * Math.cos(w);
+    inLuft(P.strahl, { m: [q.gx, q.gy, L * 1.15], v: [dx, dy, U * puls, Math.max(0.0075, r * 1.7)], k: 0.05, f: L * 1.3, n: [70, 0, 0] });
+    const dicht = 0.62 * rauch * puls * Math.min(1, soll / r) * Math.min(1, U * dt * 1.1 / r + 0.06);
+    inRauch(P.strich, { m: [q.gx, q.gy + 0.002 * g, r], v: [dx * U * dt, dy * U * dt, dicht, dicht * 0.95 * Math.min(1.3, g) * (q.steigen ?? 1)] });
+  }
+  function puste(q, l) {
+    const e = q.e, g = q.groesse ?? 1, zu = q.quillt ? 0 : q.zu ?? 0, menge = q.menge ?? 1, weg = Math.hypot(q.dx, q.dy) || 1e-4;
+    const rx = q.dx / weg, ry = q.dy / weg, flach = 1 - 0.75 * zu;
+    const L = q.quillt ? Math.min(weg, 0.09 * g) : Math.max(0.02, weg * e.kraft);
+    const druck = l.aus, b = Math.max(0.0085, 0.0095 * g), U = (q.quillt ? L / 0.9 : L / 0.5 + 0.12) * druck * flach;
+    const breite = (q.quillt ? 0.4 : 0.11 * (q.breite ?? 1)), z = uhr * e.tempo + e.saat, w = 0.035 * Math.sin(z * 2.3) + 0.02 * Math.sin(z * 5.9);
+    const dx = rx * Math.cos(w) - ry * Math.sin(w), dy = rx * Math.sin(w) + ry * Math.cos(w);
+    const Lj = Math.max(0.02, L * (0.35 + 0.65 * Math.pow(druck, 0.6)));
+    e.weit = Math.min(L, e.weit + Math.max(0.03, U * (1 - 0.85 * Math.pow(e.weit / L, 1.2))) * dt);
+    inLuft(P.strahl, { m: [q.mx, q.my, Lj], v: [dx, dy, U, b], k: breite, f: Math.min(e.weit, Lj), z: z * 3, n: [q.quillt ? 30 : 2.2, 6, e.saat + e.beginn % 89] });
+    // Am Ziel quillt er auf: Dort weitet sich die Luft, sobald der Strahl da ist.
+    const da = weich(0.7, 0.98, e.weit / L) * druck * (1 - zu);
+    if (!q.quillt && da > 0) {
+      const wolke = q.wolke ?? 1, R = (0.03 + 0.14 * L) * (0.5 + 0.5 * wolke);
+      inLuft(P.quelle, { m: [q.mx + rx * L * 0.92 / seite, q.my + ry * L * 0.92, R], k: 1.1 * wolke * da });
+      // Kleine Stoesse quer durcheinander: Sonst rollt sich die Wolke zu zwei glatten Wirbeln ein.
+      for (let i = 0; i < 3; i++) {
+        const w1 = z * (1.1 + i * 0.37) + i * 2.1, o1 = 0.8 * Math.sin(z * (1.9 + i * 0.7) + i), o2 = 0.8 * Math.sin(z * (1.3 + i * 0.9) + i * 2), x = L * 0.9 + R * o1, y = R * o2;
+        inLuft(P.schiebe, { m: [q.mx + (rx * x - ry * y) / seite, q.my + ry * x + rx * y, R * 0.45], v: [Math.cos(w1) * da * dt * 1.5, Math.sin(w1) * da * dt * 1.5, 0, 0] });
+      }
+    }
+    if (zu > 0) {
+      // Zum Betrachter drueckt der Atem vom Mund aus nach allen Seiten.
+      inLuft(P.quelle, { m: [q.mx + rx * L * 0.3 / seite, q.my + ry * L * 0.3, 0.05 + 0.12 * L], k: 3.2 * zu * druck });
+    }
+    if (druck > 0.02 && uhr >= e.naechste) {
+      const oeffnen = q.quillt ? 0.5 : 0.1 * (q.breite ?? 1) + 0.35 * zu;
+      e.naechste = uhr + (0.032 + 0.088 * zu) * zufall(0.8, 1.2);
+      e.wolken.push({ t: uhr, saat: zufall(0, 400), w: (zufall(-1, 1) + zufall(-1, 1)) * 0.5 * oeffnen * 1.3, l: Lj * zufall(0.86, 1.1), lebt: (q.quillt ? 2.8 : 2) * zufall(0.85, 1.2), k: (0.35 + 0.65 * druck) * menge, r: zufall(0.8, 1.25), s: zufall(-1, 1) });
+    }
+  }
+  /** Wo jede Wolke gerade ist und wie gross. Zum Betrachter hin waechst sie mit der Naehe. */
+  function wolken(q, male_) {
+    const e = q.e, zu = q.quillt ? 0 : q.zu ?? 0, g = q.groesse ?? 1, weg = Math.hypot(q.dx, q.dy) || 1e-4, breite = q.breite ?? 1;
+    e.wolken = e.wolken.filter(w => uhr - w.t < w.lebt);
+    for (const w of e.wolken) {
+      const a = (uhr - w.t) / w.lebt, tief = 1 / Math.max(0.12, 1 - 0.9 * zu * (1 - Math.pow(1 - a, 1.7)));
+      const bahn = 1 - Math.pow(1 - a, 3.2 - zu), cw = Math.cos(w.w), sw = Math.sin(w.w), rx = (q.dx * cw - q.dy * sw) / weg, ry = (q.dx * sw + q.dy * cw) / weg;
+      const eng = 0.006 * g + w.l * 0.13 * breite * Math.pow(bahn, 1.3) + (q.quillt ? 0.035 * g * a : (0.022 * g + 0.065 * w.l) * (q.wolke ?? 1) * a * a);
+      const quer = w.s * eng * 0.5 * a;
+      // Warme Luft: Am Ende steigt die Wolke ein wenig, gequollener Rauch mehr.
+      male_(w, a, { x: q.mx + (rx * w.l * bahn - ry * quer) / seite, y: q.my + ry * w.l * bahn + rx * quer + (q.quillt ? 0.1 : 0.025) * g * a * a, r: Math.max(0.005, (zu ? (1 - zu) * eng + zu * (0.012 + 0.075 * bahn * (q.wolke ?? 1)) * g * (0.6 + 0.4 * breite) : eng) * w.r * tief), tief, n: [rx, ry, 1 + (q.quillt ? 0.6 : 4.5) * (1 - zu) * Math.pow(1 - bahn, 1.5)] });
+    }
+  }
+  function schritt() {
+    uhr += dt;
+    male(P.trage, v.hinten, v.vorn, v.vorn, { k: Math.exp(-0.8 * dt) }); v.tausche();
+    if (aktiv) for (const q of punkte) {
+      runde(q);
+      const l = lage(q);
+      if (q.gx != null) faden(q, l);
+      if (l.aus > 0.01) puste(q, l);
+    }
+    if (aktiv) {
+      gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+      for (const q of punkte) if (q.mx != null) wolken(q, (w, a, o) => {
+        if (a > 0.5) drauf(P.fleck, c.vorn, { m: [o.x, o.y, o.r * 1.5], v: [w.saat, 0, 0, 0], n: o.n, k: 0.34 * w.k * (1 - 0.6 * (q.quillt ? 0 : q.zu ?? 0)) * Math.sin(Math.PI * (a - 0.5) / 0.5) * dt / w.lebt, f: q.quillt ? 0.5 : 0.12, z: uhr * 0.8 });
+      });
+      gl.disable(gl.BLEND);
+    }
+    male(P.auftrieb, v.hinten, v.vorn, c.vorn, { z: uhr * 1.1 }); v.tausche();
+    male(P.wirbel, wi, v.vorn);
+    male(P.verstaerke, v.hinten, v.vorn, wi, { k: 6 }); v.tausche();
+    inLuft(P.wand, {});
+    male(P.divergenz, di, v.vorn);
+    for (let i = 0; i < DRUCK; i++) { male(P.loese, dr.hinten, dr.vorn, di); dr.tausche(); }
+    male(P.ziehe, v.hinten, v.vorn, dr.vorn); v.tausche();
+    inLuft(P.wand, {});
+    male(P.trageDicht, c.hinten, c.vorn, v.vorn, { k: Math.exp(-(aktiv ? Math.LN2 / verweilen : 1.1) * dt), f: verteilen, z: uhr * 0.22 }); c.tausche();
   }
   function zeichne() {
-    if (!punkte) return male(P.zeige, null, c.vorn, null, { k: staerke });
-    male(P.zeigeFarbig, null, c.vorn, null, { k: staerke, m: farbe });
-    if (glueh < 0.004) return;
-    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
-    for (const q of punkte) {
-      if (q.gx == null) continue;
-      const z = uhr + q.gx * 17, l = zug(q), ruhig = 0.5 + 0.5 * Math.sin(z * 1.7) * Math.sin(z * 0.61), zittern = 0.04 * Math.sin(z * 13) + 0.03 * Math.sin(z * 29);
-      male(P.glut, null, c.vorn, null, { m: [q.gx, q.gy, 0.0105 + 0.004 * l.zug], k: (0.28 + (q.mx == null ? 0.34 : 0.12) * ruhig + zittern + l.zug) * glueh * (q.licht ?? 1) });
+    if (!c) return;
+    male(P.zeige, null, c.vorn, null, { k: staerke, m: farbe });
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    if (punkte.some(q => q.mx != null && q.e.wolken.length)) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, wo.fb); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      for (const q of punkte) if (q.mx != null) wolken(q, (w, a, o) => {
+        const zu = q.quillt ? 0 : q.zu ?? 0, blende = weich(0, 0.05, a) * (1 - weich(0.5, 1, a));
+        drauf(P.wolke, wo, { m: [o.x, o.y, o.r * 1.5], v: [w.saat, ...farbe], n: o.n, k: staerke * Math.min(1, (0.17 + 0.4 * zu + 0.26 * (1 - zu) * Math.pow(1 - a, 4)) * w.k) * blende / Math.pow(o.tief, 0.45) * Math.min(1, glueh * 2), z: uhr * 0.8 });
+      });
+      male(P.ueber, null, wo, null);
+    }
+    if (glueh >= 0.004) {
+      gl.blendFunc(gl.ONE, gl.ONE);
+      for (const q of punkte) {
+        if (q.gx == null) continue;
+        const e = q.e, z = (uhr + e.saat) * e.tempo, l = lage(q), ruhig = 0.5 + 0.5 * Math.sin(z * e.w2) * Math.sin(z * e.w1), zittern = 0.04 * Math.sin(z * 13) + 0.03 * Math.sin(z * 29);
+        male(P.glut, null, c.vorn, null, { m: [q.gx, q.gy, (0.0105 + 0.004 * l.zug) * (q.groesse ?? 1)], k: (0.28 + (q.mx == null ? 0.34 : 0.12) * ruhig + zittern + l.zug) * glueh * (q.licht ?? 1) });
+      }
     }
     gl.disable(gl.BLEND);
   }
   function wische() {
     gl.clearColor(0, 0, 0, 0);
-    for (const f of [v?.vorn, v?.hinten, c?.vorn, c?.hinten, dr?.vorn, dr?.hinten, di, wi]) if (f) { gl.bindFramebuffer(gl.FRAMEBUFFER, f.fb); gl.clear(gl.COLOR_BUFFER_BIT); }
+    for (const x of felder()) { gl.bindFramebuffer(gl.FRAMEBUFFER, x.fb); gl.clear(gl.COLOR_BUFFER_BIT); }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.clear(gl.COLOR_BUFFER_BIT);
   }
   return {
     groesse(b, h) { canvas.width = b; canvas.height = h; const s = b / h; if (Math.abs(s - seite) > 0.01) { seite = s; baue(); } },
-    staerke(s) { staerke = s; },
+    staerke(x) { staerke = x; },
     /** Punkte des laufenden Bildes; leer laesst Glut und Rauch vergehen, sofort nimmt beides weg. */
     punkte(liste, sofort) {
       aktiv = liste.length > 0;
-      if (aktiv) punkte = liste.map(q => ({ ...q, ab: uhr + q.ab })); else punkte ??= [];
-      if (sofort) { glueh = 0; if (c) wische(); }
+      if (aktiv) punkte = liste.map(q => ({ ...q, e: eigen(q) }));
+      if (sofort) { glueh = 0; if (!aktiv) punkte = []; if (c) wische(); }
     },
-    /** Dieselben Punkte an neuer Stelle (Fenster, Position), ohne den Atem neu zu beginnen. */
-    verschiebe(liste) { if (punkte?.length === liste.length) punkte = punkte.map((q, i) => ({ ...liste[i], ab: q.ab })); },
+    /** Dieselben Figuren mit neuen Werten oder an neuer Stelle, ohne den Atem neu zu beginnen. */
+    verschiebe(liste) { if (punkte.length === liste.length) punkte = punkte.map((q, i) => ({ ...liste[i], e: q.e })); },
     werte(w) { if (w.farbe) farbe = w.farbe; if (w.abstand) abstand = w.abstand; if (w.verweilen) verweilen = w.verweilen; if (w.verteilen != null) verteilen = w.verteilen; },
-    weiter(echt) { const sekunden = echt * 0.75, n = Math.max(1, Math.ceil(sekunden / TAKT - 1e-6)); if (sekunden > 0) { dt = sekunden / n; for (let i = 0; i < n; i++) schritt(); glueh += ((aktiv ? 1 : 0) - glueh) * (1 - Math.exp(-sekunden * 2.2)); } zeichne(); },
+    weiter(sekunden) { const n = Math.max(1, Math.ceil(sekunden / TAKT - 1e-6)); if (sekunden > 0) { dt = sekunden / n; for (let i = 0; i < n; i++) schritt(); glueh += ((aktiv ? 1 : 0) - glueh) * (1 - Math.exp(-sekunden * 2.2)); } zeichne(); },
     ende() { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
   };
 }
@@ -9595,7 +9770,18 @@ input.DynamicBackgrounds-numField:focus-visible {
   border: 2px solid #fff;
   border-radius: 50%;
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+  font: 700 9px/12px sans-serif;
+  text-align: center;
+  color: #fff;
 }
+.DynamicBackgrounds-emberMark::after { content: ""; position: absolute; inset: -8px; border-radius: 50%; }
+.DynamicBackgrounds-emberStage:not(.waiting) .DynamicBackgrounds-emberMark { pointer-events: auto; cursor: grab; touch-action: none; }
+.DynamicBackgrounds-emberMark.rise { border-color: #ffd166; border-style: dashed; }
+.DynamicBackgrounds-emberLines { position: absolute; inset: 0; width: 100%; height: 100%; }
+.DynamicBackgrounds-emberLines line { stroke: rgba(255, 255, 255, 0.55); stroke-width: 1.5; stroke-dasharray: 4 5; vector-effect: non-scaling-stroke; }
+.DynamicBackgrounds-emberStage:not(.waiting) .DynamicBackgrounds-emberLines { opacity: 0.35; }
+.DynamicBackgrounds-emberStage:hover:not(.waiting) .DynamicBackgrounds-emberMark { opacity: 0.8; }
+.DynamicBackgrounds-emberStage .DynamicBackgrounds-emberMark.chosen { opacity: 1 !important; box-shadow: 0 0 0 2px var(--db-accent-1, #ff4f9a); }
 .DynamicBackgrounds-emberMark.ember { border-color: #ff9a4a; }
 .DynamicBackgrounds-emberMark.lips { border-color: #ff6fae; }
 .DynamicBackgrounds-emberMark.aim { border-style: dashed; }
@@ -9626,6 +9812,7 @@ input.DynamicBackgrounds-numField:focus-visible {
   font-size: 13px;
 }
 .DynamicBackgrounds-emberOptions:empty { display: none; }
+.DynamicBackgrounds-emberOptions { max-height: 27vh; overflow-y: auto; }
 .DynamicBackgrounds-emberGroup {
   display: flex;
   align-items: center;
@@ -10642,6 +10829,15 @@ input.DynamicBackgrounds-numField:focus-visible {
         Data.save(meta.slug, 'ember', {});
         alle = {};
       },
+      /** Die Regler eines Bildes fuer alle. Was vom Motiv abhaengt, behaelt jedes Bild; der alte Stand bleibt unter emberBefore liegen. */
+      reglerFuerAlle(o) {
+        alle = null;
+        const alt = lies(), neu = {};
+        Data.save(meta.slug, 'emberBefore', alt);
+        for (const [h, v] of Object.entries(alt)) neu[h] = leseGlut({ ...v, o: { ...o, style: v.o?.style, color: v.o?.color, size: v.o?.size, viewer: v.o?.viewer } });
+        Data.save(meta.slug, 'ember', neu);
+        alle = neu;
+      },
       neuLesen() { alle = null; }
     };
   }();
@@ -10671,7 +10867,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       box = ziel;
       ac = new AbortController();
       const meins = ac;
-      flaeche = baueRauch(ac.signal, () => setTimeout(() => { if (ac === meins) { const q = quelle; haengeAb(); if (q) zeige(q, 0); } }, 5000), 'DynamicBackgrounds-emberCanvas', false);
+      flaeche = baueRauch(ac.signal, () => setTimeout(() => { if (ac === meins) { const q = quelle; haengeAb(); if (q) zeige(q, 0); } }, 5000), 'DynamicBackgrounds-emberCanvas', false, glutMotor);
       box.appendChild(flaeche.canvas);
       document.addEventListener('visibilitychange', melde, { signal: ac.signal });
       beob = typeof ResizeObserver === 'function' ? new ResizeObserver(passeAn) : null;
@@ -10748,17 +10944,20 @@ input.DynamicBackgrounds-numField:focus-visible {
     return { zeige, leere, saeubere, werte, erneuere, passeAn, haengeAb, stoppe() { haengeAb(); quelle = null; }, stand: () => ({ laeuft: !!eintrag, flaeche: !!flaeche, quelle }) };
   }();
 
-  /* Editor fuer die Punkte: das Bild gross, drei Klicks (Glut, Lippen, Richtung), sofort
-     mit echtem Rauch zu sehen. Von Hand gebaut und am body, weil er aus einem Kontextmenue
-     aufgeht und ueber allem liegt. Er zeigt ein Bild, deshalb schliesst ihn das Verbergen. */
+  /* Editor fuer die Punkte: das Bild gross, vier Klicks (Glut, wohin ihr Rauch steigt, Lippen,
+     wie weit gepustet wird), sofort mit echtem Rauch zu sehen. Fertige Figuren lassen sich
+     anwaehlen und ihre Marken ziehen. Von Hand gebaut und am body, weil er aus einem
+     Kontextmenue aufgeht und ueber allem liegt. Er zeigt ein Bild, deshalb schliesst ihn das
+     Verbergen. */
   const emberEditor = function () {
     let offen = null, zuletzt = { style: 'blow' };   // zuletzt: ein neues Bild beginnt so, wie das letzte gespeichert wurde
     const TEXT = {
       g: 'Click the ember, the glowing tip of the cigarette. Or choose "Exhale only" if there is none.',
+      e: 'Where does its smoke rise to? Click there, or choose "Straight up".',
       nur: 'Click the lips.',
       m: 'Now click the lips. Or choose "Ember only" if nobody should exhale.',
-      w: 'Where should the smoke be blown to? Click there.',
-      fertig: 'This is how it will look. Save it, or add another one.'
+      w: 'How far is the smoke blown? Click where the breath ends and the smoke spreads.',
+      fertig: 'Drag a mark to move it, click it to adjust only that smoker.'
     };
     function schliesse() {
       const o = offen;
@@ -10774,7 +10973,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     async function oeffne(item) {
       if (!item?.image || privacy.sperre(item.category || FALLBACK_CATEGORY)) return;
       schliesse();
-      const o = offen = { item, ac: new AbortController(), url: URL.createObjectURL(item.image), wurzel: el('div', 'emberEditor'), liste: [], akt: {}, hash: null };
+      const o = offen = { item, ac: new AbortController(), url: URL.createObjectURL(item.image), wurzel: el('div', 'emberEditor'), liste: [], akt: {}, wahl: null, hash: null };
       const { signal } = o.ac;
       o.wurzel.setAttribute('role', 'dialog');
       o.wurzel.setAttribute('aria-modal', 'true');
@@ -10785,102 +10984,186 @@ input.DynamicBackgrounds-numField:focus-visible {
       buehne.append(bild, marken); leiste.append(text, knoepfe); o.wurzel.append(buehne, leiste, pult);
       document.body.appendChild(o.wurzel);
       const taste = (name, klasse, fn) => { const k = el('button', 'emberButton' + (klasse ? ' ' + klasse : ''), name); k.type = 'button'; k.addEventListener('click', fn, { signal }); knoepfe.appendChild(k); return k; };
-      const schritt = () => !o.akt ? 'fertig' : o.akt.g === undefined ? 'g' : !o.akt.m ? 'm' : 'w';
+      // g null: nur Pusten; e null: gerade nach oben; nicht gesetzt: noch offen.
+      const schritt = () => !o.akt ? 'fertig' : o.akt.g === undefined ? 'g' : o.akt.g && o.akt.e === undefined ? 'e' : !o.akt.m ? 'm' : 'w';
       const seite = () => (bild.naturalWidth || 16) / (bild.naturalHeight || 9);
       let flaeche = null;
       function masse() {
-        const s = seite(), b = Math.min(window.innerWidth * 0.94, window.innerHeight * 0.66 * s);
+        const s = seite(), b = Math.min(window.innerWidth * 0.94, window.innerHeight * 0.6 * s);
         buehne.style.width = Math.round(b) + 'px'; buehne.style.height = Math.round(b / s) + 'px';
         flaeche?.sende({ b: Math.max(1, Math.round(b)), h: Math.max(1, Math.round(b / s)) });
       }
-      function vorschau() {
-        if (!flaeche) return;
-        const liste = o.akt?.g ? [...o.liste, { g: o.akt.g }] : o.liste;
-        const e = leseGlut({ seite: seite(), punkte: liste, o: { ...o.optionen, interval: 9 } });
-        flaeche.sende({ punkte: e ? glutAufFlaeche(e, seite(), 50, 50, true, 9) : [], sofort: true });
-      }
+      const alleFiguren = () => o.akt?.g ? [...o.liste, { g: o.akt.g, e: o.akt.e, o: o.akt.o }] : o.liste;
+      const aufBuehne = () => { const e = leseGlut({ seite: seite(), punkte: alleFiguren(), o: { ...o.optionen, interval: 9 } }); return e ? glutAufFlaeche(e, seite(), 50, 50, true, 9) : []; };
+      function vorschau() { flaeche?.sende({ punkte: aufBuehne(), sofort: true }); }
       /** Neue Werte ohne den Rauch zu verwerfen; in der Vorschau wird haeufiger gepustet. */
       function wirke() {
         if (!flaeche) return;
         const w = glut.werte(o.optionen);
         flaeche.sende({ ...w, werte: { ...w.werte, abstand: 9 } });
-        const e = leseGlut({ seite: seite(), punkte: o.akt?.g ? [...o.liste, { g: o.akt.g }] : o.liste, o: o.optionen });
-        if (e) flaeche.sende({ verschiebe: glutAufFlaeche(e, seite(), 50, 50, true, 9) });
+        flaeche.sende({ verschiebe: aufBuehne() });
       }
-      function stelle(k, wert) { if (wert == null) delete o.optionen[k]; else o.optionen[k] = wert; baueOptionen(); wirke(); }
+      const hole = k => (o.wahl != null && (k === 'style' || GLUT_FIGUR[k]) ? o.liste[o.wahl].o?.[k] : undefined) ?? o.optionen[k];
+      /** Mit angewaehlter Figur gilt ein Wert nur fuer sie, sonst fuer alle; Gemeinsames immer fuer alle. */
+      function setze(k, wert) {
+        if (o.wahl != null && (k === 'style' || GLUT_FIGUR[k])) { o.liste[o.wahl].o = { ...o.liste[o.wahl].o, [k]: wert }; return; }
+        if (wert == null) delete o.optionen[k]; else o.optionen[k] = wert;
+        for (const p of [...o.liste, ...(o.akt ? [o.akt] : [])]) if (p.o) { p.o = { ...p.o }; delete p.o[k]; }
+      }
+      function stelle(k, wert) { setze(k, wert); baueOptionen(); wirke(); }
+      function waehle(i) { o.wahl = i; zeichne(); baueOptionen(); }
       function baueOptionen() {
         const e = constants.settings?.ember || bereinigeGlut(), gruppe = name => { const g = el('div', 'emberGroup'); g.append(el('span', 'emberLabel', name)); pult.append(g); return g; };
-        const wahl = (g, name, an, fn) => { const k = el('button', 'emberButton', name); k.type = 'button'; k.setAttribute('aria-pressed', String(an)); k.addEventListener('click', fn, { signal }); g.append(k); };
+        const taster = (g, name, an, fn) => { const k = el('button', 'emberButton', name); k.type = 'button'; k.setAttribute('aria-pressed', String(an)); k.addEventListener('click', fn, { signal }); g.append(k); };
         pult.replaceChildren();
-        const art = gruppe('Exhale');
-        wahl(art, 'Blow out', o.optionen.style === 'blow', () => stelle('style', 'blow'));
-        wahl(art, 'Drift', o.optionen.style !== 'blow', () => stelle('style', 'drift'));
-        const f = gruppe('Color');
-        wahl(f, 'Settings', !o.optionen.color, () => stelle('color', null));
-        wahl(f, 'White', o.optionen.color === 'white', () => stelle('color', 'white'));
-        wahl(f, 'Image color', o.optionen.color === 'accent', () => stelle('color', 'accent'));
-        for (const [hex, name] of Object.entries(GLUT_FARBEN)) {
-          const k = el('button', 'emberSwatch'); k.type = 'button'; k.title = name; k.style.background = hex;
-          k.setAttribute('aria-label', name); k.setAttribute('aria-pressed', String(o.optionen.color === hex));
-          k.addEventListener('click', () => stelle('color', hex), { signal }); f.append(k);
+        if (o.liste.length > 1) {
+          const w = gruppe('Adjust');
+          taster(w, 'All', o.wahl == null, () => waehle(null));
+          o.liste.forEach((p, i) => taster(w, String(i + 1), o.wahl === i, () => waehle(i)));
         }
-        const eigene = el('input', 'colorField'); eigene.type = 'color'; eigene.title = 'Your own color'; eigene.setAttribute('aria-label', 'Your own color');
-        eigene.value = /^#/.test(o.optionen.color || '') ? o.optionen.color : e.custom;
-        // Beim Ziehen im Farbwaehler nicht neu bauen, sonst schliesst er sich.
-        eigene.addEventListener('input', () => { o.optionen.color = eigene.value; wirke(); }, { signal });
-        eigene.addEventListener('change', () => stelle('color', eigene.value), { signal });
-        f.append(eigene);
-        for (const [k, g] of Object.entries(GLUT_BILD)) {
-          if (g.blow && o.optionen.style !== 'blow') continue;
-          if (g.ember && !o.akt?.g && !o.liste.some(p => p.g)) continue;
+        const figuren = o.wahl != null ? [o.liste[o.wahl]] : [...o.liste, ...(o.akt ? [o.akt] : [])];
+        const blow = hole('style') === 'blow', hatMund = !figuren.length || figuren.some(p => p.m) || !!o.akt, hatGlut = figuren.some(p => p.g);
+        if (hatMund) {
+          const art = gruppe('Exhale');
+          taster(art, 'Blow out', blow, () => stelle('style', 'blow'));
+          taster(art, 'Drift', !blow, () => stelle('style', 'drift'));
+        }
+        for (const [k, g] of [...Object.entries(GLUT_FIGUR), ...(o.wahl == null ? Object.entries(GLUT_BILD) : [])]) {
+          if (g.mund && !hatMund || g.blow && !blow || g.ember && !hatGlut) continue;
           const z = gruppe(g.name), r = el('input', 'emberRange'), zahl = el('span', 'emberValue');
-          r.type = 'range'; r.min = g.min; r.max = g.max; r.step = 1; r.value = o.optionen[k] ?? e[k] ?? g.standard; r.setAttribute('aria-label', g.name);
+          r.type = 'range'; r.min = g.min; r.max = g.max; r.step = g.step || 1; r.value = hole(k) ?? e[k] ?? g.standard; r.setAttribute('aria-label', g.name);
           zahl.textContent = r.value + g.suffix;
-          r.addEventListener('input', () => { o.optionen[k] = +r.value; zahl.textContent = r.value + g.suffix; wirke(); }, { signal });
+          r.addEventListener('input', () => { setze(k, +r.value); zahl.textContent = r.value + g.suffix; wirke(); }, { signal });
           z.append(r, zahl);
         }
-        const z = gruppe('');
-        wahl(z, 'Reset look', false, () => { o.optionen = { style: o.optionen.style || 'drift' }; baueOptionen(); wirke(); });
+        if (o.wahl == null) {
+          const f = gruppe('Color');
+          taster(f, 'Settings', !o.optionen.color, () => stelle('color', null));
+          taster(f, 'White', o.optionen.color === 'white', () => stelle('color', 'white'));
+          taster(f, 'Image color', o.optionen.color === 'accent', () => stelle('color', 'accent'));
+          for (const [hex, name] of Object.entries(GLUT_FARBEN)) {
+            const k = el('button', 'emberSwatch'); k.type = 'button'; k.title = name; k.style.background = hex;
+            k.setAttribute('aria-label', name); k.setAttribute('aria-pressed', String(o.optionen.color === hex));
+            k.addEventListener('click', () => stelle('color', hex), { signal }); f.append(k);
+          }
+          const eigene = el('input', 'colorField'); eigene.type = 'color'; eigene.title = 'Your own color'; eigene.setAttribute('aria-label', 'Your own color');
+          eigene.value = /^#/.test(o.optionen.color || '') ? o.optionen.color : e.custom;
+          // Beim Ziehen im Farbwaehler nicht neu bauen, sonst schliesst er sich.
+          eigene.addEventListener('input', () => { o.optionen.color = eigene.value; wirke(); }, { signal });
+          eigene.addEventListener('change', () => stelle('color', eigene.value), { signal });
+          f.append(eigene);
+        }
+        taster(gruppe(''), o.wahl == null ? 'Reset look' : 'Same as all', false, () => {
+          if (o.wahl != null) delete o.liste[o.wahl].o;
+          else { o.optionen = { style: o.optionen.style || 'drift' }; for (const p of o.liste) delete p.o; }
+          baueOptionen(); wirke();
+        });
+        // Die Rueckfrage steckt im Knopf: Discords Fenster laegen hinter dem Editor.
+        if (o.wahl == null) {
+          const g = gruppe('');
+          taster(g, o.sicher ? 'Sure? Click again' : 'Sliders for all images', false, () => {
+            if (!o.sicher) {
+              o.sicher = true; baueOptionen();
+              text.textContent = 'Every image with points gets these sliders. Points, size, color, Blow out or Drift and Toward viewer stay as they are.';
+              return;
+            }
+            o.sicher = false;
+            glutDaten.reglerFuerAlle(o.optionen);
+            zuletzt = { ...o.optionen };
+            glut.erneuere();
+            baueOptionen();
+            text.textContent = 'All images use these sliders now.';
+          });
+        }
+      }
+      const SVG = 'http://www.w3.org/2000/svg';
+      function linien() {
+        const svg = document.createElementNS(SVG, 'svg');
+        svg.setAttribute('class', 'DynamicBackgrounds-emberLines'); svg.setAttribute('viewBox', '0 0 100 100'); svg.setAttribute('preserveAspectRatio', 'none');
+        for (const p of [...o.liste, ...(o.akt ? [o.akt] : [])]) for (const [von, bis] of [[p.g, p.e], [p.m, p.w]]) {
+          if (!von || !bis) continue;
+          const l = document.createElementNS(SVG, 'line');
+          l.setAttribute('x1', von[0] * 100); l.setAttribute('y1', von[1] * 100); l.setAttribute('x2', bis[0] * 100); l.setAttribute('y2', bis[1] * 100);
+          svg.append(l);
+        }
+        marken.querySelector('svg')?.remove();
+        marken.prepend(svg);
+      }
+      const stelleAuf = e => { const r = buehne.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height].map(z => +Math.min(1, Math.max(0, z)).toFixed(4)); };
+      function ziehbar(m, p, k, i) {
+        let an = false;
+        m.addEventListener('pointerdown', e => { if (o.akt) return; e.preventDefault(); an = true; m.setPointerCapture?.(e.pointerId); }, { signal });
+        m.addEventListener('pointermove', e => {
+          if (!an) return;
+          p[k] = stelleAuf(e);
+          m.style.left = p[k][0] * 100 + '%'; m.style.top = p[k][1] * 100 + '%';
+          linien(); wirke();
+        }, { signal });
+        for (const t of ['pointerup', 'pointercancel']) m.addEventListener(t, () => { an = false; }, { signal });
+        m.addEventListener('click', e => { if (o.akt) return; e.stopPropagation(); waehle(i); }, { signal });
       }
       function zeichne() {
-        text.textContent = TEXT[o.akt?.g === null && !o.akt.m ? 'nur' : schritt()];
-        marken.replaceChildren();
-        for (const p of [...o.liste, ...(o.akt ? [o.akt] : [])]) for (const [k, art] of [['g', 'ember'], ['m', 'lips'], ['w', 'aim']]) {
-          if (!p[k]) continue;
-          const m = el('i', 'emberMark ' + art);
-          m.style.left = p[k][0] * 100 + '%'; m.style.top = p[k][1] * 100 + '%';
-          marken.appendChild(m);
-        }
         const s = schritt();
+        o.sicher = false;
+        if (s !== 'fertig' || o.wahl >= o.liste.length) o.wahl = null;
+        text.textContent = TEXT[o.akt?.g === null && !o.akt.m ? 'nur' : s];
+        marken.replaceChildren();
+        linien();
+        [...o.liste, ...(o.akt ? [o.akt] : [])].forEach((p, i) => {
+          for (const [k, art] of [['g', 'ember'], ['e', 'rise'], ['m', 'lips'], ['w', 'aim']]) {
+            if (!p[k]) continue;
+            const m = el('i', 'emberMark ' + art + (o.wahl === i ? ' chosen' : ''), o.liste.length > 1 && (k === 'g' || k === 'm') ? String(i + 1) : '');
+            m.style.left = p[k][0] * 100 + '%'; m.style.top = p[k][1] * 100 + '%';
+            ziehbar(m, p, k, i);
+            marken.appendChild(m);
+          }
+        });
+        o.gerade.hidden = s !== 'e';
         o.nur.hidden = s !== 'm' || !o.akt.g;
         o.mund.hidden = s !== 'g';
         o.zurueck.hidden = s === 'g' && !o.liste.length;
         o.mehr.hidden = s !== 'fertig' || o.liste.length >= 8;
+        o.eine.hidden = o.wahl == null;
         o.entferne.hidden = !o.gespeichert;
         o.sichern.disabled = (s !== 'fertig' && s !== 'g') || !o.liste.length;
         buehne.classList.toggle('waiting', s !== 'fertig');
       }
-      function fertigPunkt(p) { o.liste.push(p); o.akt = null; zeichne(); baueOptionen(); vorschau(); }
+      function fertigPunkt(p) { o.liste.push({ ...p, ...(o.akt?.o ? { o: o.akt.o } : {}) }); o.akt = null; zeichne(); baueOptionen(); vorschau(); }
+      const glutTeil = () => o.akt.g ? { g: o.akt.g, ...(o.akt.e ? { e: o.akt.e } : {}) } : {};
       o.zurueck = taste('Undo', '', () => {
+        o.wahl = null;
         if (o.akt?.m) delete o.akt.m;
-        else if (o.akt && o.akt.g !== undefined) o.akt = {};
-        else { const p = o.liste.pop() || {}; o.akt = p.m ? { g: p.g ?? null, m: p.m } : {}; }
+        else if (o.akt?.g && o.akt.e !== undefined) delete o.akt.e;
+        else if (o.akt && o.akt.g !== undefined) o.akt = { ...(o.akt.o ? { o: o.akt.o } : {}) };
+        else {
+          const p = o.liste.pop();
+          if (p) o.akt = { g: p.g ?? null, ...(p.g ? { e: p.e ?? null } : {}), ...(p.m ? { m: p.m } : {}), ...(p.o ? { o: p.o } : {}) };
+          else o.akt = {};
+        }
         zeichne(); baueOptionen(); vorschau();
       });
-      o.nur = taste('Ember only', '', () => { if (o.akt?.g) fertigPunkt({ g: o.akt.g }); });
-      o.mund = taste('Exhale only', '', () => { if (o.hash) { o.akt = { g: null }; zeichne(); } });
-      o.mehr = taste('Add another', '', () => { o.akt = {}; zeichne(); });
-      o.entferne = taste('Remove', 'danger', () => { glutDaten.setze(o.hash, null); glut.erneuere(); UI.showToast('Ember and smoke removed.', { type: 'success' }); schliesse(); });
+      o.gerade = taste('Straight up', '', () => { if (o.akt?.g) { o.akt.e = null; zeichne(); wirke(); } });
+      o.nur = taste('Ember only', '', () => { if (o.akt?.g) fertigPunkt(glutTeil()); });
+      o.mund = taste('Exhale only', '', () => { if (o.hash) { o.akt = { ...o.akt, g: null }; zeichne(); } });
+      o.mehr = taste('Add another', '', () => { o.akt = {}; o.wahl = null; zeichne(); baueOptionen(); });
+      o.eine = taste('Remove this one', 'danger', () => {
+        if (o.wahl == null) return;
+        o.liste.splice(o.wahl, 1); o.wahl = null;
+        if (!o.liste.length) o.akt = {};
+        zeichne(); baueOptionen(); vorschau();
+      });
+      o.entferne = taste('Remove all', 'danger', () => { glutDaten.setze(o.hash, null); glut.erneuere(); UI.showToast('Ember and smoke removed.', { type: 'success' }); schliesse(); });
       o.naechstes = taste('Next without points', '', () => weiter(o));
       taste('Cancel', '', schliesse);
       o.sichern = taste('Save', 'primary', () => speichere(o));
       buehne.addEventListener('click', e => {
-        if (!o.akt || !o.hash) return;
-        const r = buehne.getBoundingClientRect(), p = [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height].map(z => +Math.min(1, Math.max(0, z)).toFixed(4)), s = schritt();
-        if (s === 'w') return fertigPunkt({ ...(o.akt.g ? { g: o.akt.g } : {}), m: o.akt.m, w: p });
+        if (!o.hash) return;
+        if (!o.akt) { if (o.wahl != null) waehle(null); return; }
+        const p = stelleAuf(e), s = schritt();
+        if (s === 'w') return fertigPunkt({ ...glutTeil(), m: o.akt.m, w: p });
         o.akt[s] = p;
         zeichne();
-        if (s === 'g') vorschau();
+        if (s === 'g') { baueOptionen(); vorschau(); } else if (s === 'e') wirke();
       }, { signal });
       window.addEventListener('keydown', e => { if (e.key !== 'Escape') return; e.preventDefault(); e.stopImmediatePropagation(); schliesse(); }, { capture: true, signal });
       window.addEventListener('resize', masse, { signal });
@@ -10899,15 +11182,16 @@ input.DynamicBackgrounds-numField:focus-visible {
       if (offen !== o) return;
       const alt = glutDaten.fuer(o.hash);
       o.gespeichert = !!alt;
-      o.liste = alt ? alt.punkte.map(p => ({ ...p })) : [];
+      o.liste = alt ? alt.punkte.map(p => ({ ...p, ...(p.o ? { o: { ...p.o } } : {}) })) : [];
       if (alt) o.akt = null;
       o.optionen = { ...(alt ? alt.o : zuletzt) };
+      if (!alt) delete o.optionen.size;   // die Groesse passt selten zum naechsten Bild
       baueOptionen();
       zeichne();
       try { await bild.decode(); } catch (err) { /* kaputtes Bild: ohne Vorschau */ }
       if (offen !== o) return;
       if (!prefersReducedMotion()) {
-        flaeche = baueRauch(signal, () => {}, 'DynamicBackgrounds-emberCanvas', false);
+        flaeche = baueRauch(signal, () => {}, 'DynamicBackgrounds-emberCanvas', false, glutMotor);
         buehne.insertBefore(flaeche.canvas, marken);
         flaeche.sende({ pause: false });
         wirke();
@@ -10926,6 +11210,8 @@ input.DynamicBackgrounds-numField:focus-visible {
     }
     /** Zum naechsten sichtbaren Bild ohne Punkte, erst in derselben Kategorie; Fertiges wird vorher gespeichert. */
     async function weiter(o) {
+      // Angefangenes ginge beim Speichern verloren, auch eine mit Undo zurueckgeholte Figur.
+      if (o.akt && o.akt.g !== undefined) { o.wurzel.querySelector('.DynamicBackgrounds-emberText').textContent = 'Finish this smoker first, or undo it.'; return; }
       if (o.hash && o.liste.length) { zuletzt = { ...o.optionen }; glutDaten.setze(o.hash, o.speichere()); glut.erneuere(); }
       const kat = b => b.category || FALLBACK_CATEGORY;
       const alle = (offenerManager?.bilder?.() || constants._cachedImages || []).filter(b => b.image && !privacy.sperre(kat(b)));
@@ -11096,7 +11382,7 @@ input.DynamicBackgrounds-numField:focus-visible {
      weder Element noch Listener noch Textur. Die Bewegung steckt im CSS (nur
      transform und opacity); hier stehen nur Aufbau, Pause und Aufraeumen. */
   /** Der Rauch einer Ebene: im Worker, damit die Oberflaeche nicht mitrechnet; geht das nicht, im Fenster. */
-  function baueRauch(signal, beiVerlust, klasse = 'DynamicBackgrounds-atmoCanvas', nachFenster = true) {
+  function baueRauch(signal, beiVerlust, klasse = 'DynamicBackgrounds-atmoCanvas', nachFenster = true, motor = rauchMotor) {
     const canvas = document.createElement('canvas');
     canvas.className = klasse;
     let sende, worker;
@@ -11106,7 +11392,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       console.warn('%c[DynamicBackgrounds] %cSmoke cannot be drawn: ' + (text === 'unmoeglich' ? 'WebGL 2 is not available.' : text), "color:#DBDCA6;font-weight:bold", "");
     }
     try {
-      const quelle = 'const befehl=(' + rauchLaeufer + ')(' + rauchMotor + ',f=>requestAnimationFrame(f),i=>cancelAnimationFrame(i),t=>postMessage(t));onmessage=e=>befehl(e.data);';
+      const quelle = 'const befehl=(' + rauchLaeufer + ')(' + motor + ',f=>requestAnimationFrame(f),i=>cancelAnimationFrame(i),t=>postMessage(t));onmessage=e=>befehl(e.data);';
       const url = URL.createObjectURL(new Blob([quelle], { type: 'text/javascript' }));
       try { worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
       const flaeche = canvas.transferControlToOffscreen();
@@ -11118,7 +11404,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     } catch (err) {
       worker?.terminate();
       console.warn('%c[DynamicBackgrounds] %cSmoke runs without a worker:', "color:#DBDCA6;font-weight:bold", "", err);
-      sende = rauchLaeufer(rauchMotor, f => requestAnimationFrame(f), i => cancelAnimationFrame(i), hoere);
+      sende = rauchLaeufer(motor, f => requestAnimationFrame(f), i => cancelAnimationFrame(i), hoere);
       sende({ canvas });
       signal.addEventListener('abort', () => sende({ ende: true }));
     }

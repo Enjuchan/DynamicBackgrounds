@@ -76,22 +76,20 @@ major release.
   and redrawn once after you resize the window; with None nothing exists, not
   even a listener.
 - **Ember and smoke.** Lets the cigarette in an image glow and smoke. Right-click
-  an image, choose "Place ember and smoke" and click the ember, the lips and the
-  direction the smoke is blown to; "Ember only" skips the last two, "Exhale only"
-  the first. An image can have up to eight of them, and "Next without points"
-  goes on to the next image. Every image can have a look of its own, set in the
-  same place: smoke blown out as a jet that fans out, or just drifting from the
-  lips, its reach and fan, the amount, the color, how long it stays, how far it
-  spreads over the image, the time between puffs, and for the ember its glow and
-  the amount, rise and width of its smoke.
-  The ember glows brighter with every draw, smoke rises from it, and the figure
-  exhales. The smoke stays in the picture for a long time and clears away when
-  the image changes. Nothing is drawn into the image itself. The settings have a
-  switch each for the ember and for exhaling, smoke strength, time between puffs,
-  how long the smoke lingers, how far it spreads, a button that removes the
-  points of all images, and the smoke color (white, accent or your own). As long as no image has
-  points, nothing runs. The points belong to the content of the image and are
-  not part of the ZIP export.
+  an image, choose "Place ember and smoke" and click the ember, where its smoke
+  rises to, the lips, and how far the smoke is blown: the breath slows down there
+  and billows into a cloud. "Straight up", "Ember only" and "Exhale only" skip
+  steps. An image can have up to eight smokers, each with its own size and look.
+  Marks can be dragged, and a click on one adjusts or removes only that smoker.
+  Smoke can be blown out or just drift from the lips, to the side or toward the
+  viewer. It rises because it is warm, cools down, hangs in the air and slowly
+  spreads over the image; only a breath moves it. It clears away when the image
+  changes, and nothing is drawn into the image itself. "Next without points" goes
+  on to the next image, "Sliders for all images" copies the look to every image. The settings have a switch each for the ember and for
+  exhaling, smoke strength, time between puffs, how long the smoke lingers, how
+  far it spreads, a button that removes the points of all images, and the smoke
+  color. As long as no image has points, nothing runs. The points belong to the
+  content of the image and are not part of the ZIP export.
 - **Parallax.** The image follows the mouse a little. A slider in the Image
   section sets the strength in percent; 0 (the default) is off and adds no
   listener.
