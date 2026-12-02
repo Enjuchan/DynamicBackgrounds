@@ -84,6 +84,8 @@ major release.
   or exhale. "In sync" makes several smokers start exhaling at the same moment,
   each breath still its own. Base width widens the smoke where it starts, for
   incense, candles or a fire instead of a cigarette.
+  Scroll on the image to zoom in for placing points, drag with the right mouse
+  button to move around, "Fit" shows the whole image again.
   Smoke can be blown out or just drift from the lips, to the side or toward the
   viewer. It rises because it is warm, cools down, hangs in the air and slowly
   spreads over the image; only a breath moves it. It clears away when the image

@@ -9958,6 +9958,25 @@ input.DynamicBackgrounds-numField:focus-visible {
   box-shadow: 0 18px 60px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(244, 245, 250, 0.12);
 }
 .DynamicBackgrounds-emberStage.waiting { cursor: crosshair; }
+/* Zoom zum Platzieren: Bild, Rauch und Marken liegen in einer Ebene, die vergroessert und verschoben
+   wird; die Marken behalten ihre Groesse. */
+.DynamicBackgrounds-emberZoom {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+}
+.DynamicBackgrounds-emberZoomInfo {
+  position: absolute;
+  left: 10px;
+  bottom: 8px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: rgba(6, 7, 14, 0.7);
+  color: #f4f5fa;
+  font-size: 12px;
+  pointer-events: none;
+}
+.DynamicBackgrounds-emberStage.panning { cursor: grabbing; }
 .DynamicBackgrounds-emberImage {
   display: block;
   width: 100%;
@@ -9981,6 +10000,7 @@ input.DynamicBackgrounds-numField:focus-visible {
   font: 700 9px/12px sans-serif;
   text-align: center;
   color: #fff;
+  transform: scale(var(--ember-unzoom, 1));
 }
 .DynamicBackgrounds-emberMark::after { content: ""; position: absolute; inset: -8px; border-radius: 50%; }
 .DynamicBackgrounds-emberStage:not(.waiting) .DynamicBackgrounds-emberMark { pointer-events: auto; cursor: grab; touch-action: none; }
@@ -11203,7 +11223,8 @@ input.DynamicBackgrounds-numField:focus-visible {
       const buehne = el('div', 'emberStage'), bild = el('img', 'emberImage'), marken = el('div', 'emberMarks'), leiste = el('div', 'emberBar'), pult = el('div', 'emberOptions'), text = el('div', 'emberText'), knoepfe = el('div', 'emberButtons');
       text.setAttribute('aria-live', 'polite');
       bild.alt = ''; bild.draggable = false; bild.src = o.url;
-      buehne.append(bild, marken); leiste.append(text, knoepfe); o.wurzel.append(buehne, leiste, pult);
+      const ebene = el('div', 'emberZoom'), zoomInfo = el('div', 'emberZoomInfo');
+      ebene.append(bild, marken); buehne.append(ebene, zoomInfo); leiste.append(text, knoepfe); o.wurzel.append(buehne, leiste, pult);
       document.body.appendChild(o.wurzel);
       const taste = (name, klasse, fn) => { const k = el('button', 'emberButton' + (klasse ? ' ' + klasse : ''), name); k.type = 'button'; k.addEventListener('click', fn, { signal }); knoepfe.appendChild(k); return k; };
       // g null: nur Pusten; e null: gerade nach oben; nicht gesetzt: noch offen.
@@ -11213,6 +11234,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       function masse() {
         const s = seite(), b = Math.min(window.innerWidth * 0.94, window.innerHeight * 0.53 * s);
         buehne.style.width = Math.round(b) + 'px'; buehne.style.height = Math.round(b / s) + 'px';
+        zoome(1);
         flaeche?.sende({ b: Math.max(1, Math.round(b)), h: Math.max(1, Math.round(b / s)) });
       }
       const alleFiguren = () => o.akt?.g ? [...o.liste, { g: o.akt.g, e: o.akt.e, o: o.akt.o }] : o.liste;
@@ -11325,7 +11347,7 @@ input.DynamicBackgrounds-numField:focus-visible {
         marken.querySelector('svg')?.remove();
         marken.prepend(svg);
       }
-      const stelleAuf = e => { const r = buehne.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height].map(z => +Math.min(1, Math.max(0, z)).toFixed(4)); };
+      const stelleAuf = e => { const r = ebene.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height].map(z => +Math.min(1, Math.max(0, z)).toFixed(4)); };
       function ziehbar(m, p, k, i) {
         let an = false;
         m.addEventListener('pointerdown', e => { if (o.akt) return; e.preventDefault(); an = true; m.setPointerCapture?.(e.pointerId); }, { signal });
@@ -11361,6 +11383,7 @@ input.DynamicBackgrounds-numField:focus-visible {
         o.mehr.hidden = s !== 'fertig' || o.liste.length >= 8;
         o.eine.hidden = o.wahl == null;
         o.entferne.hidden = !o.gespeichert;
+        o.passt.hidden = blick.z === 1;
         o.sichern.disabled = (s !== 'fertig' && s !== 'g') || !o.liste.length;
         buehne.classList.toggle('waiting', s !== 'fertig');
       }
@@ -11392,6 +11415,7 @@ input.DynamicBackgrounds-numField:focus-visible {
         zeichne(); baueOptionen(); vorschau();
       });
       o.entferne = taste('Remove all', 'danger', () => { glutDaten.setze(o.hash, null); glut.erneuere(); UI.showToast('Ember and smoke removed.', { type: 'success' }); schliesse(); });
+      o.passt = taste('Fit', '', () => zoome(1));
       o.naechstes = taste('Next without points', '', () => weiter(o));
       taste('Cancel', '', schliesse);
       o.sichern = taste('Save', 'primary', () => speichere(o));
@@ -11404,6 +11428,40 @@ input.DynamicBackgrounds-numField:focus-visible {
         zeichne();
         if (s === 'g') { baueOptionen(); vorschau(); } else if (s === 'e') wirke();
       }, { signal });
+      /* Zoom: Das Rad vergroessert um die Stelle unter der Maus, rechte oder mittlere Taste verschiebt.
+         Die Ebene deckt die Buehne immer ganz, deshalb wird die Verschiebung begrenzt. */
+      const blick = { z: 1, x: 0, y: 0 };
+      function zoome(z, cx = 0, cy = 0) {
+        const B = buehne.clientWidth, H = buehne.clientHeight, neu = Math.min(8, Math.max(1, z));
+        blick.x = Math.min(0, Math.max(B * (1 - neu), cx - (cx - blick.x) * neu / blick.z));
+        blick.y = Math.min(0, Math.max(H * (1 - neu), cy - (cy - blick.y) * neu / blick.z));
+        blick.z = neu;
+        ebene.style.transform = neu === 1 ? '' : `translate(${blick.x}px, ${blick.y}px) scale(${neu})`;
+        ebene.style.setProperty('--ember-unzoom', String(1 / neu));
+        zoomInfo.textContent = neu === 1 ? 'Scroll to zoom' : Math.round(neu * 100) + ' %  ·  right-drag to move';
+        if (o.passt) o.passt.hidden = neu === 1;
+      }
+      buehne.addEventListener('wheel', e => {
+        e.preventDefault();
+        const r = buehne.getBoundingClientRect();
+        zoome(blick.z * Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top);
+      }, { passive: false, signal });
+      let zug = null;
+      buehne.addEventListener('pointerdown', e => {
+        if (e.button !== 1 && e.button !== 2) return;
+        e.preventDefault();
+        zug = { x: e.clientX - blick.x, y: e.clientY - blick.y };
+        buehne.setPointerCapture?.(e.pointerId); buehne.classList.add('panning');
+      }, { signal });
+      buehne.addEventListener('pointermove', e => {
+        if (!zug) return;
+        const B = buehne.clientWidth, H = buehne.clientHeight;
+        blick.x = Math.min(0, Math.max(B * (1 - blick.z), e.clientX - zug.x)); blick.y = Math.min(0, Math.max(H * (1 - blick.z), e.clientY - zug.y));
+        zoome(blick.z);
+      }, { signal });
+      for (const t of ['pointerup', 'pointercancel']) buehne.addEventListener(t, () => { zug = null; buehne.classList.remove('panning'); }, { signal });
+      buehne.addEventListener('contextmenu', e => e.preventDefault(), { signal });
+      buehne.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); }, { signal });
       window.addEventListener('keydown', e => { if (e.key !== 'Escape') return; e.preventDefault(); e.stopImmediatePropagation(); schliesse(); }, { capture: true, signal });
       window.addEventListener('resize', masse, { signal });
       /* Klicks gehoeren dem Editor: Das Fenster des Managers darunter soll sie nicht als Klick daneben sehen. */
@@ -11431,7 +11489,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       if (offen !== o) return;
       if (!prefersReducedMotion()) {
         flaeche = baueRauch(signal, () => {}, 'DynamicBackgrounds-emberCanvas', false, glutMotor);
-        buehne.insertBefore(flaeche.canvas, marken);
+        ebene.insertBefore(flaeche.canvas, marken);
         flaeche.sende({ pause: false });
         wirke();
       }
