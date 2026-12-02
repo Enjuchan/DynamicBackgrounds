@@ -5847,7 +5847,8 @@ module.exports = meta => {
                           // Die Bewegung ergibt sich aus dem Slot-Modell (stapelPlan) und dem Effekt
                           // des Stapels; jedes Ueberfahren blaettert um ein Bild weiter.
                           onMouseEnter: () => rotateStack(cat, 1),
-                          children: [(() => {
+                          // Die Karten liegen in einer eigenen Ebene, damit ein Rahmen um den ganzen Stapel das Zaehlerschild nicht mitnimmt.
+                          children: [jsx('div', { key: 'cards', className: 'DynamicBackgrounds-stackCards', children: (() => {
                             const m = previews.length;
                             const offset = stackOffsets[cat] || 0;
                             // Leere Kategorie: nur ein gestrichelter Umriss, damit sie sich oeffnen laesst
@@ -5890,7 +5891,7 @@ module.exports = meta => {
                                 ]
                               });
                             });
-                          })(),
+                          })() }),
                           jsx('span', { key: 'badge', className: 'DynamicBackgrounds-stackBadge' }, String(items.length))]
                         }),
                         /* Unter dem Stapel statt darauf: auf beliebigen Motiven waere ein Label
@@ -9140,6 +9141,10 @@ module.exports = meta => {
   transform-origin: 50% 85%;
   transition: transform 620ms var(--dbm-ease-spring);
 }
+.DynamicBackgrounds-stackCards {
+  position: absolute;
+  inset: 0;
+}
 .DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackFan,
 .DynamicBackgrounds-addTile:hover .DynamicBackgrounds-stackFan {
   transition: transform 140ms var(--dbm-ease-out);
@@ -9689,6 +9694,19 @@ module.exports = meta => {
 }
 .DynamicBackgrounds-popoutWrap[data-frame="neon"] .DynamicBackgrounds-imageWrapper:hover {
   box-shadow: -4px -4px 20px 1px rgba(60, 244, 255, 0.75), 4px 4px 20px 1px rgba(255, 63, 210, 0.75), 0 14px 28px rgba(0, 0, 0, 0.55);
+}
+
+/* Rahmen um den ganzen Stapel: Schatten ohne Weichzeichnung, je Richtung versetzt, folgen dem Umriss aller sichtbaren
+   Karten zusammen, also auch den gedrehten. Ein Ring je Karte saehe zwischen den Karten zerschnitten aus. Der Filter
+   liegt nur auf den Stapeln und nur, wenn ein Rahmen gewaehlt ist. */
+.DynamicBackgrounds-popoutWrap[data-frame="golden"] .DynamicBackgrounds-stackCards {
+  filter: drop-shadow(-1.5px -1.5px 0 #fff1b3) drop-shadow(1.5px 1.5px 0 #a8741a) drop-shadow(0 0 6px rgba(255, 209, 102, 0.45));
+}
+.DynamicBackgrounds-popoutWrap[data-frame="rainbow"] .DynamicBackgrounds-stackCards {
+  filter: drop-shadow(-1.5px -1.5px 0 #5eead4) drop-shadow(1.5px -1.5px 0 #ffd166) drop-shadow(1.5px 1.5px 0 #ff5e7e) drop-shadow(-1.5px 1.5px 0 #7c8cff);
+}
+.DynamicBackgrounds-popoutWrap[data-frame="neon"] .DynamicBackgrounds-stackCards {
+  filter: drop-shadow(-1.5px -1.5px 0 #3cf4ff) drop-shadow(1.5px 1.5px 0 #ff3fd2) drop-shadow(-3px -3px 8px rgba(60, 244, 255, 0.5)) drop-shadow(3px 3px 8px rgba(255, 63, 210, 0.5));
 }
 
 /* Glanz: Varianten des Holo-Glanzes, ebenfalls nur beim Ueberfahren und mit derselben Position (--holo-x, --holo-y). */
