@@ -9666,8 +9666,9 @@ module.exports = meta => {
   .DynamicBackgrounds-popoutWrap[data-frame="rainbow"] .DynamicBackgrounds-imageWrapper::before {
     background: linear-gradient(90deg, #ff5e7e, #ffd166, #5eead4, #7c8cff, #ff5e7e) 0 0 / 200% 100% repeat-x;
   }
+  /* Feste Neonfarben statt der Bildfarbe: Bei dunklen Bildern war der Ring in der Akzentfarbe kaum zu sehen. */
   .DynamicBackgrounds-popoutWrap[data-frame="neon"] .DynamicBackgrounds-imageWrapper::before {
-    background: var(--dbm-accent);
+    background: linear-gradient(135deg, #3cf4ff, #b46bff 50%, #ff3fd2);
   }
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -9684,21 +9685,21 @@ module.exports = meta => {
 /* Das Leuchten liegt auf der Kachel selbst, weil die Maske des Rings es abschneiden wuerde. Beide Zustaende haben
    gleich viele Schatten, damit der Uebergang interpolierbar bleibt. */
 .DynamicBackgrounds-popoutWrap[data-frame="neon"] .DynamicBackgrounds-imageWrapper {
-  box-shadow: 0 0 10px 0 color-mix(in srgb, var(--dbm-accent) 60%, transparent), 0 4px 12px rgba(0, 0, 0, 0.3);
+  box-shadow: -3px -3px 12px 0 rgba(60, 244, 255, 0.55), 3px 3px 12px 0 rgba(255, 63, 210, 0.55), 0 4px 12px rgba(0, 0, 0, 0.3);
 }
 .DynamicBackgrounds-popoutWrap[data-frame="neon"] .DynamicBackgrounds-imageWrapper:hover {
-  box-shadow: 0 0 18px 1px color-mix(in srgb, var(--dbm-accent) 75%, transparent), 0 14px 28px rgba(0, 0, 0, 0.55);
+  box-shadow: -4px -4px 20px 1px rgba(60, 244, 255, 0.75), 4px 4px 20px 1px rgba(255, 63, 210, 0.75), 0 14px 28px rgba(0, 0, 0, 0.55);
 }
 
 /* Glanz: Varianten des Holo-Glanzes, ebenfalls nur beim Ueberfahren und mit derselben Position (--holo-x, --holo-y). */
 .DynamicBackgrounds-popoutWrap[data-shine="glitter"] .DynamicBackgrounds-imageWrapper:hover::after,
 .DynamicBackgrounds-popoutWrap[data-shine="glitter"] .DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackCard:is(.is-top, .is-travel)::after {
   background:
-    radial-gradient(circle at var(--holo-x, 50%) var(--holo-y, 50%), rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0) 50%),
-    radial-gradient(circle, #fff 0 1px, transparent 1.6px),
-    radial-gradient(circle, #ffe7a0 0 1px, transparent 1.6px),
-    radial-gradient(circle, #bfe3ff 0 1.2px, transparent 1.8px);
-  background-size: 100% 100%, 19px 23px, 29px 31px, 37px 41px;
+    radial-gradient(circle at var(--holo-x, 50%) var(--holo-y, 50%), rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0) 50%),
+    radial-gradient(circle, rgba(255, 255, 255, 0.95) 0 0.5px, transparent 0.9px),
+    radial-gradient(circle, rgba(255, 231, 160, 0.9) 0 0.5px, transparent 0.9px),
+    radial-gradient(circle, rgba(191, 227, 255, 0.9) 0 0.6px, transparent 1px);
+  background-size: 100% 100%, 9px 11px, 13px 15px, 17px 19px;
   background-position: 0 0, 0 0, 7px 11px, 13px 5px;
   mask-image: radial-gradient(circle at var(--holo-x, 50%) var(--holo-y, 50%), #000 0, rgba(0, 0, 0, 0.2) 60%, transparent 100%);
 }
@@ -9709,9 +9710,9 @@ module.exports = meta => {
   }
 }
 @keyframes DynamicBackgrounds-glitter {
-  0% { background-position: 0 0, 0 0, 7px 11px, 13px 5px; }
-  33% { background-position: 0 0, 9px 4px, 15px 2px, 4px 17px; }
-  66% { background-position: 0 0, 3px 15px, 21px 19px, 20px 9px; }
+  0% { background-position: 0 0, 0 0, 5px 7px, 9px 3px; }
+  33% { background-position: 0 0, 4px 2px, 8px 1px, 2px 11px; }
+  66% { background-position: 0 0, 2px 7px, 11px 9px, 13px 6px; }
 }
 .DynamicBackgrounds-popoutWrap[data-shine="aurora"] .DynamicBackgrounds-imageWrapper:hover::after,
 .DynamicBackgrounds-popoutWrap[data-shine="aurora"] .DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackCard:is(.is-top, .is-travel)::after {
