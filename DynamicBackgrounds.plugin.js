@@ -84,7 +84,9 @@ const ambientTypes = {
   pulse:     'Breathe',
   grain:     'Film grain',
   scanlines: 'Scanlines',
-  glitch:    'Glitch'
+  glitch:    'Glitch',
+  sway:      'Sway',
+  dream:     'Dream'
 };
 
 /* ATMOSPHAERE - eigene Dauereffekte als Ueberlagerung ueber dem Bild, getrennt
@@ -95,16 +97,24 @@ const atmosphereTypes = {
   smoke:    'Smoke',
   glitter:  'Glitter',
   snow:     'Snow',
-  blossoms: 'Cherry blossoms'
+  blossoms: 'Cherry blossoms',
+  fireflies: 'Fireflies',
+  hearts: 'Hearts',
+  shootingstars: 'Shooting stars',
+  rain: 'Rain on glass'
 };
 /* Welche Texturen ein Effekt braucht; die Namen stehen in TEXTUR_BAU. */
 const ATMOSPHERE_TEXTUREN = {
   smoke: ['rauchBild'],   // nur fuer die Kachel, der Rauch selbst kommt aus rauchMotor
   glitter: ['glitzerA', 'glitzerB', 'glitzerC', 'glitzerD'],
   snow: ['schneeFern', 'schneeMitte', 'schneeNah'],
-  blossoms: ['blatt0', 'blatt1', 'blatt2']
+  blossoms: ['blatt0', 'blatt1', 'blatt2'],
+  fireflies: ['leuchtA', 'leuchtB'],
+  hearts: ['herz0', 'herz1', 'herz2'],
+  shootingstars: ['sternschnuppe'],
+  rain: ['regenA', 'regenB', 'regenTropfen']
 };
-const ATMOSPHERE_EBENEN = { smoke: 0, glitter: 4, snow: 3, blossoms: 0 };
+const ATMOSPHERE_EBENEN = { smoke: 0, glitter: 4, snow: 3, blossoms: 0, fireflies: 0, hearts: 0, shootingstars: 0, rain: 2 };
 const UEBERGANG_TEXTUREN = { smoke: ['rauchMaske'] };
 const ATMOSPHERE_GRENZEN = {
   strength: { min: 10, max: 100, standard: 60 },
@@ -525,6 +535,69 @@ function bluetenPlan(anzahl, seed) {
       bild: i % 3 === 1 ? (z() < 0.5 ? 1 : 2) : (z() < 0.7 ? 0 : 2)
     };
   });
+}
+
+/* Die Einzelteile der Atmosphaeren Fireflies, Hearts, Shooting stars und Rain on glass: je Teil der Stil mit
+   seinen Variablen (Lage, Groesse, Dauer, Phase) und die Klassen seiner Kinder. Dasselbe Saatkorn ergibt
+   dieselbe Verteilung, damit Aufnahmen und Vorschau vergleichbar bleiben. Negative Versaetze (--v...) legen
+   jedes Teil an eine andere Stelle seines Ablaufs, sodass nicht alles gemeinsam beginnt. */
+function atmoElemente(art, seed = 3) {
+  const z = zufall(seed);
+  const zw = (a, b) => a + z() * (b - a);
+  const r1 = v => Math.round(v * 10) / 10;
+  if (art === 'fireflies') {
+    // Fern, Mitte, nah: Je naeher, desto groesser, heller und ausladender die Bahn.
+    const stufen = [
+      { n: 9, s: [40, 56], o: 0.8, ax: 2.2, ay: 3, dm: [26, 34] },
+      { n: 8, s: [62, 84], o: 1, ax: 3.4, ay: 4.4, dm: [20, 28] },
+      { n: 5, s: [96, 124], o: 1, ax: 4.6, ay: 5.6, dm: [16, 22] }
+    ];
+    return stufen.flatMap((st, k) => Array.from({ length: st.n }, () => {
+      const dm = zw(st.dm[0], st.dm[1]), dp = zw(3.8, 8.5);
+      const vz = z() < 0.5 ? -1 : 1, vy = z() < 0.5 ? -1 : 1;
+      return {
+        kinder: [],
+        stil: '--x:' + r1(zw(2, 98)) + '%;--y0:' + r1(zw(6, 94)) + '%;--s:' + Math.round(zw(st.s[0], st.s[1])) + 'px;--ax:' + r1(vz * zw(st.ax * 0.5, st.ax)) + 'vw;--ay:' + r1(vy * zw(st.ay * 0.5, st.ay)) + 'vh;--dm:' + r1(dm) + 's;--dp:' + r1(dp) + 's;--vm:-' + r1(z() * dm) + 's;--vp:-' + r1(z() * dp) + 's;--o:' + st.o + ';background-image:var(--bm-tex-leucht' + (z() < 0.6 ? 'A' : 'B') + ')'
+      };
+    }));
+  }
+  if (art === 'hearts') {
+    const stufen = [
+      { n: 6, s: [16, 24], o: 0.55, sw: 1.4, d: [26, 34] },
+      { n: 6, s: [28, 40], o: 0.75, sw: 2.4, d: [19, 25] },
+      { n: 4, s: [46, 64], o: 0.9, sw: 3.4, d: [14, 18] }
+    ];
+    return stufen.flatMap(st => Array.from({ length: st.n }, (_, i) => {
+      const d = zw(st.d[0], st.d[1]), dw = zw(4.5, 8);
+      return {
+        kinder: [],
+        stil: '--x:' + r1(zw(3, 97)) + '%;--y0:' + r1(zw(8, 92)) + '%;--s:' + Math.round(zw(st.s[0], st.s[1])) + 'px;--d:' + r1(d) + 's;--v:-' + r1(z() * d) + 's;--sw:' + r1(zw(st.sw * 0.6, st.sw)) + 'vw;--rot:' + Math.round(zw(6, 14)) + 'deg;--dw:' + r1(dw) + 's;--vw:-' + r1(z() * dw) + 's;--o:' + st.o + ';background-image:var(--bm-tex-herz' + (i % 3) + ')'
+      };
+    }));
+  }
+  if (art === 'shootingstars') {
+    return Array.from({ length: 5 }, (_, i) => {
+      const d = zw(15, 30);
+      // Von links oben nach rechts unten oder umgekehrt; der Winkel ist die Neigung gegen die Waagerechte, gelaufen wird stets entlang der eigenen x-Achse des gedrehten Streifens.
+      const neigung = zw(14, 32), links = i % 2 === 1;
+      return {
+        kinder: [],
+        // Der erste Streifen erscheint kurz nach dem Einschalten, die anderen sind ueber ihren Ablauf verteilt.
+        stil: '--x:' + r1(links ? zw(50, 96) : zw(2, 46)) + '%;--y0:' + r1(zw(4, 46)) + '%;--w:' + r1(zw(13, 21)) + 'vw;--len:' + r1(zw(42, 68)) + 'vw;--ang:' + r1(links ? 180 - neigung : neigung) + 'deg;--d:' + r1(d) + 's;--v:' + (i === 0 ? '1.5' : '-' + r1(z() * d)) + 's'
+      };
+    });
+  }
+  if (art === 'rain') {
+    // Die Laeufer sitzen als Tropfen auf der Scheibe, laufen irgendwann ein Stueck ab und ziehen eine Spur.
+    return Array.from({ length: 8 }, () => {
+      const d = zw(20, 36), s = zw(13, 22), y0 = zw(4, 42);
+      return {
+        kinder: ['DynamicBackgrounds-spur', 'DynamicBackgrounds-tropfen'],
+        stil: '--x:' + r1(zw(4, 96)) + '%;--y0:' + r1(y0) + '%;--s:' + r1(s) + 'px;--tw:' + r1(Math.max(2, s * 0.26)) + 'px;--L:' + r1(Math.min(zw(20, 46), 94 - y0)) + 'vh;--d:' + r1(d) + 's;--v:-' + r1(z() * d) + 's'
+      };
+    });
+  }
+  return [];
 }
 
 /* Mehrstufiges Wertrauschen (fbm) in 0..1 auf einem b mal h Raster. zx und zy sind die
@@ -1446,6 +1519,104 @@ function zeichneBlatt(ctx, g, variante) {
   ctx.restore();
 }
 
+/* Ein Leuchtkaefer: kleiner heller Kern in einem warmen Hof, darunter ein schwacher dunkler Saum, damit er sich auch auf hellem Bild abhebt. */
+function zeichneLeuchtkaefer(ctx, g, variante) {
+  const f = [['255,226,130', '255,190,64'], ['228,255,140', '170,230,86']][variante] || ['255,226,130', '255,190,64'];
+  const kreis = (r, stops) => {
+    const gr = ctx.createRadialGradient(g / 2, g / 2, 0, g / 2, g / 2, r);
+    stops.forEach(([p, c]) => gr.addColorStop(p, c));
+    ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(g / 2, g / 2, r, 0, 6.2832); ctx.fill();
+  };
+  ctx.clearRect(0, 0, g, g);
+  kreis(g * 0.5, [[0, 'rgba(50,30,60,0.24)'], [1, 'rgba(50,30,60,0)']]);
+  kreis(g * 0.5, [[0, 'rgba(' + f[0] + ',0.6)'], [0.16, 'rgba(' + f[1] + ',0.45)'], [0.42, 'rgba(' + f[1] + ',0.14)'], [1, 'rgba(' + f[1] + ',0)']]);
+  kreis(g * 0.1, [[0, 'rgba(255,255,246,1)'], [0.6, 'rgba(' + f[0] + ',0.92)'], [1, 'rgba(' + f[0] + ',0)']]);
+}
+
+/* Ein Herz mit Farbverlauf, Glanzlicht oben links und einem schwachen dunklen Saum. */
+function zeichneHerz(ctx, g, variante) {
+  const f = [['#ffc2d4', '#ff4f86'], ['#ffd9e3', '#ff7aa8'], ['#ffffff', '#ffb2d0']][variante] || ['#ffc2d4', '#ff4f86'];
+  const s = g * 0.4;
+  ctx.clearRect(0, 0, g, g);
+  ctx.save(); ctx.translate(g / 2, g / 2 + g * 0.03);
+  const pfad = () => {
+    ctx.beginPath();
+    ctx.moveTo(0, s * 0.92);
+    ctx.bezierCurveTo(-s * 0.25, s * 0.68, -s * 1.12, s * 0.12, -s * 1.04, -s * 0.4);
+    ctx.bezierCurveTo(-s * 0.98, -s * 0.98, -s * 0.3, -s * 1.1, 0, -s * 0.48);
+    ctx.bezierCurveTo(s * 0.3, -s * 1.1, s * 0.98, -s * 0.98, s * 1.04, -s * 0.4);
+    ctx.bezierCurveTo(s * 1.12, s * 0.12, s * 0.25, s * 0.68, 0, s * 0.92);
+    ctx.closePath();
+  };
+  ctx.shadowColor = 'rgba(70,10,45,0.4)'; ctx.shadowBlur = g * 0.07;
+  const grad = ctx.createLinearGradient(-s * 0.6, -s, s * 0.6, s);
+  grad.addColorStop(0, f[0]); grad.addColorStop(1, f[1]);
+  pfad(); ctx.fillStyle = grad; ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.lineWidth = g * 0.018; ctx.strokeStyle = 'rgba(255,255,255,0.55)'; pfad(); ctx.stroke();
+  // Glanzlicht auf dem linken Bogen
+  const gl = ctx.createRadialGradient(-s * 0.5, -s * 0.52, 0, -s * 0.5, -s * 0.52, s * 0.42);
+  gl.addColorStop(0, 'rgba(255,255,255,0.9)'); gl.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.save(); pfad(); ctx.clip(); ctx.fillStyle = gl; ctx.fillRect(-s * 1.2, -s * 1.2, s * 2.4, s * 2.4); ctx.restore();
+  ctx.restore();
+}
+
+/* Der Streifen einer Sternschnuppe, Kopf rechts: ein spitz zulaufender Schweif, ein breiter weicher Schein darunter und ein heller Kopf. */
+function zeichneSternschnuppe(ctx, b, h) {
+  const m = h / 2, kopf = b * 0.94;
+  ctx.clearRect(0, 0, b, h);
+  const keil = (halb, stops) => {
+    const gr = ctx.createLinearGradient(0, 0, b, 0);
+    stops.forEach(([p, c]) => gr.addColorStop(p, c));
+    ctx.fillStyle = gr;
+    ctx.beginPath(); ctx.moveTo(0, m); ctx.lineTo(kopf, m - halb); ctx.lineTo(kopf, m + halb); ctx.closePath(); ctx.fill();
+  };
+  keil(h * 0.34, [[0, 'rgba(30,40,90,0)'], [1, 'rgba(30,40,90,0.2)']]);
+  keil(h * 0.22, [[0, 'rgba(170,200,255,0)'], [0.6, 'rgba(190,210,255,0.16)'], [1, 'rgba(220,232,255,0.34)']]);
+  keil(h * 0.085, [[0, 'rgba(210,225,255,0)'], [0.5, 'rgba(225,236,255,0.4)'], [0.9, 'rgba(255,255,255,0.92)'], [1, 'rgba(255,255,255,1)']]);
+  ctx.save(); ctx.translate(kopf, m); ctx.scale(1, 0.55);
+  const sch = ctx.createRadialGradient(0, 0, 0, 0, 0, h * 0.9);
+  sch.addColorStop(0, 'rgba(255,255,255,0.8)'); sch.addColorStop(0.25, 'rgba(210,225,255,0.3)'); sch.addColorStop(1, 'rgba(210,225,255,0)');
+  ctx.fillStyle = sch; ctx.beginPath(); ctx.arc(0, 0, h * 0.9, 0, 6.2832); ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(kopf, m, h * 0.075, 0, 6.2832); ctx.fill();
+}
+
+/* Ein Wassertropfen auf Glas an (x, y) mit Radius r und Streckung dehn (hoeher als breit): Schatten, fast klarer Koerper mit hellem Rand unten und dunklerem oben, Glanzlicht. Das Bild dahinter wird nicht verzerrt. */
+function zeichneWassertropfen(ctx, x, y, r, dehn = 1) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(1, dehn);
+  const kreis = (cx, cy, rr, stops) => {
+    const gr = ctx.createRadialGradient(cx, cy, 0, cx, cy, rr);
+    stops.forEach(([p, c]) => gr.addColorStop(p, c));
+    ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(cx, cy, rr, 0, 6.2832); ctx.fill();
+  };
+  kreis(r * 0.1, r * 0.34, r * 1.55, [[0.55, 'rgba(0,0,0,0.26)'], [1, 'rgba(0,0,0,0)']]);
+  kreis(0, -r * 0.15, r, [[0, 'rgba(255,255,255,0.03)'], [0.65, 'rgba(255,255,255,0.08)'], [0.92, 'rgba(255,255,255,0.2)'], [1, 'rgba(255,255,255,0.3)']]);
+  // Licht, das der Tropfen unten sammelt
+  ctx.save(); ctx.beginPath(); ctx.arc(0, 0, r, 0, 6.2832); ctx.clip();
+  kreis(r * 0.05, r * 0.62, r * 0.75, [[0, 'rgba(255,255,255,0.42)'], [1, 'rgba(255,255,255,0)']]);
+  ctx.restore();
+  const rand = ctx.createLinearGradient(-r, -r, r, r);
+  rand.addColorStop(0, 'rgba(0,0,0,0.38)'); rand.addColorStop(0.5, 'rgba(255,255,255,0.08)'); rand.addColorStop(1, 'rgba(255,255,255,0.7)');
+  ctx.lineWidth = Math.max(0.8, r * 0.13); ctx.strokeStyle = rand;
+  ctx.beginPath(); ctx.arc(0, 0, r * 0.93, 0, 6.2832); ctx.stroke();
+  ctx.save(); ctx.translate(-r * 0.36, -r * 0.42); ctx.rotate(-0.6); ctx.scale(1, 0.58);
+  kreis(0, 0, r * 0.3, [[0, 'rgba(255,255,255,0.98)'], [0.6, 'rgba(255,255,255,0.6)'], [1, 'rgba(255,255,255,0)']]);
+  ctx.restore();
+  kreis(r * 0.4, r * 0.45, r * 0.1, [[0, 'rgba(255,255,255,0.65)'], [1, 'rgba(255,255,255,0)']]);
+  ctx.restore();
+}
+
+/* Die Tropfen der Scheibe als Textur. Gezaehlt wird je Million Pixel, damit die Dichte bei jeder Texturgroesse gleich bleibt. */
+function zeichneRegen(ctx, b, h, art, seed) {
+  const z = zufall(seed);
+  const spez = { A: { dichte: 430, r: [1.3, 2.8], dehn: [1, 1.12] }, B: { dichte: 58, r: [3.6, 8.2], dehn: [1, 1.34] } }[art];
+  const n = Math.round(spez.dichte * b * h / 1e6);
+  for (let i = 0; i < n; i++) {
+    zeichneWassertropfen(ctx, z() * b, z() * h, spez.r[0] + z() * (spez.r[1] - spez.r[0]), spez.dehn[0] + z() * (spez.dehn[1] - spez.dehn[0]));
+  }
+}
+
 /* Was jede Textur braucht: Groesse und Zeichenfunktion. m ist das Mass des Fensters
    (Breite begrenzt, Seitenverhaeltnis wie das Fenster), damit Funken und Flocken rund bleiben. */
 const TEXTUR_BAU = {
@@ -1461,7 +1632,17 @@ const TEXTUR_BAU = {
   schneeNah: m => ({ b: m.b, h: Math.round(m.h * 0.6), zeichne: (c, b, h) => zeichneSchnee(c, b, h, 'nah', 7) }),
   blatt0: () => ({ b: 96, h: 96, zeichne: (c, b) => zeichneBlatt(c, b, 0) }),
   blatt1: () => ({ b: 96, h: 96, zeichne: (c, b) => zeichneBlatt(c, b, 1) }),
-  blatt2: () => ({ b: 96, h: 96, zeichne: (c, b) => zeichneBlatt(c, b, 2) })
+  blatt2: () => ({ b: 96, h: 96, zeichne: (c, b) => zeichneBlatt(c, b, 2) }),
+  leuchtA: () => ({ b: 128, h: 128, zeichne: (c, b) => zeichneLeuchtkaefer(c, b, 0) }),
+  leuchtB: () => ({ b: 128, h: 128, zeichne: (c, b) => zeichneLeuchtkaefer(c, b, 1) }),
+  herz0: () => ({ b: 128, h: 128, zeichne: (c, b) => zeichneHerz(c, b, 0) }),
+  herz1: () => ({ b: 128, h: 128, zeichne: (c, b) => zeichneHerz(c, b, 1) }),
+  herz2: () => ({ b: 128, h: 128, zeichne: (c, b) => zeichneHerz(c, b, 2) }),
+  sternschnuppe: () => ({ b: 512, h: 32, zeichne: zeichneSternschnuppe }),
+  regenA: m => ({ b: m.b, h: m.h, zeichne: (c, b, h) => zeichneRegen(c, b, h, 'A', 41) }),
+  regenB: m => ({ b: m.b, h: m.h, zeichne: (c, b, h) => zeichneRegen(c, b, h, 'B', 43) }),
+  // Der Tropfen, der ablaeuft: Der Koerper fuellt die halbe Kantenlaenge, der Rest ist Schatten (die Flaeche im CSS ist doppelt so gross wie der Tropfen).
+  regenTropfen: () => ({ b: 96, h: 96, zeichne: c => zeichneWassertropfen(c, 48, 48, 24, 1) })
 };
 
 function bereichWerte(settings, bereich) {
@@ -1617,6 +1798,12 @@ function belohnungsGruppen(belohnungen, titel, settings) {
 function gesperrteExtras(belohnungen, art, namen) {
   return (Array.isArray(belohnungen) ? belohnungen : []).filter(b => b.art === art && b.feld && b.status !== 'free' && !(namen || []).includes(b.wert))
     .map(b => ({ id: b.id, wert: b.wert, name: b.name, status: b.status, hinweis: extraHinweis(b) }));
+}
+
+/** Die Eintraege einer Typliste (Name und Beschriftung), die sich waehlen lassen: ohne die Extras, die gesperrt oder noch nicht gebaut sind. Die stehen ausgegraut daneben (gesperrteExtras). */
+function waehlbareArten(typen, belohnungen, art) {
+  const zu = new Set((Array.isArray(belohnungen) ? belohnungen : []).filter(b => b.art === art && b.feld && b.status !== 'free').map(b => b.wert));
+  return Object.entries(typen).filter(([name]) => !zu.has(name));
 }
 
 /** Die freien und gebauten Extras einer Art, die in der Auswahl noch keinen eigenen Eintrag haben (namen): Sie werden dort zu waehlbaren Knoepfen. */
@@ -2830,10 +3017,10 @@ module.exports = meta => {
       B('popup-retro', 'popup', 'Retro', 'retro', { karte: 'konami', stufe: 1 }, ['achievements', 'popupStyle'], 'default'),
       B('popup-minimal', 'popup', 'Minimal', 'minimal', { frei: true }, ['achievements', 'popupStyle'], 'default')
     ];
-    /* Extras, die es als waehlbaren Wert schon gibt und die wirken: Popup, Schema, Rahmen, Glanz, Titel und die beiden
-       wandernden Rauchfarben. Atmosphaeren, Uebergaenge, Dauereffekte, Funken und Ringe fehlen hier, bis ihr Effekt gebaut ist:
+    /* Extras, die es als waehlbaren Wert schon gibt und die wirken: Popup, Schema, Rahmen, Glanz, Titel, Atmosphaeren,
+       Dauereffekte und die beiden wandernden Rauchfarben. Uebergaenge, Funken und Ringe fehlen hier, bis ihr Effekt gebaut ist:
        Bis dahin sind sie "Coming soon" und lassen sich auch frei nicht setzen. */
-    const GEBAUT = new Set(BELOHNUNGEN.filter(b => ['popup', 'scheme', 'frame', 'shine', 'title'].includes(b.art) || b.id === 'ember-rainbow' || b.id === 'ember-galaxy').map(b => b.id));
+    const GEBAUT = new Set(BELOHNUNGEN.filter(b => ['popup', 'scheme', 'frame', 'shine', 'title', 'atmosphere', 'ambient'].includes(b.art) || b.id === 'ember-rainbow' || b.id === 'ember-galaxy').map(b => b.id));
     // Jede Einstellung, in der ein Extra gewaehlt wird, einmal mit ihrem neutralen Wert.
     const FELDER = [...new Map(BELOHNUNGEN.filter(b => b.feld).map(b => [b.feld.join('.'), { gruppe: b.feld[0], schluessel: b.feld[1], standard: b.standard }])).values()];
 
@@ -6854,7 +7041,7 @@ module.exports = meta => {
              Er soll auch dann laufen, wenn Uebergaenge ausgeschaltet sind. */
           label: 'Ambient effect',
           value: setting.transition.ambient || 'none',
-          options: Object.entries(ambientTypes).map(([value, label]) => ({ value, label })),
+          options: waehlbareArten(ambientTypes, erfolge.belohnungen(), 'ambient').map(([value, label]) => ({ value, label })),
           onChange: newVal => setzeEinstellung('transition', 'ambient', newVal),
         }),
         jsx(FormNumberInput, {
@@ -7328,7 +7515,7 @@ module.exports = meta => {
         // Name der Keyframes der Vorschau; Dauereffekte animieren das Bild (pv) oder die Ueberlagerung (pvo).
         style: kind === 'transition' ? { '--pv': 'DynamicBackgrounds-pv-' + name }
           : kind === 'ambient' ? {
-              '--pv': ['kenburns', 'drift', 'pulse', 'glitch'].includes(name) ? 'DynamicBackgrounds-pva-' + name : 'none',
+              '--pv': ['kenburns', 'drift', 'pulse', 'glitch', 'sway', 'dream'].includes(name) ? 'DynamicBackgrounds-pva-' + name : 'none',
               '--pvo': ['grain', 'scanlines'].includes(name) ? 'DynamicBackgrounds-pva-' + name : 'none'
             }
           : undefined
@@ -7693,8 +7880,8 @@ module.exports = meta => {
           jsx(SliderRow, { key: 'dur', label: 'Duration', value: tr.duration ?? defaultSettings.transition.duration, min: 0, max: 10000, step: 50, suffix: ' ms', standard: defaultSettings.transition.duration, disabled: !tr.enabled, onCommit: v => setzeEinstellung('transition', 'duration', v) }),
           jsx(EffectGrid, { key: 'fx', label: 'Transition effect', kind: 'transition', effects: Object.entries(transitionTypes), value: tr.type || 'fade', onSelect: n => setzeEinstellung('transition', 'type', n), gesperrt: gesperrteExtras(belohnungen, 'transition', Object.keys(transitionTypes)) })
         ]),
-        jsx(SettingsSection, { key: 'ambient', id: 'ambient', title: 'Ambient', hint: 'Slow motion that stays on the image. It works with every transition, even when transitions are off. Atmosphere adds smoke, glitter, snow or blossoms above the image and combines with any ambient effect.', bereich: 'ambient', settings }, [
-          jsx(EffectGrid, { key: 'fx', label: 'Ambient effect', kind: 'ambient', effects: Object.entries(ambientTypes), value: tr.ambient || 'none', onSelect: n => setzeEinstellung('transition', 'ambient', n), gesperrt: gesperrteExtras(belohnungen, 'ambient', Object.keys(ambientTypes)) }),
+        jsx(SettingsSection, { key: 'ambient', id: 'ambient', title: 'Ambient', hint: 'Slow motion that stays on the image. It works with every transition, even when transitions are off. Atmosphere adds smoke, glitter, snow, blossoms and more above the image and combines with any ambient effect.', bereich: 'ambient', settings }, [
+          jsx(EffectGrid, { key: 'fx', label: 'Ambient effect', kind: 'ambient', effects: waehlbareArten(ambientTypes, belohnungen, 'ambient'), value: tr.ambient || 'none', onSelect: n => setzeEinstellung('transition', 'ambient', n), gesperrt: gesperrteExtras(belohnungen, 'ambient', waehlbareArten(ambientTypes, belohnungen, 'ambient').map(([n]) => n)) }),
           jsx(SliderRow, {
             key: 'speed', label: 'Speed', value: tr.ambientSpeed ?? defaultSettings.transition.ambientSpeed, min: 10, max: 600, step: 5, suffix: ' %', standard: defaultSettings.transition.ambientSpeed,
             disabled: (tr.ambient || 'none') === 'none',
@@ -7704,7 +7891,7 @@ module.exports = meta => {
             onCommit: v => setzeEinstellung('transition', 'ambientSpeed', v)
           }),
           jsx('div', { key: 'atl', className: 'DynamicBackgrounds-row stacked' }, jsx('span', { className: 'DynamicBackgrounds-rowLabel' }, 'Atmosphere')),
-          jsx(EffectGrid, { key: 'atfx', label: 'Atmosphere effect', kind: 'atmosphere', effects: Object.entries(atmosphereTypes), value: tr.atmosphere || 'none', onSelect: n => setzeEinstellung('transition', 'atmosphere', n), gesperrt: gesperrteExtras(belohnungen, 'atmosphere', Object.keys(atmosphereTypes)) }),
+          jsx(EffectGrid, { key: 'atfx', label: 'Atmosphere effect', kind: 'atmosphere', effects: waehlbareArten(atmosphereTypes, belohnungen, 'atmosphere'), value: tr.atmosphere || 'none', onSelect: n => setzeEinstellung('transition', 'atmosphere', n), gesperrt: gesperrteExtras(belohnungen, 'atmosphere', waehlbareArten(atmosphereTypes, belohnungen, 'atmosphere').map(([n]) => n)) }),
           jsx(SliderRow, {
             key: 'atst', label: 'Atmosphere strength', value: tr.atmosphereStrength ?? defaultSettings.transition.atmosphereStrength, min: ATMOSPHERE_GRENZEN.strength.min, max: ATMOSPHERE_GRENZEN.strength.max, step: 1, suffix: ' %', standard: defaultSettings.transition.atmosphereStrength,
             disabled: (tr.atmosphere || 'none') === 'none',
@@ -10919,6 +11106,13 @@ input.DynamicBackgrounds-numField:focus-visible {
 .DynamicBackgrounds-fxTile[data-fx="glitter"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-glitter; background-image: var(--bm-tex-glitzerC), var(--bm-tex-glitzerB); background-size: 320% auto, 320% auto; background-position: 30% 40%, 70% 60%; animation-duration: 1500ms; }
 .DynamicBackgrounds-fxTile[data-fx="snow"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-snow; background-image: var(--bm-tex-schneeNah), var(--bm-tex-schneeMitte); background-size: 420px auto, 300px auto; background-repeat: repeat; animation-timing-function: linear; }
 .DynamicBackgrounds-fxTile[data-fx="blossoms"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-blossoms; background-image: var(--bm-tex-blatt0), var(--bm-tex-blatt1), var(--bm-tex-blatt2), var(--bm-tex-blatt0); background-size: 22px 22px, 30px 30px, 18px 18px, 26px 26px; background-position: 15% 20%, 45% 60%, 75% 30%, 88% 75%; }
+.DynamicBackgrounds-fxTile[data-fx="fireflies"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-glitter; background-image: var(--bm-tex-leuchtA), var(--bm-tex-leuchtB), var(--bm-tex-leuchtA), var(--bm-tex-leuchtB); background-size: 26px 26px, 40px 40px, 20px 20px, 32px 32px; background-position: 18% 28%, 52% 62%, 78% 24%, 86% 74%; animation-duration: 1800ms; }
+.DynamicBackgrounds-fxTile[data-fx="hearts"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-hearts; background-image: var(--bm-tex-herz0), var(--bm-tex-herz1), var(--bm-tex-herz2), var(--bm-tex-herz0); background-size: 18px 18px, 28px 28px, 16px 16px, 22px 22px; background-position: 14% 22%, 44% 58%, 72% 26%, 88% 70%; }
+.DynamicBackgrounds-fxTile[data-fx="shootingstars"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-stern; background-image: var(--bm-tex-sternschnuppe); background-size: 80% auto; background-position: center; }
+.DynamicBackgrounds-fxTile[data-fx="rain"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-regen; background-image: linear-gradient(to bottom, rgba(255,255,255,0), rgba(255,255,255,0.4)), var(--bm-tex-regenTropfen), var(--bm-tex-regenTropfen), var(--bm-tex-regenTropfen), var(--bm-tex-regenTropfen); background-size: 2px 22px, 34px 34px, 22px 22px, 26px 26px, 18px 18px; background-position: 32% 34%, 32% 66%, 70% 30%, 14% 24%, 84% 72%; animation-timing-function: ease-in-out; }
+@keyframes DynamicBackgrounds-pva-hearts { from { transform: translate3d(0, 10px, 0) rotate(-6deg); } to { transform: translate3d(0, -10px, 0) rotate(6deg); } }
+@keyframes DynamicBackgrounds-pva-stern { from { transform: rotate(24deg) translateX(-34%); opacity: 0.2; } 30%, 70% { opacity: 1; } to { transform: rotate(24deg) translateX(34%); opacity: 0.2; } }
+@keyframes DynamicBackgrounds-pva-regen { from { transform: translate3d(0, -3px, 0); } to { transform: translate3d(0, 9px, 0); } }
 @keyframes DynamicBackgrounds-pva-smoke { from { transform: translate3d(-6%, 2%, 0) scale(1.05); } to { transform: translate3d(6%, -3%, 0) scale(1.18); } }
 @keyframes DynamicBackgrounds-pva-glitter { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 @keyframes DynamicBackgrounds-pva-snow { from { background-position: 0 0, 40px 0; } to { background-position: 0 90px, 40px 140px; } }
@@ -10927,6 +11121,8 @@ input.DynamicBackgrounds-numField:focus-visible {
 @keyframes DynamicBackgrounds-pva-kenburns { 0% { transform: scale(1.05); } 100% { transform: scale(1.35) translate(-6%, -5%); } }
 @keyframes DynamicBackgrounds-pva-drift    { 0% { transform: scale(1.16) translateX(-8%); } 100% { transform: scale(1.16) translateX(8%); } }
 @keyframes DynamicBackgrounds-pva-pulse    { 0% { transform: scale(1); } 100% { transform: scale(1.14); } }
+@keyframes DynamicBackgrounds-pva-sway     { 0% { transform: rotate(-6deg) scale(1.3); } 100% { transform: rotate(6deg) scale(1.3); } }
+@keyframes DynamicBackgrounds-pva-dream    { 0% { filter: hue-rotate(-70deg) saturate(1.2); } 100% { filter: hue-rotate(70deg) saturate(1.2); } }
 @keyframes DynamicBackgrounds-pva-glitch {
   0%, 50% { transform: translate(0, 0); }
   56% { transform: translate(-7px, 0); }
@@ -11925,6 +12121,35 @@ input.DynamicBackgrounds-numField:focus-visible {
   50%      { transform: scale(1.05); filter: brightness(1.08); }
 }
 
+/* Pendeln um zwei Grad. Die Vergroesserung von 10 Prozent deckt die Ecken beim Drehen: Bei zwei Grad
+   braucht ein Seitenverhaeltnis von 2,5 zu 1 rund 8,7 Prozent, ein schmaleres weniger. */
+.DynamicBackgrounds-bgContainer[data-ambient="sway"] {
+  animation: bm-sway calc(22s * var(--BgManager-ambient-factor, 1)) ease-in-out infinite;
+}
+@keyframes bm-sway {
+  0%, 100% { transform: rotate(-2deg) scale(1.1); }
+  50%      { transform: rotate(2deg) scale(1.1); }
+}
+
+/* Langsamer Farbwandel: ein breiter Farbverlauf liegt halbtransparent ueber dem Bild und dreht sich. Das
+   ist nur ein transform auf einer eigenen Ebene. Ein animierter filter: hue-rotate auf dem ganzen Container
+   waere eine Filterstufe ueber alle Bildpunkte in jedem Bild, und mix-blend-mode muesste zusaetzlich den
+   Hintergrund auslesen; beides bringt hier keinen Vorteil, gemessen war die Last nicht verschieden, also
+   gilt die Fassung ohne beides. Der Rand von 50 Prozent haelt die Flaeche auch beim Drehen deckend. */
+.DynamicBackgrounds-bgContainer[data-ambient="dream"]::before {
+  content: '';
+  position: absolute;
+  inset: -50%;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0.26;
+  background: linear-gradient(135deg, #ff7ab8, #9b7bff 28%, #5ad1ff 52%, #7dffc6 74%, #ffd37a);
+  animation: bm-dream calc(70s * var(--BgManager-ambient-factor, 1)) linear infinite;
+}
+@keyframes bm-dream {
+  to { transform: rotate(360deg); }
+}
+
 /* Gelegentlicher Ruck, kein Dauerzucken. */
 .DynamicBackgrounds-bgContainer[data-ambient="glitch"] {
   animation: bm-glitch calc(6s * var(--BgManager-ambient-factor, 1)) steps(1) infinite;
@@ -12070,9 +12295,148 @@ input.DynamicBackgrounds-numField:focus-visible {
   100% { transform: translate3d(0, 115vh, 0) rotate(var(--rot)) rotateY(var(--flip)); }
 }
 
+/* Die folgenden vier bestehen aus Einzelteilen (.DynamicBackgrounds-mote), deren Lage und Takt als Variablen am
+   Element stehen (atmoElemente). Bewegt werden nur transform, translate und opacity. */
+.DynamicBackgrounds-atmo .DynamicBackgrounds-mote {
+  position: absolute;
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+}
+
+/* LEUCHTKAEFER: jeder schwebt auf einer eigenen langsamen Bahn und leuchtet in unregelmaessigem Rhythmus
+   auf; dazwischen ist er fast dunkel. */
+.DynamicBackgrounds-atmo[data-atmo="fireflies"] .DynamicBackgrounds-mote {
+  left: var(--x);
+  top: var(--y0);
+  width: var(--s);
+  height: var(--s);
+  margin: calc(var(--s) / -2) 0 0 calc(var(--s) / -2);
+  opacity: calc(var(--bm-atmo-st, 0.6) * var(--o) * 0.6);
+  animation: bm-kaefer-bahn calc(var(--dm) * var(--bm-atmo-f, 1)) ease-in-out var(--vm) infinite, bm-kaefer-glut calc(var(--dp) * var(--bm-atmo-f, 1)) ease-in-out var(--vp) infinite;
+}
+@keyframes bm-kaefer-bahn {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  28%      { transform: translate3d(var(--ax), calc(var(--ay) * -0.6), 0); }
+  55%      { transform: translate3d(calc(var(--ax) * 0.25), var(--ay), 0); }
+  80%      { transform: translate3d(calc(var(--ax) * -0.8), calc(var(--ay) * 0.35), 0); }
+}
+@keyframes bm-kaefer-glut {
+  0%, 100% { opacity: calc(var(--bm-atmo-st, 0.6) * var(--o) * 0.06); }
+  22%      { opacity: calc(var(--bm-atmo-st, 0.6) * var(--o)); }
+  34%      { opacity: calc(var(--bm-atmo-st, 0.6) * var(--o) * 0.42); }
+  46%      { opacity: calc(var(--bm-atmo-st, 0.6) * var(--o) * 0.95); }
+  66%      { opacity: calc(var(--bm-atmo-st, 0.6) * var(--o) * 0.08); }
+}
+
+/* HERZEN: Das Aufsteigen (translate, mit Ein- und Ausblenden) und das Wiegen (transform) laufen getrennt und
+   verschieden lang, dadurch wirkt die Bahn nie wie eine Schleife. */
+.DynamicBackgrounds-atmo[data-atmo="hearts"] .DynamicBackgrounds-mote {
+  left: var(--x);
+  top: 0;
+  width: var(--s);
+  height: var(--s);
+  margin-left: calc(var(--s) / -2);
+  opacity: calc(var(--bm-atmo-st, 0.6) * var(--o));
+  animation: bm-herz-auf calc(var(--d) * var(--bm-atmo-f, 1)) linear var(--v) infinite, bm-herz-wiegen calc(var(--dw) * var(--bm-atmo-f, 1)) ease-in-out var(--vw) infinite alternate;
+}
+@keyframes bm-herz-auf {
+  0%   { translate: 0 108vh; opacity: 0; }
+  9%   { opacity: calc(var(--bm-atmo-st, 0.6) * var(--o)); }
+  78%  { opacity: calc(var(--bm-atmo-st, 0.6) * var(--o)); }
+  100% { translate: 0 -14vh; opacity: 0; }
+}
+@keyframes bm-herz-wiegen {
+  from { transform: translateX(calc(var(--sw) * -1)) rotate(calc(var(--rot) * -1)); }
+  to   { transform: translateX(var(--sw)) rotate(var(--rot)); }
+}
+
+/* STERNSCHNUPPEN: Jede liegt unsichtbar am Startpunkt und fliegt in den ersten Prozent ihres langen Ablaufs
+   entlang ihrer eigenen Achse (der Streifen ist gedreht, translateX folgt ihm). Den Rest der Zeit ist Ruhe. */
+.DynamicBackgrounds-atmo[data-atmo="shootingstars"] .DynamicBackgrounds-mote {
+  left: var(--x);
+  top: var(--y0);
+  width: var(--w);
+  aspect-ratio: 16 / 1;
+  margin-top: calc(var(--w) / -32);
+  rotate: var(--ang);
+  opacity: 0;
+  background-image: var(--bm-tex-sternschnuppe);
+  animation: bm-stern calc(var(--d) * var(--bm-atmo-f, 1)) linear var(--v) infinite;
+}
+@keyframes bm-stern {
+  0%   { opacity: 0; transform: translateX(0); animation-timing-function: cubic-bezier(0.25, 0.6, 0.45, 1); }
+  0.7% { opacity: calc(var(--bm-atmo-st, 0.6) * 1.4); }
+  4%   { opacity: calc(var(--bm-atmo-st, 0.6) * 1.1); }
+  6.5% { opacity: 0; transform: translateX(var(--len)); }
+  100% { opacity: 0; transform: translateX(var(--len)); }
+}
+
+/* REGEN AUF GLAS: Zwei feste Tropfenschichten (klein und mittel) und einige Laeufer. Ein Laeufer sitzt erst als
+   Tropfen auf der Scheibe, ruckt dann in mehreren Etappen ein Stueck hinab und zieht eine Spur, die danach
+   verblasst. Tropfen und Spur teilen Dauer und Haltepunkte, deshalb bleibt die Spur am Tropfen. */
+.DynamicBackgrounds-atmo[data-atmo="rain"] .DynamicBackgrounds-atmoLayer { inset: 0; }
+.DynamicBackgrounds-atmo[data-atmo="rain"] .l1 { background-image: var(--bm-tex-regenA); opacity: min(1, calc(var(--bm-atmo-st, 0.6) * 1.5)); }
+.DynamicBackgrounds-atmo[data-atmo="rain"] .l2 { background-image: var(--bm-tex-regenB); opacity: min(1, calc(var(--bm-atmo-st, 0.6) * 1.5)); }
+.DynamicBackgrounds-atmo[data-atmo="rain"] .DynamicBackgrounds-mote {
+  left: var(--x);
+  top: var(--y0);
+  width: var(--s);
+  height: var(--s);
+  margin-left: calc(var(--s) / -2);
+  opacity: min(1, calc(var(--bm-atmo-st, 0.6) * 1.5));
+}
+.DynamicBackgrounds-tropfen {
+  position: absolute;
+  inset: calc(var(--s) / -2);
+  background: var(--bm-tex-regenTropfen) center / 100% 100% no-repeat;
+  animation: bm-regen-lauf calc(var(--d) * var(--bm-atmo-f, 1)) ease-in-out var(--v) infinite;
+}
+.DynamicBackgrounds-spur {
+  position: absolute;
+  left: calc(var(--s) / 2 - var(--tw) / 2);
+  top: calc(var(--s) / 2);
+  width: var(--tw);
+  height: var(--L);
+  transform-origin: 50% 0;
+  transform: scaleY(0);
+  opacity: 0;
+  border-radius: var(--tw);
+  background: linear-gradient(to right, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.14) 32%, rgba(255, 255, 255, 0.3) 50%, rgba(255, 255, 255, 0.1) 70%, rgba(255, 255, 255, 0));
+  animation: bm-regen-spur calc(var(--d) * var(--bm-atmo-f, 1)) ease-in-out var(--v) infinite;
+}
+@keyframes bm-regen-lauf {
+  0%   { transform: translate3d(0, 0, 0); opacity: 0; }
+  5%   { transform: translate3d(0, 0, 0); opacity: 1; }
+  13%  { transform: translate3d(0, 0, 0); }
+  18%  { transform: translate3d(0, calc(var(--L) * 0.14), 0); }
+  25%  { transform: translate3d(0, calc(var(--L) * 0.14), 0); }
+  32%  { transform: translate3d(0, calc(var(--L) * 0.5), 0); }
+  37%  { transform: translate3d(0, calc(var(--L) * 0.5), 0); }
+  44%  { transform: translate3d(0, calc(var(--L) * 0.82), 0); }
+  48%  { transform: translate3d(0, calc(var(--L) * 0.82), 0); }
+  54%  { transform: translate3d(0, var(--L), 0); opacity: 1; }
+  60%  { transform: translate3d(0, var(--L), 0); opacity: 0; }
+  100% { transform: translate3d(0, var(--L), 0); opacity: 0; }
+}
+@keyframes bm-regen-spur {
+  0%, 13% { transform: scaleY(0); opacity: 0; }
+  18%  { transform: scaleY(0.14); opacity: 1; }
+  25%  { transform: scaleY(0.14); }
+  32%  { transform: scaleY(0.5); }
+  37%  { transform: scaleY(0.5); }
+  44%  { transform: scaleY(0.82); }
+  48%  { transform: scaleY(0.82); }
+  54%  { transform: scaleY(1); opacity: 1; }
+  62%  { transform: scaleY(1); opacity: 0.8; }
+  86%  { transform: scaleY(1); opacity: 0; }
+  100% { transform: scaleY(1); opacity: 0; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .DynamicBackgrounds-atmo * { animation: none !important; }
   .DynamicBackgrounds-petal { top: var(--y0, 50%); }
+  .DynamicBackgrounds-atmo[data-atmo="hearts"] .DynamicBackgrounds-mote { top: var(--y0, 50%); }
+  .DynamicBackgrounds-atmo[data-atmo="shootingstars"] .DynamicBackgrounds-mote { opacity: calc(var(--bm-atmo-st, 0.6) * 0.8); transform: translateX(calc(var(--len) * 0.35)); }
 }
 `);
   }
@@ -13615,6 +13979,13 @@ input.DynamicBackgrounds-numField:focus-visible {
         for (let i = 1; i <= ATMOSPHERE_EBENEN[art]; i++) {
           const el = document.createElement('div');
           el.className = 'DynamicBackgrounds-atmoLayer l' + i;
+          wurzel.appendChild(el);
+        }
+        for (const e of atmoElemente(art)) {
+          const el = document.createElement('div');
+          el.className = 'DynamicBackgrounds-mote';
+          el.style.cssText = e.stil;
+          for (const k of e.kinder) { const kind = document.createElement('div'); kind.className = k; el.appendChild(kind); }
           wurzel.appendChild(el);
         }
       }
