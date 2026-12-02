@@ -17,17 +17,27 @@ major release.
 
 ### Added
 
-- **Achievements.** Cards with levels from bronze over silver and gold to
-  rainbow, for collecting images, sorting them into categories, running the
-  slideshow, trying transitions, atmospheres and motion effects, Photo mode,
-  ember and smoke, backups and coming back on many days, plus two secret ones.
-  What your collection already holds counts right away. A trophy button in the
-  manager opens the page with all cards and your progress; a small pop-up shows
-  each new level. Achievements only change how things look and never lock a
-  feature. Progress is stored locally with a checksum, so editing the file by
+- **Achievements.** 108 cards in eleven areas, with levels from bronze over
+  silver and gold to rainbow: collecting and sorting images, the slideshow,
+  every transition, atmosphere and motion effect, the look of the image, Photo
+  mode, ember and smoke, privacy and backups, and coming back on many days.
+  Fifteen of them are secret and show only a riddle until you find them. What
+  your collection already holds counts right away. Every level earns points
+  toward your trophy level. The trophy page in the manager has tabs for each
+  area, filters, a search and a list of all rewards; a small pop-up shows each
+  new level. Progress is stored locally with a checksum, so editing the file by
   hand resets it. Pop-ups never show an image or a category name and stay
   hidden in Streamer Mode and while the privacy switch hides images. The
   settings can turn achievements or pop-ups off and reset them.
+- **Rewards.** Achievements and trophy levels unlock extras that are new; every
+  feature that existed before stays free. New atmospheres Fireflies, Hearts,
+  Shooting stars and Rain on glass, new transitions Pixel dissolve, Shatter and
+  Ink, new motion effects Sway and Dream, tile frames (Golden, Rainbow, Neon,
+  also drawn around each category stack), tile shines (Glitter, Aurora), colour
+  schemes for the manager (Midnight, Sakura, Neon), titles under the trophy,
+  pop-up styles (Holo, Neon, Retro, Minimal), smoke colours Rainbow and Galaxy,
+  sparks at the ember and smoke rings as a third way to exhale. Locked extras
+  show a lock and what unlocks them.
 - **Privacy switch.** Any category can be marked as private, with the Private
   button in an opened category or in the new Privacy section of the settings.
   One switch hides them all: the button with the eye in the header of the
