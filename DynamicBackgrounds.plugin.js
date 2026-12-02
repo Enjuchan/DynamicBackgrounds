@@ -1967,6 +1967,7 @@ module.exports = meta => {
   const defaultSettings = {
     enableDrop: false,
     ember: bereinigeGlut(),
+    achievements: { enabled: true, popups: true },
     transition: { enabled: true, duration: 1000, type: 'fade', ambient: 'none', ambientSpeed: 100, atmosphere: 'none', atmosphereStrength: ATMOSPHERE_GRENZEN.strength.standard, atmosphereSpeed: ATMOSPHERE_GRENZEN.speed.standard },
     slideshow: { enabled: false, interval: 10000, shuffle: true, favoritesOnly: false, categoryFilter: null, categoryFilters: [] },
     // Standard AUS: das Plugin bringt seine eigene Hintergrund-Ebene mit (siehe
@@ -2174,7 +2175,7 @@ module.exports = meta => {
       ? { ...prev, [gruppe]: { ...prev[gruppe], [schluessel]: wert } }
       : { ...prev, [schluessel]: wert });
     wirkeEin(gruppe, schluessel);
-    // <- hier haengt "Effekt gewaehlt" ein, sobald es Erfolge gibt
+    erfolge.art(gruppe, schluessel, wert);
   }
 
   /** Die Kategorien, aus denen die Diashow waehlt; leer heisst alle. */
@@ -2440,6 +2441,7 @@ module.exports = meta => {
     // Ein Klick waehrend der Vorschau uebernimmt das gezeigte Bild und beendet die Vorschau.
     viewTransition.commitPreview?.();
     merkeAuswahl(id);
+    erfolge.wechsel();
     return true;
   }
 
@@ -2455,6 +2457,253 @@ module.exports = meta => {
     speicher.schreiben(() => constants._cachedImages);
     return true;
   }
+
+  /* ERFOLGE -----------------------------------------------------------------
+     Karten mit Stufen. Abgeleitete Zaehler (Bilder, Kategorien, Figuren) werden
+     bei Bedarf aus dem Bestand gezaehlt und nie gespeichert, damit sie sich ueber
+     die Datei nicht faelschen lassen. Gespeichert wird der Rest in BdApi.Data
+     unter 'achievements', gebuendelt und mit einer Pruefsumme (HMAC-SHA256) darueber.
+     Das Siegel erkennt Aenderungen an der Datei; wer den Plugin-Code aendert,
+     umgeht es, und das Geheimnis steht im Klartext im Code.
+
+     Ausgeschaltet gibt es keinen Zustand, keinen Takt und keinen Zugriff auf
+     'achievements'; die Haken (wechsel, foto, sicherung, art) tun dann nichts.
+     Die Haken fangen jeden Fehler selbst ab, damit der Kern die Diashow, das
+     Speichern der Bilder und den Start nie stoert.
+
+     Schnittstelle fuer Popup, Trophaeenseite und Einstellungen: abonniere,
+     karten, zuruecksetzen, schalte. */
+  const erfolge = function () {
+    const SCHLUESSEL = 'achievements';
+    const FORMAT = 1;
+    const GEHEIMNIS = 'DynamicBackgrounds.achievements.v1.7f3c0b9e5a21';
+    const TAKT_MS = 60000;
+    const TAKT_MAX_MS = 70000;            // ein Takt zaehlt hoechstens die echte Zeit, gekappt knapp ueber dem Takt
+    const SCHREIBEN_MS = 30000;
+    const WECHSEL_MIN_MS = 900;           // die Diashow wechselt fruehestens nach 1000 ms
+    const GLEICHES_BILD_H = 24;
+    const STUFEN = ['bronze', 'silver', 'gold', 'rainbow'];
+    const ARTEN = { transition: transitionTypes, ambient: ambientTypes, atmosphere: atmosphereTypes };
+    const ART_ZU_GRUPPE = { type: 'transition', ambient: 'ambient', atmosphere: 'atmosphere' };
+    const artenListe = g => Object.keys(ARTEN[g]).filter(k => k !== 'none');
+    const anteil = g => s => s.arten[g].length * 100 / artenListe(g).length;
+    const bilder = () => Array.isArray(constants._cachedImages) ? constants._cachedImages.length : 0;
+    const kategorien = () => Array.isArray(constants.settings?.categories) ? constants.settings.categories.length : 0;
+
+    /* wert in der Einheit der Anzeige, schwellen in derselben Einheit; einmalige Karten haben eine Schwelle.
+       Der Anteil wird als Prozent gerechnet: ganzzahlig durch ganzzahlig ist an den Schwellen exakt. */
+    const KATALOG = [
+      { id: 'collector', name: 'Collector', text: 'Images in your collection', bereich: 'Collection', einheit: 'count', schwellen: [10, 50, 250, 1000], wert: () => bilder() },
+      { id: 'curator', name: 'Curator', text: 'Categories in your collection', bereich: 'Collection', einheit: 'count', schwellen: [3, 10, 25, 50], wert: () => kategorien() },
+      { id: 'slideshow', name: 'Slideshow', text: 'Background changes', bereich: 'Slideshow', einheit: 'count', schwellen: [100, 1000, 10000, 50000], wert: s => s.z.wechsel },
+      { id: 'longrun', name: 'Long run', text: 'Hours of slideshow with Discord in view', bereich: 'Slideshow', einheit: 'hours', schwellen: [10, 100, 500, 2000], wert: s => s.z.laufSek / 3600 },
+      { id: 'transitions', name: 'Transitions', text: 'Share of transition types you have tried', bereich: 'Effects', einheit: 'percent', schwellen: [25, 50, 75, 100], wert: anteil('transition') },
+      { id: 'atmospheres', name: 'Atmospheres', text: 'Share of atmospheres you have tried', bereich: 'Effects', einheit: 'percent', schwellen: [25, 50, 75, 100], wert: anteil('atmosphere') },
+      { id: 'motion', name: 'Motion', text: 'Share of ambient effects you have tried', bereich: 'Effects', einheit: 'percent', schwellen: [25, 50, 75, 100], wert: anteil('ambient') },
+      { id: 'photographer', name: 'Photographer', text: 'Times you entered Photo Mode', bereich: 'Photo Mode', einheit: 'count', schwellen: [1, 10, 50, 200], wert: s => s.z.foto },
+      { id: 'smoke', name: 'Smoke signals', text: 'Ember and smoke figures placed across your images', bereich: 'Ember', einheit: 'count', schwellen: [1, 10, 50, 200], wert: () => glutDaten.figuren() },
+      { id: 'safe', name: 'Safe and sound', text: 'Export, import, restore or back up your collection', bereich: 'Backup', einheit: 'count', schwellen: [1], wert: s => s.z.sicher },
+      { id: 'regular', name: 'Regular', text: 'Days you used the plugin, not in a row', bereich: 'Usage', einheit: 'count', schwellen: [7, 30, 100, 365], wert: s => s.tage.n },
+      { id: 'steadfast', name: 'Steadfast', text: 'Keep one image on screen for 24 hours', bereich: 'Slideshow', einheit: 'hours', schwellen: [GLEICHES_BILD_H], geheim: true, wert: s => s.bildSek / 3600 },
+      { id: 'nightowl', name: 'Night owl', text: 'Change the background between 3 and 4 in the morning', bereich: 'Slideshow', einheit: 'count', schwellen: [1], geheim: true, wert: s => s.z.nacht }
+    ];
+    const stufeName = (k, s) => k.schwellen.length === 1 ? 'gold' : STUFEN[s - 1];
+
+    let stand = null, startet = false, epoche = 0;
+    let taktTimer = null, schreibTimer = null, schmutzig = false, kette = Promise.resolve();
+    let letzterTakt = 0, letzterWechsel = -Infinity;
+    const hoerer = new Set();
+
+    const frisch = () => ({
+      v: FORMAT, iid: [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join(''),
+      z: { wechsel: 0, laufSek: 0, foto: 0, nacht: 0, sicher: 0 },
+      arten: { transition: [], ambient: [], atmosphere: [] },
+      tage: { n: 0, zuletzt: '' }, bildSek: 0, stufen: {}
+    });
+    /** Liest einen geprueften Stand streng nach dem Aufbau von frisch(); was nicht passt, wird zu null oder faellt weg. */
+    function bereinige(r) {
+      if (!r || typeof r !== 'object' || r.v !== FORMAT || typeof r.iid !== 'string' || !/^[0-9a-f]{32}$/.test(r.iid)) return null;
+      const zahl = x => Number.isFinite(x) && x >= 0 ? x : 0;
+      const s = frisch();
+      s.iid = r.iid;
+      for (const k of Object.keys(s.z)) s.z[k] = zahl(r.z?.[k]);
+      for (const g of Object.keys(ARTEN)) { const l = Array.isArray(r.arten?.[g]) ? r.arten[g] : []; s.arten[g] = artenListe(g).filter(k => l.includes(k)); }
+      s.tage = { n: zahl(r.tage?.n), zuletzt: typeof r.tage?.zuletzt === 'string' ? r.tage.zuletzt : '' };
+      s.bildSek = zahl(r.bildSek);
+      for (const k of KATALOG) { const e = r.stufen?.[k.id]; if (e && Number.isInteger(e.s) && e.s > 0) s.stufen[k.id] = { s: Math.min(e.s, k.schwellen.length), t: zahl(e.t) }; }
+      return s;
+    }
+
+    // Gleiche Schluesselreihenfolge, egal wie der Speicher das Objekt zurueckgibt.
+    const stabil = v => JSON.stringify(v, (k, w) => w && typeof w === 'object' && !Array.isArray(w)
+      ? Object.fromEntries(Object.entries(w).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : w);
+    async function signiere(inhalt) {
+      const kodiere = t => new TextEncoder().encode(t);
+      const basis = await crypto.subtle.digest('SHA-256', kodiere(GEHEIMNIS + ':' + inhalt.iid));
+      const schluessel = await crypto.subtle.importKey('raw', basis, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      const mac = await crypto.subtle.sign('HMAC', schluessel, kodiere(stabil(inhalt)));
+      return [...new Uint8Array(mac)].map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function markiere() {
+      schmutzig = true;
+      if (!schreibTimer) schreibTimer = setTimeout(() => { schreibTimer = null; schreibe(); }, SCHREIBEN_MS);
+    }
+    /** Der Stand wird sofort abgelichtet; signiert und geschrieben wird der Reihe nach, damit ein spaeterer Stand nie von einem frueheren ueberholt wird. */
+    function schreibe() {
+      if (!stand) return kette;
+      clearTimeout(schreibTimer); schreibTimer = null; schmutzig = false;
+      const inhalt = JSON.parse(stabil(stand));
+      kette = kette.then(async () => Data.save(meta.slug, SCHLUESSEL, { ...inhalt, sum: await signiere(inhalt) }))
+        .catch(err => console.error('%c[DynamicBackgrounds] %cAchievements could not be saved:', "color:#DBDCA6;font-weight:bold", "", err));
+      return kette;
+    }
+
+    function tagVon(ms) {
+      const d = new Date(ms);
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+    // Nur ein Tag nach dem letzten gezaehlten zaehlt; eine zurueckgestellte Uhr bringt nichts doppelt.
+    function zaehleTag(jetzt) {
+      const t = tagVon(jetzt);
+      if (t > stand.tage.zuletzt) { stand.tage = { n: stand.tage.n + 1, zuletzt: t }; markiere(); }
+    }
+
+    const beschreibe = (k, s) => ({ id: k.id, name: k.name, bereich: k.bereich, stufe: s, stufeName: stufeName(k, s) });
+    function melde(liste, sammel) {
+      hoerer.forEach(fn => { try { fn(liste, { sammel }); } catch (err) { console.error(err); } });
+    }
+    /** Vergleicht jede Karte mit der gespeicherten Stufe und merkt neu erreichte. @returns {object[]} die neu erreichten Stufen */
+    function pruefe({ sammel = false, still = false } = {}) {
+      if (!stand) return [];
+      const neu = [], jetzt = Date.now();
+      for (const k of KATALOG) {
+        const w = k.wert(stand), s = k.schwellen.filter(x => w >= x).length;
+        if (s > (stand.stufen[k.id]?.s || 0)) { stand.stufen[k.id] = { s, t: jetzt }; neu.push(beschreibe(k, s)); markiere(); }
+      }
+      if (neu.length && !still) melde(neu, sammel);
+      return neu;
+    }
+
+    const diashowLaeuft = () => slideShowManager.getTiming()?.running === true;
+    const bildGezeigt = () => Array.isArray(constants._cachedImages) && constants._cachedImages.some(e => e.selected);
+    function takt() {
+      if (!stand) return;
+      const jetzt = Date.now(), vergangen = jetzt - letzterTakt;
+      letzterTakt = jetzt;
+      // Rueckwaerts oder stehend: nichts zaehlt, der Bezugspunkt ist schon neu gesetzt.
+      if (vergangen > 0) {
+        const s = Math.min(vergangen, TAKT_MAX_MS) / 1000;
+        if (diashowLaeuft() && document.visibilityState === 'visible') stand.z.laufSek += s;
+        if (bildGezeigt()) stand.bildSek += s;
+        markiere();
+      }
+      zaehleTag(jetzt);
+      pruefe();
+    }
+
+    const sicher = (name, fn) => (...args) => {
+      try { return fn(...args); } catch (err) { console.error('%c[DynamicBackgrounds] %cAchievements (' + name + ') failed:', "color:#DBDCA6;font-weight:bold", "", err); }
+    };
+    // Echter Bildwechsel (wechsleBild). Das Bild ist ein anderes, also beginnt die Dauer fuer steadfast von vorn.
+    const wechsel = sicher('change', () => {
+      if (!stand) return;
+      stand.bildSek = 0;
+      const jetzt = Date.now(), abstand = jetzt - letzterWechsel;
+      if (abstand < 0) letzterWechsel = jetzt;
+      else if (abstand >= WECHSEL_MIN_MS) {
+        letzterWechsel = jetzt;
+        stand.z.wechsel++;
+        if (new Date(jetzt).getHours() === 3) stand.z.nacht++;
+      }
+      markiere();
+      pruefe();
+    });
+    const zaehle = feld => () => { if (!stand) return; stand.z[feld]++; markiere(); pruefe(); };
+    const taktSicher = sicher('tick', takt);
+    const foto = sicher('photo', zaehle('foto'));
+    const sicherung = sicher('backup', zaehle('sicher'));
+    const art = sicher('type', (gruppe, schluessel, wert) => {
+      const g = gruppe === 'transition' && Object.hasOwn(ART_ZU_GRUPPE, schluessel) ? ART_ZU_GRUPPE[schluessel] : null;
+      if (!stand || !g || !artenListe(g).includes(wert) || stand.arten[g].includes(wert)) return;
+      stand.arten[g].push(wert);
+      markiere();
+      pruefe();
+    });
+
+    async function starte() {
+      if (stand || startet || !constants.settings?.achievements?.enabled) return;
+      startet = true;
+      const nr = ++epoche;
+      try {
+        const roh = Data.load(meta.slug, SCHLUESSEL);
+        let neu = null;
+        const erster = roh == null;
+        if (!erster && typeof roh === 'object' && !Array.isArray(roh) && typeof roh.sum === 'string') {
+          const { sum, ...inhalt } = roh;
+          if (sum === await signiere(inhalt)) neu = bereinige(inhalt);
+        }
+        if (nr !== epoche) return;
+        const verworfen = !erster && !neu;
+        stand = neu || frisch();
+        letzterTakt = Date.now(); letzterWechsel = -Infinity;
+        if (verworfen) UI.showToast('Achievement progress was changed outside the plugin and has been reset.', { type: 'warning' });
+        zaehleTag(letzterTakt);
+        // Nach einem Verwerfen stimmen die abgeleiteten Karten still wieder; gesammelt gemeldet wird nur der erste Start.
+        pruefe({ sammel: erster, still: verworfen });
+        if (erster || verworfen) schreibe();
+        taktTimer = setInterval(taktSicher, TAKT_MS);
+      } finally {
+        startet = false;
+      }
+    }
+    /** Haelt Takt und Schreiben an, schreibt den Stand und gibt ihn frei; die Abonnenten bleiben. */
+    function beende() {
+      epoche++;
+      clearInterval(taktTimer); taktTimer = null;
+      clearTimeout(schreibTimer); schreibTimer = null;
+      if (stand && schmutzig) schreibe();
+      stand = null;
+    }
+    function stoppe() { beende(); hoerer.clear(); }
+
+    return {
+      starte, beende, stoppe, pruefe, takt: taktSicher, wechsel, foto, sicherung, art,
+      laeuft: () => !!stand,
+      /** Ein-/Ausschalten zur Laufzeit: Einstellung setzen, dann Takt und Zustand starten oder beenden. */
+      schalte(an) {
+        settingsStore.setze(prev => ({ ...prev, achievements: { ...prev.achievements, enabled: !!an } }));
+        if (an) return starte();
+        beende();
+        return Promise.resolve();
+      },
+      /** fn(liste, { sammel }): liste sind die neu erreichten Stufen {id, name, bereich, stufe, stufeName}; sammel ist wahr bei der einen Meldung des ersten Starts. */
+      abonniere(fn) { hoerer.add(fn); return () => hoerer.delete(fn); },
+      /** Alle Karten; geheime sind bis zum Erreichen ohne Namen, Text und Fortschritt. */
+      karten() {
+        if (!stand) return [];
+        return KATALOG.map(k => {
+          const e = stand.stufen[k.id], s = e?.s || 0, verdeckt = !!k.geheim && s === 0;
+          const w = verdeckt ? 0 : k.wert(stand), ziel = verdeckt ? null : k.schwellen[s] ?? null;
+          return {
+            id: k.id, bereich: k.bereich, einheit: k.einheit, geheim: !!k.geheim, verdeckt, einmalig: k.schwellen.length === 1,
+            name: verdeckt ? 'Secret' : k.name, text: verdeckt ? 'Keep using the plugin to find out.' : k.text,
+            stufe: s, stufenZahl: k.schwellen.length, stufeName: s ? stufeName(k, s) : null, erreichtAm: e?.t ?? null,
+            wert: w, ziel, anteil: verdeckt ? 0 : ziel == null ? 1 : Math.min(1, w / ziel)
+          };
+        });
+      },
+      /** Leert den Stand; die abgeleiteten Karten stimmen sofort wieder, ohne Meldung. Ausgeschaltet geschieht nichts. */
+      zuruecksetzen() {
+        if (!stand) return;
+        stand = frisch();
+        letzterTakt = Date.now(); letzterWechsel = -Infinity;
+        zaehleTag(letzterTakt);
+        pruefe({ still: true });
+        schreibe();
+      }
+    };
+  }();
 
   /* PRIVACY SWITCH ---------------------------------------------------------
      Der Zustand "verborgen" wird nie gemerkt, sondern bei jeder Frage neu aus
@@ -2767,6 +3016,7 @@ module.exports = meta => {
       const ebene = viewTransition.bgContainer()?.parentElement;
       if (!ebene) return false;
       art = neueArt;
+      erfolge.foto();
       ebene.setAttribute('data-db-photo', 'bild');
       markiert.push(ebene);
       for (let el = ebene.parentElement; el && el !== document.documentElement; el = el.parentElement) {
@@ -3352,6 +3602,7 @@ module.exports = meta => {
         const standZiel = path.join(standVerz, datei);
         await aufruf(fs.writeFile, standZiel + '.tmp', JSON.stringify(inhalt, null, 1), 'utf8');
         await aufruf(fs.rename, standZiel + '.tmp', standZiel);
+        erfolge.sicherung();
       }
 
       for (const n of plan.loescheStaende) await entferne(path.join(standVerz, n));
@@ -4415,6 +4666,7 @@ module.exports = meta => {
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
         UI.showToast("ZIP file downloaded", { type: 'success' });
+        erfolge.sicherung();
       } catch (error) {
         console.error('ZIP Download failed:', error);
         UI.showToast("Could not create the ZIP file: " + error.message, { type: 'error' });
@@ -4533,6 +4785,7 @@ module.exports = meta => {
           setImportProgress((n + 1) / candidates.length);
         }
         UI.showToast(`Imported ${imported} image${imported === 1 ? '' : 's'}, skipped ${skipped} already present` + (failed ? `, ${failed} failed` : ''), { type: failed ? 'warning' : 'success' });
+        if (imported) erfolge.sicherung();
       } catch (error) {
         console.error('ZIP import failed:', error);
         UI.showToast('Could not import the ZIP file: ' + error.message, { type: 'error' });
@@ -4561,6 +4814,7 @@ module.exports = meta => {
         UI.showToast('Restoring the backup...', { type: 'info' });
         const neu = await stelleWiederHer(stand, imagesRef.current.map(i => i.id));
         UI.showToast(`Restored ${neu.length} image${neu.length === 1 ? '' : 's'} from the backup.`, { type: 'success' });
+        erfolge.sicherung();
       } catch (error) {
         console.error('Restoring the backup failed:', error);
         UI.showToast('Could not restore the backup: ' + error.message, { type: 'error' });
@@ -6854,6 +7108,8 @@ module.exports = meta => {
     texturen.alleFrei();
     // Ein geplanter Lauf der Sicherung faellt weg; beim naechsten Start gleicht sie sich mit der Sammlung ab.
     sicherung.stopp();
+    // Schreibt den Stand der Erfolge ein letztes Mal und haelt den Takt an.
+    try { erfolge.stoppe(); } catch (err) { console.error('%c[DynamicBackgrounds] %cAchievements could not stop cleanly:', "color:#DBDCA6;font-weight:bold", "", err); }
     // destroy any slideshows, mutation observer and image containers
     slideShowManager.stop();
     themeObserver.stop();
@@ -11050,6 +11306,8 @@ input.DynamicBackgrounds-numField:focus-visible {
     return {
       hash,
       hatWelche: () => Object.keys(lies()).length > 0,
+      /** Zahl aller Figuren (Glut oder Pusten) ueber alle Bilder. */
+      figuren: () => Object.values(lies()).reduce((n, e) => n + e.punkte.length, 0),
       fuer: h => lies()[h] || null,
       setze(h, eintrag) {
         // Immer auf dem gespeicherten Stand, und Entferntes bleibt daneben liegen: Die Punkte sind Handarbeit.
@@ -12447,7 +12705,8 @@ input.DynamicBackgrounds-numField:focus-visible {
             ...defaultSettings, ...configs,
             transition: { ...defaultSettings.transition, ...configs?.transition },
             slideshow: { ...defaultSettings.slideshow, ...configs?.slideshow },
-            adjustment: { ...defaultSettings.adjustment, ...configs?.adjustment }
+            adjustment: { ...defaultSettings.adjustment, ...configs?.adjustment },
+            achievements: { ...defaultSettings.achievements, ...configs?.achievements }
           })),
           // native ui module - previously fetched via getMangled(m => m.showToast, {...}), but that
           // base-module lookup (m.showToast) no longer matches anything in current Discord builds.
@@ -12526,6 +12785,8 @@ input.DynamicBackgrounds-numField:focus-visible {
         tasten.start();
         // Start Slideshow if enabled
         constants.settings.slideshow.enabled && slideShowManager.start();
+        // Erst hier: Der Bestand steht, und ein Fehler im Kern soll den Start nicht stoeren.
+        Array.isArray(constants._cachedImages) && erfolge.starte().catch(err => console.error('%c[DynamicBackgrounds] %cAchievements could not start:', "color:#DBDCA6;font-weight:bold", "", err));
         constants.settings.overwriteCSS && themeObserver.start();
         addButton();
       } catch (e) {
