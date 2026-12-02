@@ -1505,6 +1505,83 @@ function trophaeenAnsicht(karten) {
   };
 }
 
+const STUFEN_NAMEN = ['Bronze', 'Silver', 'Gold', 'Rainbow'];
+const TROPHAEEN_FILTER = [['all', 'All'], ['unlocked', 'Unlocked'], ['open', 'Open'], ['reward', 'With reward']];
+
+/** Reiter der Trophaeenseite: All, je Bereich einer in Katalogreihenfolge, Secret und Rewards; mit der Zahl der Karten darin. */
+function trophaeenReiter(karten) {
+  const liste = Array.isArray(karten) ? karten : [];
+  const bereiche = [...new Set(liste.map(k => k.bereich))];
+  return [
+    { id: 'all', text: 'All', anzahl: liste.length },
+    ...bereiche.map(b => ({ id: 'b:' + b, text: b, anzahl: liste.filter(k => k.bereich === b).length })),
+    { id: 'secret', text: 'Secret', anzahl: liste.filter(k => k.geheim).length },
+    { id: 'rewards', text: 'Rewards', anzahl: null }
+  ];
+}
+
+/** Was die Seite fuer Reiter, Filter und Suche zeigt. Die Suche geht nur ueber den Namen, den karten() fuer verdeckte geheime Karten bereits auf "Secret" setzt: Ihr Hinweis wird nie durchsucht. Unbekannte Reiter und Filter gelten als "all". */
+function trophaeenSeite(karten, { reiter = 'all', filter = 'all', suche = '' } = {}) {
+  const liste = Array.isArray(karten) ? karten : [];
+  const reiterListe = trophaeenReiter(liste);
+  const aktiv = reiterListe.some(r => r.id === reiter) ? reiter : 'all';
+  const aktivFilter = TROPHAEEN_FILTER.some(f => f[0] === filter) ? filter : 'all';
+  const nadel = String(suche ?? '').trim().toLowerCase();
+  const imReiter = k => aktiv === 'all' || (aktiv === 'secret' ? k.geheim : aktiv.startsWith('b:') && k.bereich === aktiv.slice(2));
+  const imFilter = k => aktivFilter === 'all' || (aktivFilter === 'unlocked' ? k.stufe > 0 : aktivFilter === 'open' ? k.stufe === 0 : k.hatBelohnung && !k.verdeckt);
+  const gezeigt = aktiv === 'rewards' ? [] : liste.filter(k => imReiter(k) && imFilter(k) && (!nadel || String(k.name).toLowerCase().includes(nadel)));
+  return { reiter: reiterListe, aktiv, filter: aktivFilter, suche: nadel, gruppen: trophaeenAnsicht(gezeigt).gruppen, anzahl: gezeigt.length };
+}
+
+/** Text am Geschenk-Symbol einer Karte: welche Extras ihre Stufen freischalten. Leer, wenn sie keins hat oder noch verdeckt ist. */
+function lohnText(k) {
+  const l = k && !k.verdeckt && Array.isArray(k.belohnungen) ? k.belohnungen : [];
+  return l.length ? 'Unlocks ' + l.map(b => b.name + (k.einmalig ? '' : ' (' + STUFEN_NAMEN[b.stufe - 1] + ')')).join(', ') : '';
+}
+
+/** Kopf der Trophaeenseite aus karten(), level(), belohnungen(), titel() und dem gewaehlten Titel. Die Extras zaehlen ohne die von Anfang an freien. */
+function trophaeenKopf(karten, level, belohnungen, titel, gewaehlt) {
+  const a = trophaeenAnsicht(karten), l = level || {}, punkte = l.punkte || 0, von = l.von || 0;
+  const extras = (Array.isArray(belohnungen) ? belohnungen : []).filter(b => !b.startfrei);
+  return {
+    level: l.level || 0, naechstes: (l.level || 0) + 1, punkte, von, bis: l.bis ?? 5, bisNaechstes: l.bisNaechstes ?? 0,
+    anteil: Math.min(1, Math.max(0, (punkte - von) / Math.max(1, (l.bis ?? 5) - von))),
+    titel: (Array.isArray(titel) ? titel : []).find(t => t.id === gewaehlt)?.name ?? null,
+    stufen: a.stufen, stufenGesamt: a.stufenGesamt, erreicht: a.erreicht, gesamt: a.gesamt,
+    extras: extras.filter(b => b.frei).length, extrasGesamt: extras.length
+  };
+}
+
+const BELOHNUNGS_ARTEN = [
+  ['popup', 'Pop-up styles'], ['scheme', 'Manager color schemes'], ['frame', 'Tile frames'], ['shine', 'Tile shine'], ['title', 'Titles'],
+  ['atmosphere', 'Atmospheres'], ['transition', 'Transitions'], ['ambient', 'Ambient effects'], ['ember', 'Ember and smoke']
+];
+/** Der Hinweis zu einem Extra, das sich nicht waehlen laesst: die Bedingung, bei freien aber noch nicht gebauten "Coming soon". */
+const extraHinweis = b => b.status === 'free' ? '' : b.status === 'soon' ? 'Coming soon' : b.bedingung;
+
+/** Die Rewards-Liste: alle Extras nach Art, mit Status, Bedingung und der Angabe, ob sie gewaehlt und anwendbar sind. Titel erscheinen einzeln, sobald es welche gibt. */
+function belohnungsGruppen(belohnungen, titel, settings) {
+  const liste = Array.isArray(belohnungen) ? belohnungen : [];
+  const gewaehlt = b => !!b.feld && settings?.[b.feld[0]]?.[b.feld[1]] === b.wert;
+  return BELOHNUNGS_ARTEN.map(([art, text]) => {
+    const eintraege = [];
+    for (const b of liste.filter(x => x.art === art)) {
+      if (art === 'title' && Array.isArray(titel) && titel.length) {
+        for (const t of titel) eintraege.push({ id: 'title:' + t.id, art, name: t.name, status: b.status, hinweis: extraHinweis(b), bedingung: 'Gold in "' + t.name + '"', wert: t.id, feld: b.feld, standard: b.standard, gewaehlt: settings?.achievements?.title === t.id, anwendbar: b.status === 'free' });
+      } else {
+        eintraege.push({ id: b.id, art, name: b.name, status: b.status, hinweis: extraHinweis(b), bedingung: b.bedingung, wert: b.wert, feld: b.feld, standard: b.standard, gewaehlt: gewaehlt(b), anwendbar: b.status === 'free' && !!b.feld && b.wert != null });
+      }
+    }
+    return { art, text, eintraege, freigeschaltet: eintraege.filter(e => e.status !== 'locked').length, gesamt: eintraege.length };
+  }).filter(g => g.eintraege.length);
+}
+
+/** Die Extras einer Art, die in der Auswahl gesperrt oder noch nicht gebaut stehen, ohne die, die es als Eintrag schon gibt (namen). */
+function gesperrteExtras(belohnungen, art, namen) {
+  return (Array.isArray(belohnungen) ? belohnungen : []).filter(b => b.art === art && b.feld && b.status !== 'free' && !(namen || []).includes(b.wert))
+    .map(b => ({ id: b.id, wert: b.wert, name: b.name, status: b.status, hinweis: extraHinweis(b) }));
+}
+
 function entscheideVerbergen({ schalter, auto, streamerAn, streamerLesbar }) {
   const unsicher = !schalter && !!auto && !streamerLesbar;
   const ueberStreamer = !!auto && !!streamerLesbar && !!streamerAn;
@@ -2202,11 +2279,18 @@ module.exports = meta => {
      'ambient') fuer den Dauereffekt und (null, 'hoverEffect') fuer den
      Hover-Effekt; wert ist der Name des Effekts. */
   function setzeEinstellung(gruppe, schluessel, wert) {
+    // Ein gesperrtes oder noch nicht gebautes Extra laesst sich auf keinem Weg setzen; die Oberflaechen zeigen es nur ausgegraut.
+    if (!erfolge.erlaubt(gruppe, schluessel, wert)) return;
     settingsStore.setze(prev => gruppe
       ? { ...prev, [gruppe]: { ...prev[gruppe], [schluessel]: wert } }
       : { ...prev, [schluessel]: wert });
     wirkeEin(gruppe, schluessel);
     erfolge.art(gruppe, schluessel, wert);
+  }
+
+  /** Geladene Einstellungen, in denen ein Extra, das es nicht gibt oder noch nicht gebaut ist, auf den neutralen Wert faellt. Ein Fehler laesst sie unveraendert, denn das Laden darf daran nicht scheitern. */
+  function bereinigeExtras(settings) {
+    try { return erfolge.bereinigeGeladene(settings); } catch (err) { console.error('%c[DynamicBackgrounds] %cAchievement extras could not be checked:', "color:#DBDCA6;font-weight:bold", "", err); return settings; }
   }
 
   /** Die Kategorien, aus denen die Diashow waehlt; leer heisst alle. */
@@ -2703,13 +2787,22 @@ module.exports = meta => {
       B('popup-retro', 'popup', 'Retro', 'retro', { karte: 'konami', stufe: 1 }, ['achievements', 'popupStyle'], 'default'),
       B('popup-minimal', 'popup', 'Minimal', 'minimal', { frei: true }, ['achievements', 'popupStyle'], 'default')
     ];
+    /* Extras, die es als waehlbaren Wert schon gibt. Popup, Schema, Rahmen, Glanz und Titel stehen als Wert da und
+       wirken erst mit der naechsten Etappe. Atmosphaeren, Uebergaenge, Dauereffekte und Glutextras fehlen hier, bis ihr
+       Effekt gebaut ist: Bis dahin sind sie "Coming soon" und lassen sich auch frei nicht setzen. */
+    const GEBAUT = new Set(BELOHNUNGEN.filter(b => ['popup', 'scheme', 'frame', 'shine', 'title'].includes(b.art)).map(b => b.id));
+    // Jede Einstellung, in der ein Extra gewaehlt wird, einmal mit ihrem neutralen Wert.
+    const FELDER = [...new Map(BELOHNUNGEN.filter(b => b.feld).map(b => [b.feld.join('.'), { gruppe: b.feld[0], schluessel: b.feld[1], standard: b.standard }])).values()];
 
-    let stand = null, gelesen = null, startet = false, epoche = 0;
+    let stand = null, gelesen = null, startet = false, epoche = 0, bereit = false;
     let taktTimer = null, schreibTimer = null, schmutzig = false, kette = Promise.resolve();
     let letzterTakt = 0, letzterWechsel = -Infinity, fotoSeit = null;
     let managerOffen = false, konamiAc = null, konamiPos = 0;
     const letzte = {}, fenster = { verbergen: [], typ: [] };
     const hoerer = new Set();
+    // Oberflaechen, die sich bei jeder Aenderung des Stands neu lesen (auch Zuruecksetzen und Ein-/Ausschalten, die keine Stufe melden).
+    const lauscher = new Set();
+    const geaendert = () => lauscher.forEach(fn => { try { fn(); } catch (err) { console.error(err); } });
     /* Die Quelle aller Ableitungen: der laufende Stand, ausgeschaltet der zuletzt gelesene. */
     const rohStand = () => stand || gelesen;
 
@@ -2827,6 +2920,7 @@ module.exports = meta => {
       const neu = KATALOG.filter(k => k.id in vorher).map(k => beschreibe(k, stand.stufen[k.id].s, vorher[k.id]));
       const levelNach = levelVon(stand);
       if (levelNach > levelVor) neu.push({ level: levelNach, id: 'level-up', name: 'Trophy level ' + levelNach, bereich: 'Meta', stufe: 0, stufeName: null, belohnungen: BELOHNUNGEN.filter(b => b.level > levelVor && b.level <= levelNach).map(kurz) });
+      if (neu.length) geaendert();
       if (neu.length && !still) melde(neu, sammel);
       return neu;
     }
@@ -3003,7 +3097,7 @@ module.exports = meta => {
         }
         if (nr !== epoche) return;
         // Ausgeschaltet wird nur gelesen: kein Zaehlen, kein Schreiben, kein Takt, und ein ungueltiger Stand bleibt ohne Meldung.
-        if (!constants.settings?.achievements?.enabled) { gelesen = neu; return; }
+        if (!constants.settings?.achievements?.enabled) { gelesen = neu; bereit = true; nachZuruecksetzen(); geaendert(); return; }
         const verworfen = !erster && !neu;
         gelesen = null;
         stand = neu || frisch();
@@ -3015,6 +3109,8 @@ module.exports = meta => {
         if (erster || verworfen || alt) schreibe();
         taktTimer = setInterval(taktSicher, TAKT_MS);
         pflegeKonami();
+        // Erst jetzt ist entschieden, was frei ist: Eine geladene Wahl, die nicht (mehr) frei ist, faellt zurueck.
+        bereit = true; nachZuruecksetzen(); geaendert();
       } finally {
         startet = false;
       }
@@ -3028,8 +3124,9 @@ module.exports = meta => {
       if (stand) gelesen = stand;
       stand = null;
       pflegeKonami();
+      geaendert();
     }
-    function stoppe() { beende(); gelesen = null; managerOffen = false; hoerer.clear(); }
+    function stoppe() { beende(); gelesen = null; bereit = false; managerOffen = false; hoerer.clear(); lauscher.clear(); }
 
     // Fuer Stellen im Manager: sofort melden statt auf den Takt zu warten, ohne dass ein Fehler dort etwas stoert.
     const pruefung = sicher('check', () => { pruefe(); });
@@ -3050,15 +3147,38 @@ module.exports = meta => {
       return k.schwellen.length === 1 ? 'Complete "' + k.name + '"' : STUFE_TEXT[STUFEN[b.stufe - 1]] + ' in "' + k.name + '"';
     }
     const titelListe = s => s ? KATALOG.filter(k => (s.stufen[k.id]?.s || 0) >= goldStufe(k)).map(k => ({ id: k.id, name: k.name })) : [];
-    /** Gewaehlte Einstellungen, die nun auf ein gesperrtes Extra zeigen, mit dem neutralen Wert, auf den sie gehoeren. */
-    function gesperrteWahl() {
-      const s = constants.settings || {}, aus = [], r = rohStand();
-      for (const b of BELOHNUNGEN) {
-        if (!b.feld || b.titel || frei(b, r)) continue;
-        if (s[b.feld[0]]?.[b.feld[1]] === b.wert) aus.push({ gruppe: b.feld[0], schluessel: b.feld[1], standard: b.standard, wert: b.wert });
+    /* "locked": Bedingung nicht erfuellt; "soon": frei, aber der Effekt ist noch nicht gebaut; "free": waehlbar. */
+    const statusVon = (b, r) => !frei(b, r) ? 'locked' : GEBAUT.has(b.id) ? 'free' : 'soon';
+    /** Darf dieser Wert in dieser Einstellung stehen? Nur gesperrte oder noch nicht gebaute Extras und unbekannte Werte der eigenen Auswahl sind es nicht; alles andere ist nicht Sache der Erfolge.
+        nachsichtig: Solange der Stand noch nicht gelesen ist (beim Laden der Einstellungen), bleibt ein gebautes Extra stehen, damit eine freie Wahl den Start nicht verliert; geprueft wird nach dem Lesen. */
+    function pruefeWert(gruppe, schluessel, wert, nachsichtig) {
+      const bs = BELOHNUNGEN.filter(b => b.feld && b.feld[0] === gruppe && b.feld[1] === schluessel);
+      if (!bs.length || wert === bs[0].standard) return true;
+      const offen = nachsichtig && !bereit, r = rohStand();
+      if (gruppe === 'achievements' && schluessel === 'title') return typeof wert === 'string' && GEBAUT.has('title') && (offen || titelListe(r).some(t => t.id === wert));
+      const b = bs.find(x => x.wert === wert);
+      if (!b) return gruppe !== 'achievements';
+      return GEBAUT.has(b.id) && (offen || statusVon(b, r) === 'free');
+    }
+    // Ein Fehler beim Pruefen sperrt den Wert, statt ihn durchzulassen.
+    const erlaubt = (gruppe, schluessel, wert) => { try { return pruefeWert(gruppe, schluessel, wert, false); } catch (err) { console.error(err); return false; } };
+    /** Die geladenen Einstellungen mit dem neutralen Wert dort, wo ein Extra nicht gebaut oder unbekannt ist. Liest keinen Stand und wartet auf nichts. */
+    function bereinigeGeladene(s) {
+      const r = { ...s };
+      for (const f of FELDER) {
+        const g = r[f.gruppe];
+        if (!g || typeof g !== 'object' || pruefeWert(f.gruppe, f.schluessel, g[f.schluessel], true)) continue;
+        r[f.gruppe] = { ...g, [f.schluessel]: f.standard };
       }
-      const gewaehlt = s.achievements?.title;
-      if (gewaehlt && gewaehlt !== 'none' && !titelListe(r).some(t => t.id === gewaehlt)) aus.push({ gruppe: 'achievements', schluessel: 'title', standard: 'none', wert: gewaehlt });
+      return r;
+    }
+    /** Gewaehlte Einstellungen, die nun auf ein gesperrtes oder nicht gebautes Extra zeigen, mit dem neutralen Wert, auf den sie gehoeren. */
+    function gesperrteWahl() {
+      const s = constants.settings || {}, aus = [];
+      for (const f of FELDER) {
+        const wert = s[f.gruppe]?.[f.schluessel];
+        if (wert !== undefined && !pruefeWert(f.gruppe, f.schluessel, wert, false)) aus.push({ gruppe: f.gruppe, schluessel: f.schluessel, standard: f.standard, wert });
+      }
       return aus;
     }
     // Nach dem Zuruecksetzen: Was gewaehlt ist und nun gesperrt, faellt auf den neutralen Wert zurueck, ueber den Weg, der es auch anwendet.
@@ -3092,15 +3212,22 @@ module.exports = meta => {
           };
         });
       },
-      /** Alle Belohnungen mit Status; bei geheimer Quelle steht bis zur Freischaltung nur "Secret achievement". */
+      /** Alle Belohnungen mit Status (locked, soon, free); bei geheimer Quelle steht bis zur Freischaltung nur "Secret achievement". feld und standard nennen die Einstellung, in der das Extra gewaehlt wird (null: noch keine). */
       belohnungen() {
         const r = rohStand();
         return BELOHNUNGEN.map(b => {
           const f = frei(b, r), geheim = !!KARTE[b.karte]?.geheim;
-          return { id: b.id, art: b.art, name: b.name, wert: b.wert, frei: f, geheim, bedingung: geheim && !f ? 'Secret achievement' : bedingungText(b) };
+          return { id: b.id, art: b.art, name: b.name, wert: b.wert, frei: f, startfrei: !!b.frei, geheim, status: statusVon(b, r), feld: b.feld, standard: b.standard, bedingung: geheim && !f ? 'Secret achievement' : bedingungText(b) };
         });
       },
       istFrei: id => { const b = BELOHNUNGEN.find(x => x.id === id); return !!b && frei(b, rohStand()); },
+      /** Darf dieser Wert gesetzt werden? Auch fuer Werte, die nichts mit Erfolgen zu tun haben: dann immer ja. */
+      erlaubt,
+      bereinigeGeladene,
+      /** Die Ids der Extras, deren Wert es schon gibt; ein Extra kommt dazu, sobald es gebaut ist. */
+      gebaut: GEBAUT,
+      /** fn() bei jeder Aenderung, die eine Oberflaeche neu lesen muss: neue Stufe, Zuruecksetzen, Ein- und Ausschalten, Start. */
+      beiAenderung(fn) { lauscher.add(fn); return () => lauscher.delete(fn); },
       /** Level, Punkte, Punkte bis zum naechsten Level; von und bis sind die Punkte, zwischen denen das Level liegt. */
       level() {
         const r = rohStand(), p = r ? punkteVon(r) : 0, n = r ? levelVon(r) : 0;
@@ -3117,6 +3244,7 @@ module.exports = meta => {
         zaehleTag(letzterTakt);
         pruefe({ still: true });
         schreibe();
+        geaendert();
         nachZuruecksetzen();
       }
     };
@@ -6324,6 +6452,8 @@ module.exports = meta => {
     reset: 'M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z',
     check: 'M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z',
     trophy: 'M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94.63 1.5 1.98 2.63 3.61 2.96V19H7v2h10v-2h-4v-3.1c1.63-.33 2.98-1.46 3.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z',
+    lock: 'M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z',
+    gift: 'M20 6h-2.18c.11-.31.18-.65.18-1 0-1.66-1.34-3-3-3-1.05 0-1.96.54-2.5 1.35l-.5.67-.5-.68C10.96 2.54 10.05 2 9 2 7.34 2 6 3.34 6 5c0 .35.07.69.18 1H4c-1.11 0-1.99.89-1.99 2L2 19c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2zm-5-2c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zM9 4c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm11 15H4v-2h16v2zm0-5H4V8h5.08L7 10.83 8.62 12 11 8.76l1-1.36 1 1.36L15.38 12 17 10.83 14.92 8h5.08v6z',
     star: 'M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z',
     gear: 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6'
   };
@@ -7160,9 +7290,54 @@ module.exports = meta => {
     ]);
   }
 
-  function EffectGrid({ label, kind, effects, value, onSelect }) {
-    return jsx('div', { className: 'DynamicBackgrounds-fxGrid', role: 'radiogroup', 'aria-label': label },
-      effects.map(([name, text]) => jsx(EffectTile, { key: name, kind, name, label: text, selected: value === name, onSelect })));
+  /** Kachel eines Extras aus den Erfolgen, das sich nicht waehlen laesst: ausgegraut, mit Schloss und dem Hinweis (Bedingung, "Secret achievement" oder "Coming soon"). Ohne Vorschau, denn es gibt nichts zu zeigen. */
+  function LockedTile({ kind, name, label, hinweis }) {
+    return jsx('button', {
+      type: 'button', role: 'radio', 'aria-checked': false, 'aria-disabled': true, disabled: true, title: hinweis,
+      className: 'DynamicBackgrounds-fxTile locked', 'data-kind': kind, 'data-fx': name
+    }, [
+      jsx('span', { key: 's', className: 'DynamicBackgrounds-fxStage DynamicBackgrounds-fxLocked' }, symbol(BAR_ICONS.lock, 22)),
+      jsx('span', { key: 'l', className: 'DynamicBackgrounds-fxLabel' }, label),
+      jsx('span', { key: 'h', className: 'DynamicBackgrounds-fxHint' }, hinweis)
+    ]);
+  }
+
+  /** gesperrt: Extras aus den Erfolgen, die hinter den vorhandenen Effekten stehen, siehe gesperrteExtras. */
+  function EffectGrid({ label, kind, effects, value, onSelect, gesperrt }) {
+    return jsx('div', { className: 'DynamicBackgrounds-fxGrid', role: 'radiogroup', 'aria-label': label }, [
+      ...effects.map(([name, text]) => jsx(EffectTile, { key: name, kind, name, label: text, selected: value === name, onSelect })),
+      ...(gesperrt || []).map(g => jsx(LockedTile, { key: 'x-' + g.id, kind, name: g.wert, label: g.name, hinweis: g.hinweis }))
+    ]);
+  }
+
+  /** Auswahl eines Extras aus den Erfolgen als Reihe von Knoepfen: der neutrale Wert, die freien Extras und die gesperrten ausgegraut mit Schloss und Hinweis. Titel stehen einzeln darin. */
+  function ExtraAuswahl({ label, art, neutral, belohnungen, titel, settings }) {
+    const eintraege = belohnungen.filter(b => b.art === art && b.feld);
+    if (!eintraege.length) return null;
+    const [gruppe, schluessel] = eintraege[0].feld, standard = eintraege[0].standard;
+    const aktuell = settings[gruppe]?.[schluessel] ?? standard;
+    const knopf = (key, text, wert, hinweis) => jsx('button', {
+      key, type: 'button', disabled: !!hinweis, 'aria-pressed': !hinweis && aktuell === wert, title: hinweis || undefined,
+      className: 'DynamicBackgrounds-filterChip' + (hinweis ? ' locked' : '') + (!hinweis && aktuell === wert ? ' active' : ''),
+      onClick: () => setzeEinstellung(gruppe, schluessel, wert)
+    }, hinweis ? [
+      jsx('span', { key: 'n', className: 'DynamicBackgrounds-extraName' }, [symbol(BAR_ICONS.lock, 12, 'l'), text]),
+      jsx('small', { key: 'h', className: 'DynamicBackgrounds-extraHint' }, hinweis)
+    ] : text);
+    const knoepfe = [knopf('standard', neutral, standard)];
+    for (const b of eintraege) {
+      if (art === 'title') {
+        if (b.status !== 'free') knoepfe.push(knopf(b.id, 'Titles', b.wert, extraHinweis(b)));
+        else for (const t of titel) knoepfe.push(knopf('t-' + t.id, t.name, t.id));
+      } else knoepfe.push(knopf(b.id, b.name, b.wert, extraHinweis(b)));
+    }
+    return jsx('div', { className: 'DynamicBackgrounds-row stacked' }, [
+      jsx('div', { key: 't', className: 'DynamicBackgrounds-rowText' }, [
+        jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, label),
+        jsx('span', { key: 'n', className: 'DynamicBackgrounds-rowNote' }, 'Takes effect in a coming update')
+      ]),
+      jsx('div', { key: 'c', className: 'DynamicBackgrounds-filterChips' + (art === 'title' ? ' scroll' : ''), role: 'group', 'aria-label': label }, knoepfe)
+    ]);
   }
 
   /* Zeile fuer eine Taste: zeigt sie an, nimmt eine neue auf (Klick, dann die
@@ -7247,26 +7422,31 @@ module.exports = meta => {
     ]);
   }
 
-  /** Karten der Erfolge, neu geholt beim Einhaengen und bei jeder neu erreichten Stufe. */
-  function useErfolgeKarten() {
-    const [karten, setKarten] = useState(() => { try { return erfolge.karten(); } catch (err) { return []; } });
+  const LEERES_LEVEL = { level: 0, punkte: 0, bisNaechstes: 5, von: 0, bis: 5 };
+  /** Karten, Level, Extras und Titel der Erfolge, neu gelesen beim Einhaengen und bei jeder Aenderung des Stands (neue Stufe, Zuruecksetzen, Ein- und Ausschalten). */
+  function useErfolge() {
+    const lies = () => {
+      try { return { karten: erfolge.karten(), level: erfolge.level(), belohnungen: erfolge.belohnungen(), titel: erfolge.titel() }; }
+      catch (err) { console.error(err); return { karten: [], level: LEERES_LEVEL, belohnungen: [], titel: [] }; }
+    };
+    const [daten, setDaten] = useState(lies);
     useEffect(() => {
-      const hole = () => { try { setKarten(erfolge.karten()); } catch (err) { console.error(err); } };
-      hole();
-      return erfolge.abonniere(hole);
+      setDaten(lies());
+      return erfolge.beiAenderung(() => setDaten(lies()));
     }, []);
-    return karten;
+    return daten;
   }
 
-  /** Knopf der Werkzeugleiste mit der Summe der erreichten Stufen; ohne eingeschaltete Erfolge gibt es ihn nicht. */
+  const symbol = (pfad, groesse, key) => jsx('svg', { key, className: 'DynamicBackgrounds-miniIcon', width: groesse, height: groesse, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, jsx('path', { d: pfad }));
+
+  /** Knopf der Werkzeugleiste mit dem Pokal-Level; ohne eingeschaltete Erfolge gibt es ihn nicht. */
   function TrophyButton({ onClick }) {
-    const karten = useErfolgeKarten();
-    const summe = karten.reduce((s, k) => s + k.stufe, 0);
+    const stufe = useErfolge().level.level;
     return jsx(BarButton, {
       label: 'Achievements',
-      tooltip: summe ? 'Achievements (' + summe + ' levels)' : 'Achievements',
+      tooltip: stufe ? 'Achievements (level ' + stufe + ')' : 'Achievements',
       path: BAR_ICONS.trophy,
-      badge: summe || null,
+      badge: stufe || null,
       onClick
     });
   }
@@ -7274,8 +7454,14 @@ module.exports = meta => {
   const trophyTilt = makeTilt(0, 0, false);
 
   function TrophyView({ onBack }) {
-    const karten = useErfolgeKarten();
-    const ansicht = trophaeenAnsicht(karten);
+    const { karten, level, belohnungen, titel } = useErfolge();
+    const [settings] = useSettings();
+    const [reiter, setReiter] = useState('all');
+    const [filter, setFilter] = useState('all');
+    const [suche, setSuche] = useState('');
+    const seite = trophaeenSeite(karten, { reiter, filter, suche });
+    const kopf = trophaeenKopf(karten, level, belohnungen, titel, settings.achievements?.title);
+    const istRewards = seite.aktiv === 'rewards';
 
     useEffect(() => {
       const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); onBack(); } };
@@ -7283,6 +7469,7 @@ module.exports = meta => {
       return () => document.removeEventListener('keydown', onKey);
     }, [onBack]);
 
+    // Teure Effekte pro Karte gibt es nicht: Rahmen und Fortschritt sind schlichte Flaechen, der Glanz hat nur der Hover und nur erreichte Karten (CSS).
     const karte = k => jsx('div', {
       key: k.id,
       className: 'DynamicBackgrounds-trophyCard' + (k.verdeckt ? ' secret' : ''),
@@ -7292,6 +7479,7 @@ module.exports = meta => {
     }, [
       jsx('div', { key: 'h', className: 'DynamicBackgrounds-trophyHead' }, [
         jsx('span', { key: 'n', className: 'DynamicBackgrounds-trophyName' }, k.name),
+        lohnText(k) ? jsx('button', { key: 'g', type: 'button', className: 'DynamicBackgrounds-trophyGift', 'aria-label': lohnText(k), 'data-tip': lohnText(k) }, symbol(BAR_ICONS.gift, 14)) : null,
         jsx('span', { key: 't', className: 'DynamicBackgrounds-trophyTier' }, k.stufeName ? k.stufeName.charAt(0).toUpperCase() + k.stufeName.slice(1) : 'Locked')
       ]),
       jsx('p', { key: 'x', className: 'DynamicBackgrounds-trophyText' }, k.text),
@@ -7310,17 +7498,72 @@ module.exports = meta => {
         ]),
         jsx('h2', { key: 'h', className: 'DynamicBackgrounds-settingsHeading' }, 'Achievements')
       ]),
-      jsx('div', { key: 'body', className: ['DynamicBackgrounds-settingsBody', constants.scrollbar?.thin].filter(Boolean).join(' ') }, ansicht.gesamt ? [
-        jsx('div', { key: 'sum', className: 'DynamicBackgrounds-settingsSection DynamicBackgrounds-trophySummary' }, [
-          jsx('span', { key: 'a' }, [jsx('strong', { key: 'n' }, ansicht.stufen), ' of ' + ansicht.stufenGesamt + ' levels reached']),
-          jsx('span', { key: 'b' }, [jsx('strong', { key: 'n' }, ansicht.erreicht), ' of ' + ansicht.gesamt + ' achievements unlocked'])
+      jsx('div', { key: 'body', className: ['DynamicBackgrounds-settingsBody', constants.scrollbar?.thin].filter(Boolean).join(' ') }, kopf.gesamt ? [
+        jsx('div', { key: 'head', className: 'DynamicBackgrounds-settingsSection DynamicBackgrounds-trophyHeader' }, [
+          jsx('div', { key: 'lv', className: 'DynamicBackgrounds-trophyLevel' }, [
+            jsx('span', { key: 'n', className: 'DynamicBackgrounds-trophyLevelNum' }, 'Level ' + kopf.level),
+            jsx('div', {
+              key: 'bar', className: 'DynamicBackgrounds-trophyBar DynamicBackgrounds-trophyLevelBar', role: 'progressbar', 'aria-label': 'Progress to level ' + kopf.naechstes,
+              'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': Math.round(kopf.anteil * 100)
+            }, jsx('div', { className: 'DynamicBackgrounds-trophyFill', style: { transform: 'scaleX(' + kopf.anteil + ')' } })),
+            jsx('span', { key: 'p', className: 'DynamicBackgrounds-trophyProgress' }, kopf.bisNaechstes + (kopf.bisNaechstes === 1 ? ' point' : ' points') + ' to level ' + kopf.naechstes)
+          ]),
+          jsx('div', { key: 'sum', className: 'DynamicBackgrounds-trophySummary' }, [
+            jsx('span', { key: 't' }, ['Title: ', jsx('strong', { key: 'n' }, kopf.titel || 'None')]),
+            jsx('span', { key: 'a' }, [jsx('strong', { key: 'n' }, kopf.stufen), ' of ' + kopf.stufenGesamt + ' levels reached']),
+            jsx('span', { key: 'b' }, [jsx('strong', { key: 'n' }, kopf.erreicht), ' of ' + kopf.gesamt + ' achievements unlocked']),
+            jsx('span', { key: 'x' }, [jsx('strong', { key: 'n' }, kopf.extras), ' of ' + kopf.extrasGesamt + ' extras unlocked'])
+          ])
         ]),
-        ...ansicht.gruppen.map(g => jsx('section', { key: g.bereich, className: 'DynamicBackgrounds-settingsSection' }, [
+        // Das Feld bricht um, statt ueber die Breite des Managers hinauszulaufen.
+        jsx('div', { key: 'tabs', role: 'tablist', 'aria-label': 'Achievement groups', className: 'DynamicBackgrounds-trophyTabs' }, seite.reiter.map(r => jsx('button', {
+          key: r.id, type: 'button', role: 'tab', 'aria-selected': r.id === seite.aktiv,
+          className: 'DynamicBackgrounds-trophyTab' + (r.id === seite.aktiv ? ' active' : ''),
+          onClick: () => setReiter(r.id)
+        }, r.anzahl == null ? r.text : [r.text, jsx('span', { key: 'c', className: 'DynamicBackgrounds-trophyTabCount' }, r.anzahl)]))),
+        istRewards ? null : jsx('div', { key: 'ctl', className: 'DynamicBackgrounds-trophyControls' }, [
+          jsx('div', { key: 'f', className: 'DynamicBackgrounds-filterChips', role: 'group', 'aria-label': 'Filter' }, TROPHAEEN_FILTER.map(([id, text]) => jsx('button', {
+            key: id, type: 'button', 'aria-pressed': id === seite.filter,
+            className: 'DynamicBackgrounds-filterChip' + (id === seite.filter ? ' active' : ''),
+            onClick: () => setFilter(id)
+          }, text))),
+          jsx('input', {
+            key: 's', type: 'search', className: 'DynamicBackgrounds-trophySearch', placeholder: 'Search by name', 'aria-label': 'Search achievements by name', value: suche,
+            onChange: e => setSuche(e.target.value),
+            // Esc leert zuerst die Suche; erst ein zweiter Druck geht zurueck.
+            onKeyDown: e => { if (e.key === 'Escape' && suche) { e.stopPropagation(); setSuche(''); } }
+          })
+        ]),
+        ...(istRewards ? belohnungsAnsicht(belohnungen, titel, settings) : seite.gruppen.length ? seite.gruppen.map(g => jsx('section', { key: g.bereich, className: 'DynamicBackgrounds-settingsSection' }, [
           jsx('h3', { key: 't', className: 'DynamicBackgrounds-sectionTitle' }, g.bereich),
           jsx('div', { key: 'g', className: 'DynamicBackgrounds-trophyGrid' }, g.karten.map(karte))
-        ]))
+        ])) : [jsx('p', { key: 'leer', className: 'DynamicBackgrounds-sectionHint' }, 'No achievements match.')])
       ] : [jsx('p', { key: 'leer', className: 'DynamicBackgrounds-sectionHint' }, 'Achievements are loading.')])
     ]);
+  }
+
+  /** Die Rewards-Liste: alle Extras nach Art; freie lassen sich hier anwenden oder wieder abwaehlen. */
+  function belohnungsAnsicht(belohnungen, titel, settings) {
+    const statusText = e => e.status === 'free' ? 'Unlocked' : e.status === 'soon' ? 'Unlocked, coming soon' : 'Locked';
+    const eintrag = e => jsx('div', { key: e.id, className: 'DynamicBackgrounds-rewardItem' + (e.gewaehlt ? ' on' : ''), 'data-status': e.status }, [
+      jsx('div', { key: 'h', className: 'DynamicBackgrounds-rewardHead' }, [
+        e.status === 'locked' ? symbol(BAR_ICONS.lock, 13, 'l') : null,
+        jsx('span', { key: 'n', className: 'DynamicBackgrounds-rewardName' }, e.name),
+        jsx('span', { key: 's', className: 'DynamicBackgrounds-rewardStatus' }, statusText(e))
+      ]),
+      jsx('p', { key: 'b', className: 'DynamicBackgrounds-trophyText' }, e.bedingung),
+      e.anwendbar ? jsx('button', {
+        key: 'a', type: 'button', 'aria-pressed': e.gewaehlt, className: 'DynamicBackgrounds-filterChip' + (e.gewaehlt ? ' active' : ''),
+        onClick: () => setzeEinstellung(e.feld[0], e.feld[1], e.gewaehlt ? e.standard : e.wert)
+      }, e.gewaehlt ? 'Applied' : 'Apply') : null
+    ]);
+    return [
+      jsx('p', { key: 'note', className: 'DynamicBackgrounds-sectionHint' }, 'Pop-up styles, color schemes, frames, shine and titles can be applied here. They take effect in a coming update.'),
+      ...belohnungsGruppen(belohnungen, titel, settings).map(g => jsx('section', { key: g.art, className: 'DynamicBackgrounds-settingsSection' }, [
+        jsx('h3', { key: 't', className: 'DynamicBackgrounds-sectionTitle' }, g.text + ' (' + g.freigeschaltet + ' of ' + g.gesamt + ')'),
+        jsx('div', { key: 'g', className: 'DynamicBackgrounds-rewardGrid' }, g.eintraege.map(eintrag))
+      ]))
+    ];
   }
 
   function SettingsView({ categories, onBack }) {
@@ -7330,6 +7573,7 @@ module.exports = meta => {
     const sl = settings.slideshow || {};
     const adj = settings.adjustment || {};
     const ach = settings.achievements || {};
+    const { belohnungen, titel } = useErfolge();
     const filter = diashowKategorien(sl);
 
     // Esc geht einen Schritt zurueck; das Schliessen des Managers ueberspringt es, solange diese Ansicht offen ist.
@@ -7390,10 +7634,10 @@ module.exports = meta => {
         jsx(SettingsSection, { key: 'transition', id: 'transition', title: 'Transition', hint: 'How the background changes from one image to the next.', bereich: 'transition', settings }, [
           jsx(SwitchRow, { key: 'on', label: 'Animate image changes', checked: !!tr.enabled, onChange: v => setzeEinstellung('transition', 'enabled', v) }),
           jsx(SliderRow, { key: 'dur', label: 'Duration', value: tr.duration ?? defaultSettings.transition.duration, min: 0, max: 10000, step: 50, suffix: ' ms', standard: defaultSettings.transition.duration, disabled: !tr.enabled, onCommit: v => setzeEinstellung('transition', 'duration', v) }),
-          jsx(EffectGrid, { key: 'fx', label: 'Transition effect', kind: 'transition', effects: Object.entries(transitionTypes), value: tr.type || 'fade', onSelect: n => setzeEinstellung('transition', 'type', n) })
+          jsx(EffectGrid, { key: 'fx', label: 'Transition effect', kind: 'transition', effects: Object.entries(transitionTypes), value: tr.type || 'fade', onSelect: n => setzeEinstellung('transition', 'type', n), gesperrt: gesperrteExtras(belohnungen, 'transition', Object.keys(transitionTypes)) })
         ]),
         jsx(SettingsSection, { key: 'ambient', id: 'ambient', title: 'Ambient', hint: 'Slow motion that stays on the image. It works with every transition, even when transitions are off. Atmosphere adds smoke, glitter, snow or blossoms above the image and combines with any ambient effect.', bereich: 'ambient', settings }, [
-          jsx(EffectGrid, { key: 'fx', label: 'Ambient effect', kind: 'ambient', effects: Object.entries(ambientTypes), value: tr.ambient || 'none', onSelect: n => setzeEinstellung('transition', 'ambient', n) }),
+          jsx(EffectGrid, { key: 'fx', label: 'Ambient effect', kind: 'ambient', effects: Object.entries(ambientTypes), value: tr.ambient || 'none', onSelect: n => setzeEinstellung('transition', 'ambient', n), gesperrt: gesperrteExtras(belohnungen, 'ambient', Object.keys(ambientTypes)) }),
           jsx(SliderRow, {
             key: 'speed', label: 'Speed', value: tr.ambientSpeed ?? defaultSettings.transition.ambientSpeed, min: 10, max: 600, step: 5, suffix: ' %', standard: defaultSettings.transition.ambientSpeed,
             disabled: (tr.ambient || 'none') === 'none',
@@ -7403,7 +7647,7 @@ module.exports = meta => {
             onCommit: v => setzeEinstellung('transition', 'ambientSpeed', v)
           }),
           jsx('div', { key: 'atl', className: 'DynamicBackgrounds-row stacked' }, jsx('span', { className: 'DynamicBackgrounds-rowLabel' }, 'Atmosphere')),
-          jsx(EffectGrid, { key: 'atfx', label: 'Atmosphere effect', kind: 'atmosphere', effects: Object.entries(atmosphereTypes), value: tr.atmosphere || 'none', onSelect: n => setzeEinstellung('transition', 'atmosphere', n) }),
+          jsx(EffectGrid, { key: 'atfx', label: 'Atmosphere effect', kind: 'atmosphere', effects: Object.entries(atmosphereTypes), value: tr.atmosphere || 'none', onSelect: n => setzeEinstellung('transition', 'atmosphere', n), gesperrt: gesperrteExtras(belohnungen, 'atmosphere', Object.keys(atmosphereTypes)) }),
           jsx(SliderRow, {
             key: 'atst', label: 'Atmosphere strength', value: tr.atmosphereStrength ?? defaultSettings.transition.atmosphereStrength, min: ATMOSPHERE_GRENZEN.strength.min, max: ATMOSPHERE_GRENZEN.strength.max, step: 1, suffix: ' %', standard: defaultSettings.transition.atmosphereStrength,
             disabled: (tr.atmosphere || 'none') === 'none',
@@ -7441,6 +7685,10 @@ module.exports = meta => {
             jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, 'Smoke color'),
             jsx('div', { key: 'c', className: 'DynamicBackgrounds-filterChips' }, [
               ...Object.entries(glutFarben).map(([name, text]) => kategorienChip(name, text, settings.ember.color === name, () => setzeEinstellung('ember', 'color', name))),
+              // Rauchfarben aus den Erfolgen: ausgegraut mit Schloss und Hinweis, bis sie frei und gebaut sind.
+              ...gesperrteExtras(belohnungen, 'ember', Object.keys(glutFarben)).map(g => jsx('button', {
+                key: g.id, type: 'button', disabled: true, title: g.hinweis, className: 'DynamicBackgrounds-filterChip locked'
+              }, [jsx('span', { key: 'n', className: 'DynamicBackgrounds-extraName' }, [symbol(BAR_ICONS.lock, 12, 'l'), g.name]), jsx('small', { key: 'h', className: 'DynamicBackgrounds-extraHint' }, g.hinweis)])),
               settings.ember.color === 'custom' ? jsx('input', { key: 'pick', type: 'color', className: 'DynamicBackgrounds-colorField', 'aria-label': 'Smoke color', value: settings.ember.custom, onChange: e => setzeEinstellung('ember', 'custom', e.target.value) }) : null
             ])
           ]),
@@ -7478,6 +7726,8 @@ module.exports = meta => {
         jsx(SettingsSection, { key: 'achievements', id: 'achievements', title: 'Achievements', hint: 'Cards with levels for collecting, sorting and trying things out. They only change how things look and never lock a feature. Progress stays on this computer. Pop-ups never show images or category names.', bereich: 'achievements', settings }, [
           jsx(SwitchRow, { key: 'on', label: 'Achievements', note: 'Off: nothing is counted, no pop-ups, no trophy page. Progress is kept.', checked: !!ach.enabled, onChange: v => schalteErfolge(v) }),
           jsx(SwitchRow, { key: 'pop', label: 'Pop-ups', note: 'A small card appears when you reach a level. Hidden while Streamer Mode or the privacy switch is on.', checked: ach.popups !== false, disabled: !ach.enabled, onChange: v => setzeEinstellung('achievements', 'popups', v) }),
+          ...[['popup', 'Popup style', 'Default'], ['scheme', 'Manager scheme', 'Default'], ['frame', 'Tile frame', 'None'], ['shine', 'Tile shine', 'None'], ['title', 'Title', 'None']].map(([art, text, neutral]) =>
+            jsx(ExtraAuswahl, { key: 'x-' + art, label: text, art, neutral, belohnungen, titel, settings })),
           jsx('div', { key: 'reset', className: 'DynamicBackgrounds-row' }, [
             jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, 'Progress'),
             jsx(ResetErfolgeKnopf, { key: 'k', disabled: !ach.enabled })
@@ -9921,6 +10171,192 @@ input.DynamicBackgrounds-fallbackSlider {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
+.DynamicBackgrounds-trophyCard:is(:hover, :focus-within) { z-index: 3; }
+
+/* Kopf der Trophaeenseite, Reiter, Filter und Suche. Die Reiter brechen um, damit das Feld nie breiter wird als der Manager. */
+.DynamicBackgrounds-trophyHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.DynamicBackgrounds-trophyLevel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 420px;
+}
+.DynamicBackgrounds-trophyLevelNum {
+  color: var(--dbm-text);
+  font-size: 22px;
+  font-weight: 800;
+}
+.DynamicBackgrounds-trophyLevelBar { height: 8px; }
+.DynamicBackgrounds-trophyTabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.DynamicBackgrounds-trophyTab {
+  padding: 5px 12px;
+  border: 1px solid var(--dbm-line);
+  border-radius: var(--dbm-radius-full);
+  background: var(--dbm-surface-raised);
+  color: var(--dbm-text-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.DynamicBackgrounds-trophyTab:hover {
+  background: var(--dbm-surface-hover);
+  color: var(--dbm-text);
+}
+.DynamicBackgrounds-trophyTab.active {
+  background: var(--dbm-accent);
+  border-color: transparent;
+  color: var(--dbm-on-accent);
+}
+.DynamicBackgrounds-trophyTab:focus-visible {
+  outline: 2px solid var(--dbm-accent);
+  outline-offset: 2px;
+}
+.DynamicBackgrounds-trophyTabCount {
+  margin-left: 6px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
+.DynamicBackgrounds-trophyControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+}
+.DynamicBackgrounds-trophySearch {
+  flex: 1 1 180px;
+  min-width: 0;
+  max-width: 280px;
+  box-sizing: border-box;
+  padding: 6px 10px;
+  border: 1px solid var(--dbm-line);
+  border-radius: var(--dbm-radius-md);
+  background: var(--dbm-surface);
+  color: var(--dbm-text);
+  font: inherit;
+  font-size: 13px;
+}
+.DynamicBackgrounds-trophySearch:focus-visible {
+  outline: 2px solid var(--dbm-accent);
+  outline-offset: 2px;
+}
+
+/* Geschenk-Symbol an Karten mit Belohnung. Der Text steht im data-tip und erscheint nur beim Ueberfahren oder mit Tastaturfokus;
+   feste Hintergrundfarbe, weil das Theme die Variablen durchsichtig macht. */
+.DynamicBackgrounds-trophyGift {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dbm-accent);
+  cursor: default;
+}
+.DynamicBackgrounds-trophyGift:focus-visible {
+  outline: 2px solid var(--dbm-accent);
+  outline-offset: 2px;
+}
+.DynamicBackgrounds-trophyGift::after {
+  content: attr(data-tip);
+  position: absolute;
+  right: -6px;
+  bottom: calc(100% + 8px);
+  z-index: 6;
+  width: max-content;
+  max-width: 200px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: #232428;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  color: #f2f3f5;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  pointer-events: none;
+  visibility: hidden;
+}
+.DynamicBackgrounds-trophyGift:is(:hover, :focus-visible)::after { visibility: visible; }
+
+/* Rewards-Liste */
+.DynamicBackgrounds-rewardGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.DynamicBackgrounds-rewardItem {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border-radius: var(--dbm-radius-md);
+  background: var(--dbm-surface);
+  box-shadow: inset 0 0 0 1px var(--dbm-line);
+  color: var(--dbm-text);
+}
+.DynamicBackgrounds-rewardItem.on { box-shadow: inset 0 0 0 2px var(--dbm-accent); }
+.DynamicBackgrounds-rewardItem[data-status="locked"] { opacity: 0.6; }
+.DynamicBackgrounds-rewardHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+.DynamicBackgrounds-rewardName {
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+.DynamicBackgrounds-rewardStatus {
+  margin-left: auto;
+  color: var(--dbm-text-muted);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.DynamicBackgrounds-miniIcon { flex: none; }
+
+/* Gesperrte Extras in den Auswahlen der Einstellungen */
+.DynamicBackgrounds-filterChip.locked {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  border-radius: var(--dbm-radius-md);
+  text-align: left;
+}
+.DynamicBackgrounds-extraName {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.DynamicBackgrounds-extraHint {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+.DynamicBackgrounds-filterChips.scroll {
+  max-height: 8.5rem;
+  overflow-y: auto;
+  align-content: flex-start;
+}
 
 /* Einstellungsansicht im Manager: Bereiche als dunkle Karten, Regler und Kacheln
    in der Akzentfarbe. Wie der Rest des Managers steht sie im Ruhezustand still. */
@@ -10183,6 +10619,21 @@ input.DynamicBackgrounds-numField:focus-visible {
 }
 .DynamicBackgrounds-fxTile[data-kind="hover"] .DynamicBackgrounds-fxStage { height: 96px; }
 .DynamicBackgrounds-fxLabel { padding: 0 4px; font-size: 12.5px; font-weight: 700; }
+/* Gesperrte oder noch nicht gebaute Extras: ohne Vorschau, ausgegraut, nicht waehlbar */
+.DynamicBackgrounds-fxTile.locked { opacity: 0.55; cursor: default; color: var(--dbm-text); }
+.DynamicBackgrounds-fxTile.locked:hover { transform: none; background: var(--dbm-surface); }
+.DynamicBackgrounds-fxLocked {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dbm-text-muted);
+}
+.DynamicBackgrounds-fxHint {
+  padding: 0 4px;
+  color: var(--dbm-text-muted);
+  font-size: 11px;
+  line-height: 1.3;
+}
 .DynamicBackgrounds-fxCheck {
   position: absolute;
   top: 11px;
@@ -12326,6 +12777,15 @@ input.DynamicBackgrounds-numField:focus-visible {
           f.append(el('span', 'emberLabel', 'Color'));
           taster(f, k === 'emberColor' ? 'Like exhale' : 'Settings', !an, () => stelle(k, null));
           for (const [w, name] of [['natural', 'Natural'], ['white', 'White'], ['accent', 'Image color']]) taster(f, name, an === w, () => stelle(k, w));
+          // Rauchfarben aus den Erfolgen stehen gesperrt dabei, bis sie frei und gebaut sind; ein Fehler dort laesst den Editor unberuehrt.
+          if (k === 'color') {
+            try {
+              for (const g of gesperrteExtras(erfolge.belohnungen(), 'ember', Object.keys(glutFarben))) {
+                const b = el('button', 'emberButton locked', g.name); b.type = 'button'; b.disabled = true; b.title = g.hinweis; b.setAttribute('aria-label', vor + g.name + ': ' + g.hinweis);
+                f.append(b);
+              }
+            } catch (err) { console.error(err); }
+          }
           for (const [hex, name] of Object.entries(GLUT_FARBEN)) {
             const b = el('button', 'emberSwatch'); b.type = 'button'; b.title = name; b.style.background = hex;
             b.setAttribute('aria-label', vor + name); b.setAttribute('aria-pressed', String(an === hex));
@@ -13574,13 +14034,13 @@ input.DynamicBackgrounds-numField:focus-visible {
             const mod = Webpack.getBySource('"Media Viewer Modal"', 'startingIndex');
             return mod ? Object.values(mod).find(v => typeof v === 'function') : undefined;
           }),
-          settings: bereinigeEffekte(bereinigeDatenschutz({
+          settings: bereinigeExtras(bereinigeEffekte(bereinigeDatenschutz({
             ...defaultSettings, ...configs,
             transition: { ...defaultSettings.transition, ...configs?.transition },
             slideshow: { ...defaultSettings.slideshow, ...configs?.slideshow },
             adjustment: { ...defaultSettings.adjustment, ...configs?.adjustment },
             achievements: { ...defaultSettings.achievements, ...configs?.achievements }
-          })),
+          }))),
           // native ui module - previously fetched via getMangled(m => m.showToast, {...}), but that
           // base-module lookup (m.showToast) no longer matches anything in current Discord builds.
           // Each component below is still findable individually, so look each one up directly instead.
