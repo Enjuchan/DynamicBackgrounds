@@ -17,6 +17,17 @@ major release.
 
 ### Added
 
+- **Achievements.** Cards with levels from bronze over silver and gold to
+  rainbow, for collecting images, sorting them into categories, running the
+  slideshow, trying transitions, atmospheres and motion effects, Photo mode,
+  ember and smoke, backups and coming back on many days, plus two secret ones.
+  What your collection already holds counts right away. A trophy button in the
+  manager opens the page with all cards and your progress; a small pop-up shows
+  each new level. Achievements only change how things look and never lock a
+  feature. Progress is stored locally with a checksum, so editing the file by
+  hand resets it. Pop-ups never show an image or a category name and stay
+  hidden in Streamer Mode and while the privacy switch hides images. The
+  settings can turn achievements or pop-ups off and reset them.
 - **Privacy switch.** Any category can be marked as private, with the Private
   button in an opened category or in the new Privacy section of the settings.
   One switch hides them all: the button with the eye in the header of the
