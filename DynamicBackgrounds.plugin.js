@@ -245,7 +245,9 @@ const BEREICHE = {
   photo:      [[null, 'photoKey']],
   /* Weder der Schalter privacyHidden noch die Liste der privaten Kategorien
      gehoeren dazu: Ein Reset darf nie aendern, was gerade verborgen ist. */
-  privacy:    [[null, 'privacyAuto'], [null, 'privacyKey']]
+  privacy:    [[null, 'privacyAuto'], [null, 'privacyKey']],
+  // Der Hauptschalter gehoert nicht dazu: Ein Reset darf Erfolge nicht ein- oder ausschalten.
+  achievements: [['achievements', 'popups']]
 };
 
 /* Grenzen und Einheit der Bildregler. Die Einheit haengt an der CSS-Variable. */
@@ -1476,6 +1478,33 @@ function bereichZuruecksetzen(settings, bereich, standard) {
    verborgen (im Zweifel verbergen); "unsicher" sagt, dass dieser Grund der
    einzige ist, damit der Nutzer erfaehrt, warum er nichts sieht. Der Schalter
    wirkt immer. */
+/* Text unter dem Fortschrittsbalken einer Karte. Gerundet wird nach unten, damit nie eine
+   Schwelle angezeigt wird, die noch nicht erreicht ist. */
+function fortschrittText(k) {
+  if (k.verdeckt) return 'Locked';
+  if (k.ziel == null) return 'Complete';
+  const f = (x, einheit) => einheit === 'percent' ? Math.floor(x) + '%' : einheit === 'hours' ? Math.floor(x * 10) / 10 + ' h' : String(Math.floor(x));
+  return f(k.wert, k.einheit) + ' / ' + f(k.ziel, k.einheit);
+}
+
+/** Leitet aus den Karten des Kerns ab, was die Trophaeenseite zeigt: Karten je Bereich in Katalogreihenfolge und die Summen. */
+function trophaeenAnsicht(karten) {
+  const liste = Array.isArray(karten) ? karten : [];
+  const gruppen = [];
+  for (const k of liste) {
+    let g = gruppen.find(x => x.bereich === k.bereich);
+    if (!g) gruppen.push(g = { bereich: k.bereich, karten: [] });
+    g.karten.push({ ...k, fortschritt: fortschrittText(k) });
+  }
+  return {
+    gruppen,
+    stufen: liste.reduce((s, k) => s + k.stufe, 0),
+    stufenGesamt: liste.reduce((s, k) => s + k.stufenZahl, 0),
+    erreicht: liste.filter(k => k.stufe > 0).length,
+    gesamt: liste.length
+  };
+}
+
 function entscheideVerbergen({ schalter, auto, streamerAn, streamerLesbar }) {
   const unsicher = !schalter && !!auto && !streamerLesbar;
   const ueberStreamer = !!auto && !!streamerLesbar && !!streamerAn;
@@ -2667,8 +2696,11 @@ module.exports = meta => {
     }
     function stoppe() { beende(); hoerer.clear(); }
 
+    // Fuer Stellen im Manager: sofort melden statt auf den Takt zu warten, ohne dass ein Fehler dort etwas stoert.
+    const pruefung = sicher('check', () => { pruefe(); });
+
     return {
-      starte, beende, stoppe, pruefe, takt: taktSicher, wechsel, foto, sicherung, art,
+      starte, beende, stoppe, pruefe, pruefung, takt: taktSicher, wechsel, foto, sicherung, art,
       laeuft: () => !!stand,
       /** Ein-/Ausschalten zur Laufzeit: Einstellung setzen, dann Takt und Zustand starten oder beenden. */
       schalte(an) {
@@ -2807,7 +2839,7 @@ module.exports = meta => {
       hoerer.clear();
     }
     function abonniere(fn) { hoerer.add(fn); return () => hoerer.delete(fn); }
-    return { start, stop, pruefe, verborgen, sperre, abonniere, epoche: () => epoche, zustand };
+    return { start, stop, pruefe, verborgen, sperre, abonniere, epoche: () => epoche, zustand, streamerAn: () => streamer().an };
   }();
 
   /** Oberflaechen zeichnen sich neu, wenn sich das Verbergen aendert. */
@@ -3726,7 +3758,7 @@ module.exports = meta => {
       countEffect.current++;
       if (countEffect.current > 1) {
         if (!loadedRef.current) return console.warn('%c[DynamicBackgrounds] %cImages were not loaded, saving skipped to protect the stored collection.', "color:#DBDCA6;font-weight:bold", "");
-        if (pluginLaeuft) cacheAktualisieren(items);
+        if (pluginLaeuft) { cacheAktualisieren(items); erfolge.pruefung(); }
         // Die Kette liest den neuesten Zustand erst, wenn sie an der Reihe ist.
         speicher.schreiben(() => itemsRef.current);
       }
@@ -4327,6 +4359,8 @@ module.exports = meta => {
     const [showExportOverlay, setShowExportOverlay] = useState(false);
     // Einstellungsansicht im Manager, geoeffnet ueber das Zahnrad
     const [showSettings, setShowSettings] = useState(false);
+    // Trophaeenseite, geoeffnet ueber den Pokal; gleiche Art Ansicht wie die Einstellungen
+    const [showTrophies, setShowTrophies] = useState(false);
     // Menue der drei Punkte: offen/zu und der Wrapper um Knopf und Menue
     const [moreOffen, setMoreOffen] = useState(false);
     const moreRef = useRef(null);
@@ -4548,6 +4582,8 @@ module.exports = meta => {
         setSettings(prev => ({ ...prev, categories: [...prev.categories, newCategoryName.trim()] }));
         setNewCategoryName('');
         setShowCategoryInput(false);
+        // Die Einstellungen stehen nach setSettings schon in constants; Curator meldet sofort.
+        erfolge.pruefung();
       }
     }, [newCategoryName, roheEinstellungen.categories, setSettings]);
 
@@ -4909,12 +4945,14 @@ module.exports = meta => {
     }, []);
 
     // Auch nach der Einstellungsseite: Das Eingabefeld ist dann neu aufgebaut und hat noch keinen Fokus.
-    useEffect(() => { if (showCategoryInput && !showSettings) categoryInputRef.current?.focus(); }, [showCategoryInput, showSettings]);
+    useEffect(() => { if (showCategoryInput && !showSettings && !showTrophies) categoryInputRef.current?.focus(); }, [showCategoryInput, showSettings, showTrophies]);
     /* Beim Verlassen der Einstellungsseite war der Fokus auf deren Knopf und liegt danach
        auf dem body; Strg+V erreicht das Fenster dann nicht mehr, weil es am Fenster haengt. */
     useEffect(() => {
-      if (!showSettings && !showCategoryInput) contentRef.current?.closest('[role="dialog"]')?.focus({ preventScroll: true });
-    }, [showSettings]);
+      if (!showSettings && !showTrophies && !showCategoryInput) contentRef.current?.closest('[role="dialog"]')?.focus({ preventScroll: true });
+    }, [showSettings, showTrophies]);
+    // Schaltet jemand die Erfolge aus, waehrend die Seite offen ist, geht es zurueck.
+    useEffect(() => { if (showTrophies && settings.achievements?.enabled === false) setShowTrophies(false); }, [showTrophies, settings.achievements?.enabled]);
 
     /* Jeder Wechsel zwischen Uebersicht und Kategorie laeuft hier durch: erst
        laufende Fluege abbrechen (damit ein Klick mitten im Flug nichts
@@ -4992,7 +5030,8 @@ module.exports = meta => {
            Bedienung der Diashow bleibt stehen. Der Inhalt wird beim Zurueckgehen
            neu aufgebaut; seine Zustaende (Versatz der Stapel, Kategorie) liegen
            in diesem Bauteil und bleiben erhalten. */
-        showSettings ? jsx(SettingsView, { key: 'settingsView', categories: allCategories, onBack: () => setShowSettings(false) }) : jsx('div', {
+        showSettings ? jsx(SettingsView, { key: 'settingsView', categories: allCategories, onBack: () => setShowSettings(false) })
+          : showTrophies ? jsx(TrophyView, { key: 'trophyView', onBack: () => setShowTrophies(false) }) : jsx('div', {
           ref: contentRef,
           className: [constants.messagesPopoutClasses?.messageGroupWrapper, constants.markupStyles?.markup, constants.messagesPopoutClasses?.messagesPopout, 'DynamicBackgrounds-content'].join(' '),
           children: [
@@ -5113,6 +5152,7 @@ module.exports = meta => {
                         })()
                       }) : null
                     ]),
+                    settings.achievements?.enabled ? jsx(TrophyButton, { key: 'trophies', onClick: () => setShowTrophies(true) }) : null,
                     jsx(BarButton, {
                       key: 'settings',
                       label: 'Open Settings',
@@ -5781,6 +5821,8 @@ module.exports = meta => {
     // Die id wird erst im Updater vergeben, damit mehrere gleichzeitige Aufnahmen verschiedene bekommen.
     const angenommen = sammlungAendern(prev => [...prev, { ...felder, id: Math.max(naechsteId(prev), speicher.naechsteNachGeloeschten()), order: naechsteReihenfolge(prev) }]);
     if (!angenommen && offen) URL.revokeObjectURL(url);
+    // Bei offenem Manager steht das Bild erst nach dessen naechstem Zeichnen im Zwischenspeicher; dort wird noch einmal geprueft.
+    if (angenommen) erfolge.pruefung();
     return angenommen;
   }
 
@@ -5884,6 +5926,7 @@ module.exports = meta => {
     storage: 'M2 20h20v-4H2v4zm2-3h2v2H4v-2zM2 4v4h20V4H2zm4 3H4V5h2v2zm-4 7h20v-4H2v4zm2-3h2v2H4v-2z',
     reset: 'M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z',
     check: 'M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z',
+    trophy: 'M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94.63 1.5 1.98 2.63 3.61 2.96V19H7v2h10v-2h-4v-3.1c1.63-.33 2.98-1.46 3.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z',
     star: 'M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z',
     gear: 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6'
   };
@@ -5902,7 +5945,7 @@ module.exports = meta => {
   }
 
   /** Runder Symbolknopf der Werkzeugleiste. Das title-Attribut wird dort unterdrueckt, deshalb Discords Tooltip. */
-  function BarButton({ label, tooltip, path, className, ...rest }) {
+  function BarButton({ label, tooltip, path, className, badge, ...rest }) {
     return jsx(constants.nativeUI.Tooltip, {
       spacing: 8,
       position: 'bottom',
@@ -5915,8 +5958,11 @@ module.exports = meta => {
         type: 'button',
         'aria-label': label,
         className: 'DynamicBackgrounds-barBtn' + (className ? ' ' + className : ''),
-        children: jsx('svg', { width: 20, height: 20, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true',
-          children: jsx('path', { d: path }) })
+        children: [
+          jsx('svg', { key: 'i', width: 20, height: 20, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true',
+            children: jsx('path', { d: path }) }),
+          badge ? jsx('span', { key: 'b', className: 'DynamicBackgrounds-barBadge', 'aria-hidden': 'true' }, String(badge)) : null
+        ]
       })
     });
   }
@@ -6804,12 +6850,89 @@ module.exports = meta => {
     ]);
   }
 
+  /** Karten der Erfolge, neu geholt beim Einhaengen und bei jeder neu erreichten Stufe. */
+  function useErfolgeKarten() {
+    const [karten, setKarten] = useState(() => { try { return erfolge.karten(); } catch (err) { return []; } });
+    useEffect(() => {
+      const hole = () => { try { setKarten(erfolge.karten()); } catch (err) { console.error(err); } };
+      hole();
+      return erfolge.abonniere(hole);
+    }, []);
+    return karten;
+  }
+
+  /** Knopf der Werkzeugleiste mit der Summe der erreichten Stufen; ohne eingeschaltete Erfolge gibt es ihn nicht. */
+  function TrophyButton({ onClick }) {
+    const karten = useErfolgeKarten();
+    const summe = karten.reduce((s, k) => s + k.stufe, 0);
+    return jsx(BarButton, {
+      label: 'Achievements',
+      tooltip: summe ? 'Achievements (' + summe + ' levels)' : 'Achievements',
+      path: BAR_ICONS.trophy,
+      badge: summe || null,
+      onClick
+    });
+  }
+
+  const trophyTilt = makeTilt(0, 0, false);
+
+  function TrophyView({ onBack }) {
+    const karten = useErfolgeKarten();
+    const ansicht = trophaeenAnsicht(karten);
+
+    useEffect(() => {
+      const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); onBack(); } };
+      document.addEventListener('keydown', onKey);
+      return () => document.removeEventListener('keydown', onKey);
+    }, [onBack]);
+
+    const karte = k => jsx('div', {
+      key: k.id,
+      className: 'DynamicBackgrounds-trophyCard' + (k.verdeckt ? ' secret' : ''),
+      // Nur erreichte Karten tragen eine Stufe und damit Rahmenfarbe und Glanz.
+      'data-tier': k.stufeName || undefined,
+      ...(k.stufe ? trophyTilt : {})
+    }, [
+      jsx('div', { key: 'h', className: 'DynamicBackgrounds-trophyHead' }, [
+        jsx('span', { key: 'n', className: 'DynamicBackgrounds-trophyName' }, k.name),
+        jsx('span', { key: 't', className: 'DynamicBackgrounds-trophyTier' }, k.stufeName ? k.stufeName.charAt(0).toUpperCase() + k.stufeName.slice(1) : 'Locked')
+      ]),
+      jsx('p', { key: 'x', className: 'DynamicBackgrounds-trophyText' }, k.text),
+      k.verdeckt ? null : jsx('div', {
+        key: 'bar', className: 'DynamicBackgrounds-trophyBar', role: 'progressbar', 'aria-label': k.name,
+        'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': Math.round(k.anteil * 100)
+      }, jsx('div', { className: 'DynamicBackgrounds-trophyFill', style: { transform: 'scaleX(' + k.anteil + ')' } })),
+      jsx('span', { key: 'f', className: 'DynamicBackgrounds-trophyProgress' }, k.fortschritt)
+    ]);
+
+    return jsx('div', { className: 'DynamicBackgrounds-settingsView DynamicBackgrounds-trophyView' }, [
+      jsx('div', { key: 'top', className: 'DynamicBackgrounds-settingsTop' }, [
+        jsx('button', { key: 'back', type: 'button', className: 'DynamicBackgrounds-chip back', title: 'Back to the collection', onClick: onBack }, [
+          jsx('svg', { key: 'i', width: 16, height: 16, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, jsx('path', { d: BAR_ICONS.back })),
+          jsx('span', { key: 't' }, 'Back')
+        ]),
+        jsx('h2', { key: 'h', className: 'DynamicBackgrounds-settingsHeading' }, 'Achievements')
+      ]),
+      jsx('div', { key: 'body', className: ['DynamicBackgrounds-settingsBody', constants.scrollbar?.thin].filter(Boolean).join(' ') }, ansicht.gesamt ? [
+        jsx('div', { key: 'sum', className: 'DynamicBackgrounds-settingsSection DynamicBackgrounds-trophySummary' }, [
+          jsx('span', { key: 'a' }, [jsx('strong', { key: 'n' }, ansicht.stufen), ' of ' + ansicht.stufenGesamt + ' levels reached']),
+          jsx('span', { key: 'b' }, [jsx('strong', { key: 'n' }, ansicht.erreicht), ' of ' + ansicht.gesamt + ' achievements unlocked'])
+        ]),
+        ...ansicht.gruppen.map(g => jsx('section', { key: g.bereich, className: 'DynamicBackgrounds-settingsSection' }, [
+          jsx('h3', { key: 't', className: 'DynamicBackgrounds-sectionTitle' }, g.bereich),
+          jsx('div', { key: 'g', className: 'DynamicBackgrounds-trophyGrid' }, g.karten.map(karte))
+        ]))
+      ] : [jsx('p', { key: 'leer', className: 'DynamicBackgrounds-sectionHint' }, 'Achievements are loading.')])
+    ]);
+  }
+
   function SettingsView({ categories, onBack }) {
     const [settings] = useSettings();
     const { verborgen } = usePrivacy();
     const tr = settings.transition || {};
     const sl = settings.slideshow || {};
     const adj = settings.adjustment || {};
+    const ach = settings.achievements || {};
     const filter = diashowKategorien(sl);
 
     // Esc geht einen Schritt zurueck; das Schliessen des Managers ueberspringt es, solange diese Ansicht offen ist.
@@ -6954,9 +7077,56 @@ module.exports = meta => {
                   kategorienChip(cat, cat, istPrivateKategorie(settings, cat),
                     () => settingsStore.setze(prev => mitPrivaterKategorie(prev, cat, !istPrivateKategorie(prev, cat))))))
           ])
+        ]),
+        jsx(SettingsSection, { key: 'achievements', id: 'achievements', title: 'Achievements', hint: 'Cards with levels for collecting, sorting and trying things out. They only change how things look and never lock a feature. Progress stays on this computer. Pop-ups never show images or category names.', bereich: 'achievements', settings }, [
+          jsx(SwitchRow, { key: 'on', label: 'Achievements', note: 'Off: nothing is counted, no pop-ups, no trophy page. Progress is kept.', checked: !!ach.enabled, onChange: v => schalteErfolge(v) }),
+          jsx(SwitchRow, { key: 'pop', label: 'Pop-ups', note: 'A small card appears when you reach a level. Hidden while Streamer Mode or the privacy switch is on.', checked: ach.popups !== false, disabled: !ach.enabled, onChange: v => setzeEinstellung('achievements', 'popups', v) }),
+          jsx('div', { key: 'reset', className: 'DynamicBackgrounds-row' }, [
+            jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, 'Progress'),
+            jsx(ResetErfolgeKnopf, { key: 'k', disabled: !ach.enabled })
+          ])
         ])
       ])
     ]);
+  }
+
+  /** Schaltet die Erfolge ein oder aus; ein Fehler beim Starten bleibt in der Konsole. */
+  function schalteErfolge(an) {
+    return Promise.resolve().then(() => erfolge.schalte(an)).catch(err => console.error('%c[DynamicBackgrounds] %cAchievements could not be switched:', "color:#DBDCA6;font-weight:bold", "", err));
+  }
+
+  /** Setzt den Stand der Erfolge zurueck und meldet es. */
+  function setzeErfolgeZurueck() {
+    try {
+      erfolge.zuruecksetzen();
+      UI.showToast('Achievements reset.', { type: 'success' });
+      return true;
+    } catch (err) {
+      console.error('%c[DynamicBackgrounds] %cAchievements could not be reset:', "color:#DBDCA6;font-weight:bold", "", err);
+      UI.showToast('Achievements could not be reset.', { type: 'error' });
+      return false;
+    }
+  }
+
+  /* Die Rueckfrage steckt im Knopf selbst: Discords Fenster lagen hinter dem Manager. Ohne zweiten Klick
+     nimmt er sich nach ein paar Sekunden oder beim Verlassen des Fokus zurueck. */
+  function ResetErfolgeKnopf({ disabled }) {
+    const [sicher, setSicher] = useState(false);
+    useEffect(() => {
+      if (!sicher) return undefined;
+      const t = setTimeout(() => setSicher(false), 4000);
+      return () => clearTimeout(t);
+    }, [sicher]);
+    return jsx('button', {
+      type: 'button', disabled,
+      className: 'DynamicBackgrounds-filterChip' + (sicher ? ' active' : ''),
+      onBlur: () => setSicher(false),
+      onClick: () => {
+        if (!sicher) return setSicher(true);
+        setSicher(false);
+        setzeErfolgeZurueck();
+      }
+    }, sicher ? 'Sure? Click again' : 'Reset achievements');
   }
 
   // Patching functions
@@ -7109,6 +7279,7 @@ module.exports = meta => {
     // Ein geplanter Lauf der Sicherung faellt weg; beim naechsten Start gleicht sie sich mit der Sammlung ab.
     sicherung.stopp();
     // Schreibt den Stand der Erfolge ein letztes Mal und haelt den Takt an.
+    try { erfolgePopup.stoppe(); } catch (err) { console.error(err); }
     try { erfolge.stoppe(); } catch (err) { console.error('%c[DynamicBackgrounds] %cAchievements could not stop cleanly:', "color:#DBDCA6;font-weight:bold", "", err); }
     // destroy any slideshows, mutation observer and image containers
     slideShowManager.stop();
@@ -8048,6 +8219,25 @@ module.exports = meta => {
   box-shadow: 0 4px 14px -4px var(--dbm-accent);
 }
 .DynamicBackgrounds-barBtn.primary:hover { filter: brightness(1.12); }
+/* Abzeichen am Pokal: die Summe der erreichten Stufen. */
+.DynamicBackgrounds-barBtn { position: relative; }
+.DynamicBackgrounds-barBadge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  background: var(--dbm-accent);
+  color: var(--dbm-on-accent);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
+}
 
 /* Sichtbarer Fokus fuer alle Bedienelemente der Leiste */
 .DynamicBackgrounds-barBtn:focus-visible,
@@ -8709,6 +8899,7 @@ module.exports = meta => {
    Ohne mix-blend-mode: geringe Deckkraft reicht. Beim Stapel ist es das
    ::after der obersten und der wandernden Karte und bewegt sich mit ihr. */
 .DynamicBackgrounds-imageWrapper:hover::after,
+.DynamicBackgrounds-trophyCard[data-tier]:hover::after,
 .DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackCard:is(.is-top, .is-travel)::after {
   content: '';
   position: absolute;
@@ -9247,6 +9438,91 @@ input.DynamicBackgrounds-fallbackSlider {
 .DynamicBackgrounds-filterChip:focus-visible {
   outline: 2px solid var(--dbm-accent);
   outline-offset: 2px;
+}
+.DynamicBackgrounds-filterChip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Trophaeenseite: Karten je Bereich in einem Raster. Der Rahmen kommt von der Stufe
+   (data-tier, nur auf erreichten Karten), der Glanz von der Regel der Bildkacheln. */
+.DynamicBackgrounds-trophySummary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  color: var(--dbm-text-muted);
+  font-size: 13px;
+}
+.DynamicBackgrounds-trophySummary strong {
+  color: var(--dbm-text);
+  font-size: 18px;
+  font-weight: 800;
+}
+.DynamicBackgrounds-trophyGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.DynamicBackgrounds-trophyCard {
+  --tc: var(--dbm-line);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border: 2px solid var(--tc);
+  border-radius: var(--dbm-radius-md);
+  background: var(--dbm-surface);
+  color: var(--dbm-text);
+}
+.DynamicBackgrounds-trophyCard.secret { border-style: dashed; }
+.DynamicBackgrounds-trophyCard[data-tier] { --tc: #ffd166; }
+.DynamicBackgrounds-trophyCard[data-tier="bronze"] { --tc: #cd7f32; }
+.DynamicBackgrounds-trophyCard[data-tier="silver"] { --tc: #c9d1d9; }
+.DynamicBackgrounds-trophyCard[data-tier="rainbow"] {
+  border-color: transparent;
+  background:
+    linear-gradient(var(--dbm-surface), var(--dbm-surface)) padding-box,
+    linear-gradient(115deg, #ff5e7e, #ffd166, #5eead4, #7c8cff, #ff5e7e) border-box;
+}
+.DynamicBackgrounds-trophyHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.DynamicBackgrounds-trophyName { font-size: 14px; font-weight: 800; }
+.DynamicBackgrounds-trophyTier {
+  color: var(--tc);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.DynamicBackgrounds-trophyText {
+  margin: 0;
+  color: var(--dbm-text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.DynamicBackgrounds-trophyBar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--dbm-surface-hover);
+}
+.DynamicBackgrounds-trophyFill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--dbm-accent);
+  transform-origin: 0 50%;
+}
+.DynamicBackgrounds-trophyProgress {
+  color: var(--dbm-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Einstellungsansicht im Manager: Bereiche als dunkle Karten, Regler und Kacheln
@@ -10181,6 +10457,105 @@ input.DynamicBackgrounds-numField:focus-visible {
   transition: mask-position var(--BgManager-transition-duration, 0ms) linear, transform var(--BgManager-transition-duration, 0ms) ease-in, opacity 0s linear var(--BgManager-transition-duration, 0ms);
 }
 
+
+/* POPUP DER ERFOLGE: feste Hintergrundfarbe, weil das Theme Discords Variablen durchsichtig setzt.
+   Bewegung steht nur unter data-motion; ohne das Attribut (reduzierte Bewegung) steht alles still.
+   Der Regenbogenrahmen ist ein Verlauf mit gleicher erster und letzter Farbe, der um genau eine
+   Bildbreite wandert, sodass die Schleife nahtlos ist. */
+.DynamicBackgrounds-trophyToasts {
+  position: fixed;
+  top: 44px;
+  right: 16px;
+  z-index: 10001;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  pointer-events: none;
+}
+.DynamicBackgrounds-trophyToast {
+  --tc: #ffd166;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  min-width: 230px;
+  max-width: 320px;
+  padding: 10px 18px 10px 12px;
+  overflow: hidden;
+  border: 2px solid var(--tc);
+  border-radius: 12px;
+  background: #232428;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5), 0 0 14px color-mix(in srgb, var(--tc) 35%, transparent);
+  color: #f4f5fa;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.DynamicBackgrounds-trophyToast[data-tier="bronze"] { --tc: #cd7f32; }
+.DynamicBackgrounds-trophyToast[data-tier="silver"] { --tc: #c9d1d9; }
+.DynamicBackgrounds-trophyToast[data-tier="rainbow"] {
+  border-color: transparent;
+  background:
+    linear-gradient(#232428, #232428) padding-box,
+    linear-gradient(90deg, #ff5e7e, #ffd166, #5eead4, #7c8cff, #ff5e7e) border-box;
+  background-size: 100% 100%, 200% 100%;
+  background-repeat: no-repeat, repeat-x;
+  background-origin: padding-box, border-box;
+}
+.DynamicBackgrounds-trophyToast[data-motion] { animation: DynamicBackgrounds-toastIn 320ms ease-out backwards; }
+.DynamicBackgrounds-trophyToast[data-tier="rainbow"][data-motion] {
+  animation: DynamicBackgrounds-toastIn 320ms ease-out backwards, DynamicBackgrounds-toastFlow 4s linear infinite;
+}
+.DynamicBackgrounds-trophyToast[data-leaving] {
+  opacity: 0;
+  transform: translateX(14px);
+  transition: opacity 220ms ease, transform 220ms ease;
+}
+.DynamicBackgrounds-trophyToastIcon {
+  flex: none;
+  display: inline-flex;
+  color: var(--tc);
+}
+.DynamicBackgrounds-trophyToast[data-tier="rainbow"] .DynamicBackgrounds-trophyToastIcon { color: #ffd166; }
+.DynamicBackgrounds-trophyToastText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.DynamicBackgrounds-trophyToastName {
+  font-size: 14px;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+.DynamicBackgrounds-trophyToastTier {
+  color: var(--tc);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.DynamicBackgrounds-trophyToast[data-tier="rainbow"] .DynamicBackgrounds-trophyToastTier { color: #c9d1d9; }
+/* Der Glanz laeuft einmal ueber die Karte; das Element gibt es nur mit Bewegung. */
+.DynamicBackgrounds-trophyToastShine {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(105deg, rgba(255, 255, 255, 0) 35%, rgba(255, 255, 255, 0.32) 50%, rgba(255, 255, 255, 0) 65%);
+  transform: translateX(-120%);
+  animation: DynamicBackgrounds-toastShine 900ms ease-out 350ms 1 forwards;
+}
+@keyframes DynamicBackgrounds-toastIn {
+  from { opacity: 0; transform: translateX(24px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes DynamicBackgrounds-toastShine {
+  from { transform: translateX(-120%); }
+  to { transform: translateX(120%); }
+}
+@keyframes DynamicBackgrounds-toastFlow {
+  from { background-position: 0 0, 0 0; }
+  to { background-position: 0 0, 200% 0; }
+}
 
 /* GLUT IM BILD: eine Flaeche ueber Bild und Uebergang, im Container, damit sie mit Dauereffekt
    und Parallax mitgeht. */
@@ -11782,6 +12157,77 @@ input.DynamicBackgrounds-numField:focus-visible {
     return { oeffne, schliesse, pruefe, offen: () => offen };
   }();
 
+  /* POPUP DER ERFOLGE ------------------------------------------------------------
+     Eine kleine Karte oben rechts, von Hand gebaut und am body, wie der Editor: Sie
+     soll auch erscheinen, wenn der Manager zu ist. Sie zeigt nur Name und Stufe, nie
+     ein Bild und nie einen Kategorienamen, weil sie vor Publikum aufgehen kann. Eine
+     Karte steht zur Zeit da, weitere warten. Der Hintergrund ist fest: Das Theme setzt
+     Discords Variablen auf durchsichtig, und Text darauf waere unlesbar. */
+  const erfolgePopup = function () {
+    const SICHT_MS = 5000, LUECKE_MS = 350, ABGANG_MS = 220;
+    const STUFE_TEXT = { bronze: 'Bronze', silver: 'Silver', gold: 'Gold', rainbow: 'Rainbow' };
+    const SYMBOL = '<svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="' + 'M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94.63 1.5 1.98 2.63 3.61 2.96V19H7v2h10v-2h-4v-3.1c1.63-.33 2.98-1.46 3.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z' + '"/></svg>';
+    const schlange = [];
+    let wurzel = null, karte = null, abmelden = null, schlussTimer = null, abgangTimer = null, weiterTimer = null;
+    const el = (tag, klasse, text) => { const e = document.createElement(tag); if (klasse) e.className = 'DynamicBackgrounds-' + klasse; if (text) e.textContent = text; return e; };
+    // Streamer Mode zaehlt auch dann, wenn das Verbergen privater Kategorien dafuer ausgeschaltet ist.
+    const unterdrueckt = () => constants.settings?.achievements?.popups === false || privacy.streamerAn() || privacy.verborgen();
+
+    function entferne(k) {
+      clearTimeout(schlussTimer); schlussTimer = null;
+      clearTimeout(abgangTimer); abgangTimer = null;
+      k.remove();
+      if (karte === k) karte = null;
+      if (schlange.length) weiterTimer = setTimeout(zeigeNaechste, LUECKE_MS);
+    }
+    function schliesse(k) {
+      if (k !== karte || abgangTimer) return;
+      clearTimeout(schlussTimer); schlussTimer = null;
+      if (k.getAttribute('data-motion') == null) return entferne(k);
+      k.setAttribute('data-leaving', '');
+      abgangTimer = setTimeout(() => entferne(k), ABGANG_MS);
+    }
+    function zeigeNaechste() {
+      weiterTimer = null;
+      if (karte || !schlange.length) return;
+      // Ein Grund zum Unterdruecken gilt fuer alles, was wartet.
+      if (unterdrueckt()) { schlange.length = 0; return; }
+      const eintrag = schlange.shift();
+      if (!wurzel) {
+        wurzel = el('div', 'trophyToasts');
+        wurzel.setAttribute('role', 'status');
+        document.body.appendChild(wurzel);
+      }
+      const k = el('div', 'trophyToast'), symbol = el('span', 'trophyToastIcon'), text = el('span', 'trophyToastText');
+      k.setAttribute('data-tier', eintrag.tier);
+      if (!prefersReducedMotion()) k.setAttribute('data-motion', '');
+      symbol.setAttribute('aria-hidden', 'true');
+      symbol.innerHTML = SYMBOL;
+      text.append(el('span', 'trophyToastName', eintrag.name), el('span', 'trophyToastTier', eintrag.stufe));
+      k.append(symbol, text);
+      if (!prefersReducedMotion()) k.appendChild(el('span', 'trophyToastShine'));
+      k.addEventListener('click', () => schliesse(k));
+      wurzel.appendChild(k);
+      karte = k;
+      schlussTimer = setTimeout(() => schliesse(k), SICHT_MS);
+    }
+    function beiNeu(liste, { sammel } = {}) {
+      if (!liste?.length || unterdrueckt()) return;
+      if (sammel) schlange.push({ name: liste.length + (liste.length === 1 ? ' achievement unlocked' : ' achievements unlocked'), stufe: 'From your collection', tier: 'gold' });
+      else for (const e of liste) schlange.push({ name: e.name, stufe: STUFE_TEXT[e.stufeName] || 'Unlocked', tier: STUFE_TEXT[e.stufeName] ? e.stufeName : 'gold' });
+      if (!karte && !weiterTimer) zeigeNaechste();
+    }
+    function start() { abmelden?.(); abmelden = erfolge.abonniere(beiNeu); }
+    function stoppe() {
+      abmelden?.(); abmelden = null;
+      clearTimeout(schlussTimer); clearTimeout(abgangTimer); clearTimeout(weiterTimer);
+      schlussTimer = abgangTimer = weiterTimer = null;
+      schlange.length = 0; karte = null;
+      wurzel?.remove(); wurzel = null;
+    }
+    return { start, stoppe, wurzel: () => wurzel, wartend: () => schlange.length };
+  }();
+
   /* DAS BILD WIRD ZU RAUCH ------------------------------------------------------
      Der Uebergang Smoke als Stroemung. Waehrend er gewaehlt ist, liegt eine Flaeche im
      Container, die ein Worker bemalt, und das laufende Bild steht als ImageBitmap bereit,
@@ -12785,7 +13231,8 @@ input.DynamicBackgrounds-numField:focus-visible {
         tasten.start();
         // Start Slideshow if enabled
         constants.settings.slideshow.enabled && slideShowManager.start();
-        // Erst hier: Der Bestand steht, und ein Fehler im Kern soll den Start nicht stoeren.
+        // Erst hier: Der Bestand steht, und ein Fehler im Kern soll den Start nicht stoeren. Das Popup hoert vorher zu, damit es die Sammelmeldung des ersten Starts bekommt.
+        try { erfolgePopup.start(); } catch (err) { console.error('%c[DynamicBackgrounds] %cAchievement pop-ups could not start:', "color:#DBDCA6;font-weight:bold", "", err); }
         Array.isArray(constants._cachedImages) && erfolge.starte().catch(err => console.error('%c[DynamicBackgrounds] %cAchievements could not start:', "color:#DBDCA6;font-weight:bold", "", err));
         constants.settings.overwriteCSS && themeObserver.start();
         addButton();
