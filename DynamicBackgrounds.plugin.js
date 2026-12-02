@@ -1996,7 +1996,8 @@ module.exports = meta => {
   const defaultSettings = {
     enableDrop: false,
     ember: bereinigeGlut(),
-    achievements: { enabled: true, popups: true },
+    // Auswahl der Extras: popupStyle, scheme, frame, shine, title; neutral ist der Standard, gesperrte Werte nimmt der Kern zurueck.
+    achievements: { enabled: true, popups: true, popupStyle: 'default', scheme: 'default', frame: 'none', shine: 'none', title: 'none' },
     transition: { enabled: true, duration: 1000, type: 'fade', ambient: 'none', ambientSpeed: 100, atmosphere: 'none', atmosphereStrength: ATMOSPHERE_GRENZEN.strength.standard, atmosphereSpeed: ATMOSPHERE_GRENZEN.speed.standard },
     slideshow: { enabled: false, interval: 10000, shuffle: true, favoritesOnly: false, categoryFilter: null, categoryFilters: [] },
     // Standard AUS: das Plugin bringt seine eigene Hintergrund-Ebene mit (siehe
@@ -2167,6 +2168,7 @@ module.exports = meta => {
       if (stand === alt) return alt;
       Data.save(meta.slug, 'settings', stand);
       constants.settings = stand;
+      erfolge.einstellung(alt, stand);
       // Die Kategorienliste gehoert zur Sammlung und damit in die Sicherung.
       if ((alt?.categories || []).join('\n') !== (stand?.categories || []).join('\n')) sicherung.planen();
       // Ein fehlerhafter Zuhoerer soll die anderen nicht um die Meldung bringen.
@@ -2495,69 +2497,243 @@ module.exports = meta => {
      Das Siegel erkennt Aenderungen an der Datei; wer den Plugin-Code aendert,
      umgeht es, und das Geheimnis steht im Klartext im Code.
 
-     Ausgeschaltet gibt es keinen Zustand, keinen Takt und keinen Zugriff auf
-     'achievements'; die Haken (wechsel, foto, sicherung, art) tun dann nichts.
-     Die Haken fangen jeden Fehler selbst ab, damit der Kern die Diashow, das
-     Speichern der Bilder und den Start nie stoert.
+     Ausgeschaltet gibt es keinen Takt und keinen Zaehler und kein Schreiben; die
+     Haken tun dann nichts. Gelesen wird der zuletzt gespeicherte Stand trotzdem,
+     einmal beim Start und nur mit geprueftem Siegel, damit freigeschaltete Extras
+     nutzbar bleiben (gelesen). Die Haken fangen jeden Fehler selbst ab, damit der
+     Kern die Diashow, das Speichern der Bilder und den Start nie stoert.
 
-     Schnittstelle fuer Popup, Trophaeenseite und Einstellungen: abonniere,
-     karten, zuruecksetzen, schalte. */
+     Belohnungen und Pokal-Level werden bei jeder Abfrage aus den erreichten Stufen
+     im Stand abgeleitet. Es gibt keine eigene Liste freigeschalteter Dinge.
+
+     Schnittstelle fuer Popup, Trophaeenseite und Einstellungen: abonniere, karten,
+     belohnungen, istFrei, level, titel, zuruecksetzen, schalte, pruefung. */
   const erfolge = function () {
     const SCHLUESSEL = 'achievements';
-    const FORMAT = 1;
+    const FORMAT = 2;                     // 1 war das Grundgeruest; sein Siegel gilt weiter, die neuen Felder fangen bei null an
     const GEHEIMNIS = 'DynamicBackgrounds.achievements.v1.7f3c0b9e5a21';
     const TAKT_MS = 60000;
     const TAKT_MAX_MS = 70000;            // ein Takt zaehlt hoechstens die echte Zeit, gekappt knapp ueber dem Takt
     const SCHREIBEN_MS = 30000;
     const WECHSEL_MIN_MS = 900;           // die Diashow wechselt fruehestens nach 1000 ms
     const GLEICHES_BILD_H = 24;
+    const FENSTER_MS = 60000;
     const STUFEN = ['bronze', 'silver', 'gold', 'rainbow'];
-    const ARTEN = { transition: transitionTypes, ambient: ambientTypes, atmosphere: atmosphereTypes };
+    const STUFE_TEXT = { bronze: 'Bronze', silver: 'Silver', gold: 'Gold', rainbow: 'Rainbow' };
+    const PUNKTE = [1, 2, 3, 5], PUNKTE_EINMALIG = 3;
+    const schwelle = n => 5 * n * (n + 1) / 2;
+    /* Die Arten, die Anteile und Artenkarten zaehlen, stehen fest: Ein neuer Effekt soll den Anteil
+       bestehender Karten nicht nachtraeglich senken und bekommt keine Karte von selbst. */
+    const FEST = {
+      transition: ['fade', 'slide', 'slideup', 'zoom', 'zoomout', 'blur', 'spin', 'curtain', 'wipe', 'iris', 'heart', 'smoke'],
+      ambient: ['kenburns', 'drift', 'pulse', 'grain', 'scanlines', 'glitch'],
+      atmosphere: ['smoke', 'glitter', 'snow', 'blossoms'],
+      hover: ['shuffle', 'fan', 'peek', 'spotlight', 'hop', 'jelly']
+    };
     const ART_ZU_GRUPPE = { type: 'transition', ambient: 'ambient', atmosphere: 'atmosphere' };
-    const artenListe = g => Object.keys(ARTEN[g]).filter(k => k !== 'none');
-    const anteil = g => s => s.arten[g].length * 100 / artenListe(g).length;
+    const anteil = g => s => s.arten[g].length * 100 / FEST[g].length;
     const bilder = () => Array.isArray(constants._cachedImages) ? constants._cachedImages.length : 0;
     const kategorien = () => Array.isArray(constants.settings?.categories) ? constants.settings.categories.length : 0;
+    const liste = () => Array.isArray(constants._cachedImages) ? constants._cachedImages : [];
+    const proKategorie = () => { const m = new Map(); for (const e of liste()) { const c = e.category || FALLBACK_CATEGORY; m.set(c, (m.get(c) || 0) + 1); } return [...m.values()]; };
+    const stunden = feld => s => s.z[feld] / 3600;
+
+    /* Ereigniszaehler und ihr Mindestabstand in ms: Was schneller kommt, als ein Mensch es tun kann, zaehlt nicht. */
+    const EREIGNIS_MIN = {
+      besuch: 2000, einstellungen: 1000, pokal: 1000, viewer: 1000, chat: 1000, paste: 500, drop: 150, zip: 100,
+      geloescht: 300, umsortiert: 500, verschoben: 500, weiter: 300, zoom: 1000, streamer: 5000, halten: 500,
+      export: 2000, restore: 2000, auto: 1000, regler: 1000, rahmen: 1000, verbergen: 400, typ: 300
+    };
+    const FLAGGEN = ['gefiltert', 'sprint', 'antwort', 'traege', 'flink', 'herz', 'unentschlossen', 'schichten', 'gruselig', 'gemuetlich', 'satt', 'traum', 'dunkel',
+      'belichtet', 'szenisch', 'rauchshow', 'privat', 'guckguck', 'tasten', 'konami', 'wochenende', 'frueh', 'neujahr', 'fest', 'freitag', 'schalt'];
+    const ZAEHLER = ['wechsel', 'laufSek', 'foto', 'nacht', 'sicher', 'zufall', 'favwechsel', 'geduldSek', 'sternSek', 'sturmSek', 'parallaxSek', 'noirSek', 'dunstSek',
+      ...Object.keys(EREIGNIS_MIN), ...FLAGGEN,
+      ...FEST.transition.map(a => 'ta_' + a), ...FEST.ambient.map(a => 'am_' + a), ...FEST.atmosphere.map(a => 'at_' + a)];
 
     /* wert in der Einheit der Anzeige, schwellen in derselben Einheit; einmalige Karten haben eine Schwelle.
-       Der Anteil wird als Prozent gerechnet: ganzzahlig durch ganzzahlig ist an den Schwellen exakt. */
+       Der Anteil wird als Prozent gerechnet: ganzzahlig durch ganzzahlig ist an den Schwellen exakt.
+       Die Reihenfolge ist die der Seite: je Bereich erst die offenen, dann die geheimen Karten. */
+    const K = (id, name, bereich, einheit, schwellen, text, wert, extra) => ({ id, name, bereich, einheit, schwellen, text, wert, ...extra });
+    const GEHEIM = hinweis => ({ geheim: true, hinweis });
+    const ARTEN_KARTEN = {
+      transition: FEST.transition.map(a => K('fan-transition-' + a, transitionTypes[a] + ' fan', 'Transitions', 'count', [25, 100, 500, 2000], 'Background changes with the ' + transitionTypes[a] + ' transition', s => s.z['ta_' + a])),
+      ambient: FEST.ambient.map(a => K('fan-ambient-' + a, ambientTypes[a] + ' devotee', 'Motion and atmosphere', 'hours', [1, 10, 50, 200], 'Hours with the ' + ambientTypes[a] + ' ambient effect', stunden('am_' + a))),
+      atmosphere: FEST.atmosphere.map(a => K('fan-atmosphere-' + a, atmosphereTypes[a] + ' watcher', 'Motion and atmosphere', 'hours', [1, 10, 50, 200], 'Hours with the ' + atmosphereTypes[a] + ' atmosphere', stunden('at_' + a)))
+    };
     const KATALOG = [
-      { id: 'collector', name: 'Collector', text: 'Images in your collection', bereich: 'Collection', einheit: 'count', schwellen: [10, 50, 250, 1000], wert: () => bilder() },
-      { id: 'curator', name: 'Curator', text: 'Categories in your collection', bereich: 'Collection', einheit: 'count', schwellen: [3, 10, 25, 50], wert: () => kategorien() },
-      { id: 'slideshow', name: 'Slideshow', text: 'Background changes', bereich: 'Slideshow', einheit: 'count', schwellen: [100, 1000, 10000, 50000], wert: s => s.z.wechsel },
-      { id: 'longrun', name: 'Long run', text: 'Hours of slideshow with Discord in view', bereich: 'Slideshow', einheit: 'hours', schwellen: [10, 100, 500, 2000], wert: s => s.z.laufSek / 3600 },
-      { id: 'transitions', name: 'Transitions', text: 'Share of transition types you have tried', bereich: 'Effects', einheit: 'percent', schwellen: [25, 50, 75, 100], wert: anteil('transition') },
-      { id: 'atmospheres', name: 'Atmospheres', text: 'Share of atmospheres you have tried', bereich: 'Effects', einheit: 'percent', schwellen: [25, 50, 75, 100], wert: anteil('atmosphere') },
-      { id: 'motion', name: 'Motion', text: 'Share of ambient effects you have tried', bereich: 'Effects', einheit: 'percent', schwellen: [25, 50, 75, 100], wert: anteil('ambient') },
-      { id: 'photographer', name: 'Photographer', text: 'Times you entered Photo Mode', bereich: 'Photo Mode', einheit: 'count', schwellen: [1, 10, 50, 200], wert: s => s.z.foto },
-      { id: 'smoke', name: 'Smoke signals', text: 'Ember and smoke figures placed across your images', bereich: 'Ember', einheit: 'count', schwellen: [1, 10, 50, 200], wert: () => glutDaten.figuren() },
-      { id: 'safe', name: 'Safe and sound', text: 'Export, import, restore or back up your collection', bereich: 'Backup', einheit: 'count', schwellen: [1], wert: s => s.z.sicher },
-      { id: 'regular', name: 'Regular', text: 'Days you used the plugin, not in a row', bereich: 'Usage', einheit: 'count', schwellen: [7, 30, 100, 365], wert: s => s.tage.n },
-      { id: 'steadfast', name: 'Steadfast', text: 'Keep one image on screen for 24 hours', bereich: 'Slideshow', einheit: 'hours', schwellen: [GLEICHES_BILD_H], geheim: true, wert: s => s.bildSek / 3600 },
-      { id: 'nightowl', name: 'Night owl', text: 'Change the background between 3 and 4 in the morning', bereich: 'Slideshow', einheit: 'count', schwellen: [1], geheim: true, wert: s => s.z.nacht }
+      // Collection
+      K('collector', 'Collector', 'Collection', 'count', [10, 50, 250, 1000], 'Images in your collection', () => bilder()),
+      K('curator', 'Curator', 'Collection', 'count', [3, 10, 25, 50], 'Categories in your collection', () => kategorien()),
+      K('favorites', 'Favorite finder', 'Collection', 'count', [1, 10, 50, 200], 'Images marked as favorite', () => liste().filter(e => e.favorite).length),
+      K('gifs', 'GIF fan', 'Collection', 'count', [1, 10, 50], 'GIF images in your collection', () => liste().filter(e => e.ext === 'gif' || e.image?.type === 'image/gif').length),
+      K('hoard', 'Hoard', 'Collection', 'count', [25, 100, 250, 500], 'Images in your largest category', () => Math.max(0, ...proKategorie())),
+      K('spread', 'Well spread', 'Collection', 'count', [3, 8, 15, 30], 'Categories with at least 10 images', () => proKategorie().filter(n => n >= 10).length),
+      K('dropper', 'Dropper', 'Collection', 'count', [1, 25, 100, 500], 'Images added by drag and drop', s => s.z.drop),
+      K('chatpicker', 'Chat picker', 'Collection', 'count', [1, 10, 50, 200], 'Images taken over from a chat', s => s.z.chat),
+      K('paster', 'Paster', 'Collection', 'count', [1], 'Add an image by pasting it', s => s.z.paste),
+      K('importer', 'Importer', 'Collection', 'count', [10, 100, 500], 'Images imported from a ZIP file', s => s.z.zip),
+      K('tidy', 'Tidy', 'Collection', 'count', [10, 50, 200], 'Images deleted', s => s.z.geloescht),
+      K('arranger', 'Arranger', 'Collection', 'count', [10, 100, 500], 'Images moved to a new place in the order', s => s.z.umsortiert),
+      K('mover', 'Mover', 'Collection', 'count', [10, 100, 500], 'Images moved to another category', s => s.z.verschoben),
+      // Slideshow
+      K('slideshow', 'Slideshow', 'Slideshow', 'count', [100, 1000, 10000, 50000], 'Background changes', s => s.z.wechsel),
+      K('longrun', 'Long run', 'Slideshow', 'hours', [10, 100, 500, 2000], 'Hours of slideshow with Discord in view', stunden('laufSek')),
+      K('shuffler', 'Shuffler', 'Slideshow', 'count', [500, 5000, 25000], 'Background changes with Shuffle on', s => s.z.zufall),
+      K('favfan', 'Favorite fan', 'Slideshow', 'count', [100, 1000, 10000], 'Background changes with Favorites only on', s => s.z.favwechsel),
+      K('filtered', 'Filtered', 'Slideshow', 'count', [1], 'Limit the slideshow to chosen categories', s => s.z.gefiltert),
+      K('skipper', 'Skipper', 'Slideshow', 'count', [10, 100, 1000], 'Times you used "Next background"', s => s.z.weiter),
+      K('sprinter', 'Sprinter', 'Slideshow', 'count', [1], 'Set the slideshow interval to its minimum', s => s.z.sprint),
+      K('snail', 'Snail', 'Slideshow', 'hours', [24], 'Hours of slideshow at the longest interval', stunden('geduldSek')),
+      K('tour', 'World tour', 'Slideshow', 'percent', [25, 50, 75, 100], 'Share of your categories that showed an image', s => { const n = kategorien(); return n ? s.kat.filter(c => constants.settings.categories.includes(c)).length * 100 / n : 0; }),
+      K('steadfast', 'Steadfast', 'Slideshow', 'hours', [GLEICHES_BILD_H], 'Keep one image on screen for 24 hours', s => s.bildSek / 3600, GEHEIM('Some views are worth keeping for a whole day.')),
+      K('nightowl', 'Night owl', 'Slideshow', 'count', [1], 'Change the background between 3 and 4 in the morning', s => s.z.nacht, GEHEIM('Some pictures only change while the world sleeps.')),
+      K('binge', 'Binge', 'Slideshow', 'count', [1000], 'Change the background 1000 times in one day', s => s.tage.wMax, GEHEIM('A very long day for a single slideshow.')),
+      K('answer', 'The answer', 'Slideshow', 'count', [1], 'Set the slideshow interval to 42 seconds', s => s.z.antwort, GEHEIM('The answer to everything, measured in seconds.')),
+      // Transitions
+      K('transitions', 'Transitions', 'Transitions', 'percent', [25, 50, 75, 100], 'Share of transition types you have tried', anteil('transition')),
+      ...ARTEN_KARTEN.transition,
+      K('slowmo', 'Slow motion', 'Transitions', 'count', [1], 'Set the transition duration to its maximum', s => s.z.traege),
+      K('snappy', 'Snappy', 'Transitions', 'count', [1], 'Set the transition duration to zero', s => s.z.flink),
+      K('sweetheart', 'Sweetheart', 'Transitions', 'count', [1], 'Change the background with the Heart transition on February 14', s => s.z.herz, GEHEIM('Love is in the air, but only for one day a year.')),
+      K('indecisive', 'Indecisive', 'Transitions', 'count', [1], 'Change the transition type ten times within a minute', s => s.z.unentschlossen, GEHEIM('So many looks, so little time.')),
+      // Motion and atmosphere
+      K('motion', 'Motion', 'Motion and atmosphere', 'percent', [25, 50, 75, 100], 'Share of ambient effects you have tried', anteil('ambient')),
+      K('atmospheres', 'Atmospheres', 'Motion and atmosphere', 'percent', [25, 50, 75, 100], 'Share of atmospheres you have tried', anteil('atmosphere')),
+      ...ARTEN_KARTEN.ambient,
+      ...ARTEN_KARTEN.atmosphere,
+      K('stargazer', 'Stargazer', 'Motion and atmosphere', 'hours', [10, 100, 500], 'Hours with any atmosphere running', stunden('sternSek')),
+      K('storm', 'Storm', 'Motion and atmosphere', 'hours', [1], 'Run an atmosphere at full strength for an hour', stunden('sturmSek')),
+      K('parallax', 'Parallax', 'Motion and atmosphere', 'hours', [1, 10, 100], 'Hours with Parallax on', stunden('parallaxSek')),
+      K('layered', 'Layered', 'Motion and atmosphere', 'count', [1], 'Run an atmosphere, an ambient effect and Parallax together', s => s.z.schichten),
+      K('spooky', 'Spooky', 'Motion and atmosphere', 'count', [1], 'Run the Smoke atmosphere on October 31', s => s.z.gruselig, GEHEIM('Something stirs on the last night of the tenth month.')),
+      K('cozy', 'Cozy', 'Motion and atmosphere', 'count', [1], 'Run the Snow atmosphere in December', s => s.z.gemuetlich, GEHEIM('When the year turns cold, let something fall.')),
+      // Look
+      K('noir', 'Noir', 'Look', 'hours', [1], 'Run full grayscale for an hour', stunden('noirSek')),
+      K('vivid', 'Vivid', 'Look', 'count', [1], 'Set saturation to its maximum', s => s.z.satt),
+      K('dreamy', 'Dreamy', 'Look', 'count', [1], 'Set the blur to 50 or more', s => s.z.traum),
+      K('dimmed', 'Dimmed', 'Look', 'count', [1], 'Set the dimming to 80 percent or more', s => s.z.dunkel),
+      K('tinkerer', 'Tinkerer', 'Look', 'count', [10, 100, 500], 'Times you moved an image slider', s => s.z.regler),
+      K('framer', 'Framer', 'Look', 'count', [10, 100], 'Times you moved the image position', s => s.z.rahmen),
+      K('hovers', 'Hover hero', 'Look', 'percent', [25, 50, 75, 100], 'Share of hover effects you have tried', anteil('hover')),
+      // Photo mode
+      K('photographer', 'Photographer', 'Photo mode', 'count', [1, 10, 50, 200], 'Times you entered Photo Mode', s => s.z.foto),
+      K('holder', 'Holder', 'Photo mode', 'count', [10, 100], 'Times you entered Photo Mode with the hold key', s => s.z.halten),
+      K('exposure', 'Long exposure', 'Photo mode', 'count', [1], 'Stay in Photo Mode for five minutes in a row', s => s.z.belichtet),
+      K('scenic', 'Scenic', 'Photo mode', 'count', [1], 'Enter Photo Mode while an atmosphere runs', s => s.z.szenisch),
+      // Ember and smoke
+      K('smoke', 'Smoke signals', 'Ember and smoke', 'count', [1, 10, 50, 200], 'Ember and smoke figures placed across your images', () => glutDaten.figuren()),
+      K('exhaler', 'Exhaler', 'Ember and smoke', 'count', [1, 10, 50], 'Exhaling mouths placed across your images', () => glutDaten.zahlen().mund),
+      K('blower', 'Blower', 'Ember and smoke', 'count', [1, 10, 25], 'Images set to Blow out', () => glutDaten.zahlen().blow),
+      K('choir', 'Choir', 'Ember and smoke', 'count', [3], 'Three or more figures exhaling in sync in one image', () => glutDaten.zahlen().chor),
+      K('crowd', 'Crowd', 'Ember and smoke', 'count', [8], 'Put eight figures into one image', () => glutDaten.zahlen().dichte),
+      K('painter', 'Painter', 'Ember and smoke', 'count', [1], 'Use your own smoke color', () => glutDaten.zahlen().eigen || constants.settings?.ember?.color === 'custom' ? 1 : 0),
+      K('zoomer', 'Zoomer', 'Ember and smoke', 'count', [1], 'Zoom the ember editor to 400 percent or more', s => s.z.zoom),
+      K('smoky', 'Smoky', 'Ember and smoke', 'count', [1, 10, 50, 100], 'Images with ember and smoke', () => glutDaten.zahlen().bilder),
+      K('haze', 'Haze', 'Ember and smoke', 'hours', [1, 10, 100], 'Hours with an image that has ember and smoke', stunden('dunstSek')),
+      K('smokeshow', 'Smoke show', 'Ember and smoke', 'count', [1], 'Smoke transition, Smoke atmosphere and an image with ember at once', s => s.z.rauchshow, GEHEIM('Three kinds of smoke in one picture.')),
+      // Privacy and safety
+      K('private', 'Private', 'Privacy and safety', 'count', [1], 'Make a category private', s => s.z.privat),
+      K('hider', 'Hider', 'Privacy and safety', 'count', [10, 100], 'Times you used the Privacy Switch', s => s.z.verbergen),
+      K('streamer', 'Streamer', 'Privacy and safety', 'count', [1], 'Have private categories hidden automatically by Streamer Mode', s => s.z.streamer),
+      K('safe', 'Safe and sound', 'Privacy and safety', 'count', [1], 'Export, import, restore or back up your collection', s => s.z.sicher),
+      K('exporter', 'Exporter', 'Privacy and safety', 'count', [1, 5, 25], 'Exports of your collection', s => s.z.export),
+      K('restorer', 'Restorer', 'Privacy and safety', 'count', [1], 'Restore a backup', s => s.z.restore),
+      K('backups', 'Backup keeper', 'Privacy and safety', 'count', [10, 100, 500], 'Automatic backups made', s => s.z.auto),
+      K('keys', 'Key binder', 'Privacy and safety', 'count', [1], 'Set your own key for Photo Mode or the Privacy Switch', s => s.z.tasten),
+      K('peekaboo', 'Peekaboo', 'Privacy and safety', 'count', [1], 'Use the Privacy Switch 20 times within a minute', s => s.z.guckguck, GEHEIM('Now you see it, now you do not.')),
+      // Manager
+      K('visitor', 'Visitor', 'Manager', 'count', [10, 100, 1000], 'Times you opened the manager', s => s.z.besuch),
+      K('settings', 'Settings explorer', 'Manager', 'count', [1], 'Visit the settings page', s => s.z.einstellungen),
+      K('viewer', 'Viewer', 'Manager', 'count', [1], 'Open an image in Discord\'s image viewer', s => s.z.viewer),
+      K('trophyhunter', 'Trophy hunter', 'Manager', 'count', [1], 'Open the trophy page', s => s.z.pokal),
+      K('konami', 'Old school', 'Manager', 'count', [1], 'Enter the Konami code in the manager', s => s.z.konami, GEHEIM('An old arcade cheat, a manager that listens.')),
+      // Time
+      K('regular', 'Regular', 'Time', 'count', [7, 30, 100, 365], 'Days you used the plugin, not in a row', s => s.tage.n),
+      K('streak', 'Streak', 'Time', 'count', [3, 7, 30, 100], 'Days in a row you used the plugin', s => s.tage.beste),
+      K('anniversary', 'Anniversary', 'Time', 'count', [1], 'Use the plugin for a year', s => s.tage.erster && tagVon(Date.now()) >= (Number(s.tage.erster.slice(0, 4)) + 1) + s.tage.erster.slice(4) ? 1 : 0),
+      K('weekender', 'Weekender', 'Time', 'count', [1], 'Use the plugin on a Saturday and the Sunday after', s => s.z.wochenende),
+      K('earlybird', 'Early bird', 'Time', 'count', [1], 'Change the background between 5 and 7 in the morning', s => s.z.frueh),
+      K('seasons', 'Seasons', 'Time', 'percent', [25, 50, 75, 100], 'Share of the months of the year you used the plugin', s => s.mon.length * 100 / 12),
+      K('newyear', 'New year', 'Time', 'count', [1], 'Change the background in the first minute of the year', s => s.z.neujahr, GEHEIM('Be there when the clock starts over.')),
+      K('festive', 'Festive', 'Time', 'count', [1], 'Use the plugin between December 24 and 26', s => s.z.fest, GEHEIM('Three days in winter, and you still stopped by.')),
+      K('friday13', 'Friday the 13th', 'Time', 'count', [1], 'Use the plugin on a Friday the 13th', s => s.z.freitag, GEHEIM('Superstition has a weekday and a number.')),
+      K('leap', 'Leap', 'Time', 'count', [1], 'Use the plugin on February 29', s => s.z.schalt, GEHEIM('It waits for a day that rarely comes.')),
+      // Meta
+      /* Mit allen Karten sind 719 Punkte moeglich, also hoechstens Level 16; die Schwellen liegen darunter. */
+      K('level', 'Trophy level', 'Meta', 'count', [3, 6, 10, 14], 'Your trophy level', s => levelVon(s)),
+      K('platinum', 'Platinum', 'Meta', 'count', [1], 'Reach Gold on every visible card', s => platin(s) ? 1 : 0)
     ];
+    const KARTE = Object.fromEntries(KATALOG.map(k => [k.id, k]));
     const stufeName = (k, s) => k.schwellen.length === 1 ? 'gold' : STUFEN[s - 1];
+    // Ab dieser Stufe zaehlt eine Karte als Gold: einmalige sind es mit der einen, die anderen mit der dritten.
+    const goldStufe = k => k.schwellen.length === 1 ? 1 : 3;
+    const kartenPunkte = (k, st) => k.schwellen.length === 1 ? (st ? PUNKTE_EINMALIG : 0) : PUNKTE.slice(0, st).reduce((a, b) => a + b, 0);
+    const punkteVon = s => KATALOG.reduce((n, k) => n + kartenPunkte(k, s.stufen[k.id]?.s || 0), 0);
+    function levelVon(s) { const p = punkteVon(s); let n = 0; while (schwelle(n + 1) <= p) n++; return n; }
+    function platin(s) { return KATALOG.every(k => k.geheim || k.id === 'platinum' || (s.stufen[k.id]?.s || 0) >= Math.min(3, k.schwellen.length)); }
 
-    let stand = null, startet = false, epoche = 0;
+    /* Belohnungen: Bedingung ist eine Karte mit Mindeststufe oder ein Pokal-Level. feld ist die Einstellung, in der
+       das Extra gewaehlt wird (null: noch keine), standard der neutrale Wert, auf den sie zurueckfaellt. */
+    const B = (id, art, name, wert, bedingung, feld, standard) => ({ id, art, name, wert, ...bedingung, feld, standard });
+    const BELOHNUNGEN = [
+      B('atmosphere-fireflies', 'atmosphere', 'Fireflies', 'fireflies', { karte: 'nightowl', stufe: 1 }, ['transition', 'atmosphere'], 'none'),
+      B('atmosphere-hearts', 'atmosphere', 'Hearts', 'hearts', { karte: 'sweetheart', stufe: 1 }, ['transition', 'atmosphere'], 'none'),
+      B('atmosphere-shootingstars', 'atmosphere', 'Shooting stars', 'shootingstars', { karte: 'stargazer', stufe: 3 }, ['transition', 'atmosphere'], 'none'),
+      B('atmosphere-rain', 'atmosphere', 'Rain on glass', 'rain', { level: 6 }, ['transition', 'atmosphere'], 'none'),
+      B('transition-pixel', 'transition', 'Pixel dissolve', 'pixel', { karte: 'slideshow', stufe: 3 }, ['transition', 'type'], 'fade'),
+      B('transition-shatter', 'transition', 'Shatter', 'shatter', { level: 8 }, ['transition', 'type'], 'fade'),
+      B('transition-ink', 'transition', 'Ink', 'ink', { karte: 'transitions', stufe: 4 }, ['transition', 'type'], 'fade'),
+      B('ambient-sway', 'ambient', 'Sway', 'sway', { karte: 'motion', stufe: 3 }, ['transition', 'ambient'], 'none'),
+      B('ambient-dream', 'ambient', 'Dream', 'dream', { level: 10 }, ['transition', 'ambient'], 'none'),
+      B('frame-golden', 'frame', 'Golden frame', 'golden', { karte: 'collector', stufe: 3 }, ['achievements', 'frame'], 'none'),
+      B('frame-rainbow', 'frame', 'Rainbow frame', 'rainbow', { karte: 'collector', stufe: 4 }, ['achievements', 'frame'], 'none'),
+      B('frame-neon', 'frame', 'Neon frame', 'neon', { level: 4 }, ['achievements', 'frame'], 'none'),
+      B('shine-glitter', 'shine', 'Glitter shine', 'glitter', { karte: 'favorites', stufe: 3 }, ['achievements', 'shine'], 'none'),
+      B('shine-aurora', 'shine', 'Aurora shine', 'aurora', { level: 12 }, ['achievements', 'shine'], 'none'),
+      B('scheme-midnight', 'scheme', 'Midnight', 'midnight', { karte: 'longrun', stufe: 2 }, ['achievements', 'scheme'], 'default'),
+      B('scheme-sakura', 'scheme', 'Sakura', 'sakura', { karte: 'fan-atmosphere-blossoms', stufe: 3 }, ['achievements', 'scheme'], 'default'),
+      B('scheme-neon', 'scheme', 'Neon', 'neon', { level: 15 }, ['achievements', 'scheme'], 'default'),
+      B('title', 'title', 'Titles', null, { titel: true }, ['achievements', 'title'], 'none'),
+      B('ember-sparks', 'ember', 'Sparks', 'sparks', { karte: 'smoke', stufe: 2 }, null, null),
+      B('ember-rings', 'ember', 'Smoke rings', 'rings', { karte: 'blower', stufe: 3 }, null, null),
+      B('ember-rainbow', 'ember', 'Rainbow smoke', 'rainbow', { level: 9 }, ['ember', 'color'], 'natural'),
+      B('ember-galaxy', 'ember', 'Galaxy smoke', 'galaxy', { karte: 'smokeshow', stufe: 1 }, ['ember', 'color'], 'natural'),
+      B('popup-holo', 'popup', 'Holo', 'holo', { level: 3 }, ['achievements', 'popupStyle'], 'default'),
+      B('popup-neon', 'popup', 'Neon', 'neon', { level: 7 }, ['achievements', 'popupStyle'], 'default'),
+      B('popup-retro', 'popup', 'Retro', 'retro', { karte: 'konami', stufe: 1 }, ['achievements', 'popupStyle'], 'default'),
+      B('popup-minimal', 'popup', 'Minimal', 'minimal', { frei: true }, ['achievements', 'popupStyle'], 'default')
+    ];
+
+    let stand = null, gelesen = null, startet = false, epoche = 0;
     let taktTimer = null, schreibTimer = null, schmutzig = false, kette = Promise.resolve();
-    let letzterTakt = 0, letzterWechsel = -Infinity;
+    let letzterTakt = 0, letzterWechsel = -Infinity, fotoSeit = null;
+    let managerOffen = false, konamiAc = null, konamiPos = 0;
+    const letzte = {}, fenster = { verbergen: [], typ: [] };
     const hoerer = new Set();
+    /* Die Quelle aller Ableitungen: der laufende Stand, ausgeschaltet der zuletzt gelesene. */
+    const rohStand = () => stand || gelesen;
 
+    const nullen = () => Object.fromEntries(ZAEHLER.map(n => [n, 0]));
     const frisch = () => ({
       v: FORMAT, iid: [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join(''),
-      z: { wechsel: 0, laufSek: 0, foto: 0, nacht: 0, sicher: 0 },
-      arten: { transition: [], ambient: [], atmosphere: [] },
-      tage: { n: 0, zuletzt: '' }, bildSek: 0, stufen: {}
+      z: nullen(),
+      arten: { transition: [], ambient: [], atmosphere: [], hover: [] },
+      tage: { n: 0, zuletzt: '', serie: 0, beste: 0, erster: '', sa: '', so: '', wTag: '', wN: 0, wMax: 0 },
+      mon: [], kat: [], bildSek: 0, stufen: {}
     });
-    /** Liest einen geprueften Stand streng nach dem Aufbau von frisch(); was nicht passt, wird zu null oder faellt weg. */
+    /** Liest einen geprueften Stand streng nach dem Aufbau von frisch(); was nicht passt, wird zu null oder faellt weg. Das Grundgeruest (Format 1) gilt weiter. */
     function bereinige(r) {
-      if (!r || typeof r !== 'object' || r.v !== FORMAT || typeof r.iid !== 'string' || !/^[0-9a-f]{32}$/.test(r.iid)) return null;
+      if (!r || typeof r !== 'object' || (r.v !== 1 && r.v !== FORMAT) || typeof r.iid !== 'string' || !/^[0-9a-f]{32}$/.test(r.iid)) return null;
       const zahl = x => Number.isFinite(x) && x >= 0 ? x : 0;
+      const tag = x => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x) ? x : '';
       const s = frisch();
       s.iid = r.iid;
       for (const k of Object.keys(s.z)) s.z[k] = zahl(r.z?.[k]);
-      for (const g of Object.keys(ARTEN)) { const l = Array.isArray(r.arten?.[g]) ? r.arten[g] : []; s.arten[g] = artenListe(g).filter(k => l.includes(k)); }
-      s.tage = { n: zahl(r.tage?.n), zuletzt: typeof r.tage?.zuletzt === 'string' ? r.tage.zuletzt : '' };
+      for (const g of Object.keys(FEST)) { const l = Array.isArray(r.arten?.[g]) ? r.arten[g] : []; s.arten[g] = FEST[g].filter(k => l.includes(k)); }
+      const t = r.tage || {};
+      s.tage = { n: zahl(t.n), zuletzt: tag(t.zuletzt), serie: zahl(t.serie), beste: zahl(t.beste), erster: tag(t.erster), sa: tag(t.sa), so: tag(t.so), wTag: tag(t.wTag), wN: zahl(t.wN), wMax: zahl(t.wMax) };
+      s.mon = (Array.isArray(r.mon) ? r.mon : []).filter((m, i, a) => Number.isInteger(m) && m >= 1 && m <= 12 && a.indexOf(m) === i);
+      s.kat = (Array.isArray(r.kat) ? r.kat : []).filter((c, i, a) => typeof c === 'string' && c.length <= 200 && a.indexOf(c) === i).slice(0, 300);
       s.bildSek = zahl(r.bildSek);
       for (const k of KATALOG) { const e = r.stufen?.[k.id]; if (e && Number.isInteger(e.s) && e.s > 0) s.stufen[k.id] = { s: Math.min(e.s, k.schwellen.length), t: zahl(e.t) }; }
       return s;
@@ -2588,46 +2764,118 @@ module.exports = meta => {
       return kette;
     }
 
-    function tagVon(ms) {
-      const d = new Date(ms);
-      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    const zweistellig = n => String(n).padStart(2, '0');
+    const tagVon = ms => { const d = new Date(ms); return d.getFullYear() + '-' + zweistellig(d.getMonth() + 1) + '-' + zweistellig(d.getDate()); };
+    // Mittags gerechnet, damit eine Zeitumstellung den Tag nicht verschiebt.
+    const tagPlus = (t, n) => { const [y, m, d] = t.split('-').map(Number); return tagVon(new Date(y, m - 1, d + n, 12).getTime()); };
+    // Ein Zaehler, der einmal etwas erlebt hat, bleibt auf eins.
+    const setze = feld => { if (stand && !stand.z[feld]) { stand.z[feld] = 1; markiere(); } };
+    /** Zaehlt ein Ereignis, wenn seit dem letzten gezaehlten der Mindestabstand vergangen ist. @returns {boolean} ob es gezaehlt wurde */
+    function zaehleEreignis(name) {
+      const jetzt = Date.now(), abstand = jetzt - (letzte[name] ?? -Infinity);
+      if (abstand < 0) { letzte[name] = jetzt; return false; }
+      if (abstand < EREIGNIS_MIN[name]) return false;
+      letzte[name] = jetzt;
+      stand.z[name]++;
+      markiere();
+      return true;
     }
-    // Nur ein Tag nach dem letzten gezaehlten zaehlt; eine zurueckgestellte Uhr bringt nichts doppelt.
-    function zaehleTag(jetzt) {
-      const t = tagVon(jetzt);
-      if (t > stand.tage.zuletzt) { stand.tage = { n: stand.tage.n + 1, zuletzt: t }; markiere(); }
+    // Wie oft innerhalb einer Minute: nur gezaehlte Ereignisse kommen hierher, und eine zurueckgestellte Uhr leert die Liste.
+    function haeuftSich(l, jetzt, anzahl) {
+      if (l.length && jetzt < l[l.length - 1]) l.length = 0;
+      l.push(jetzt);
+      while (l.length && jetzt - l[0] > FENSTER_MS) l.shift();
+      return l.length >= anzahl;
     }
 
-    const beschreibe = (k, s) => ({ id: k.id, name: k.name, bereich: k.bereich, stufe: s, stufeName: stufeName(k, s) });
-    function melde(liste, sammel) {
-      hoerer.forEach(fn => { try { fn(liste, { sammel }); } catch (err) { console.error(err); } });
+    // Nur ein Tag nach dem letzten gezaehlten zaehlt; eine zurueckgestellte Uhr bringt nichts doppelt.
+    function zaehleTag(jetzt) {
+      const t = tagVon(jetzt), g = stand.tage;
+      if (!(t > g.zuletzt)) return;
+      const d = new Date(jetzt), serie = g.zuletzt && tagPlus(g.zuletzt, 1) === t ? g.serie + 1 : 1;
+      stand.tage = { ...g, n: g.n + 1, zuletzt: t, serie, beste: Math.max(g.beste, serie), erster: g.erster || t, sa: d.getDay() === 6 ? t : g.sa, so: d.getDay() === 0 ? t : g.so };
+      if (!stand.mon.includes(d.getMonth() + 1)) stand.mon.push(d.getMonth() + 1);
+      if (stand.tage.sa && stand.tage.so === tagPlus(stand.tage.sa, 1)) setze('wochenende');
+      if (d.getMonth() === 11 && d.getDate() >= 24 && d.getDate() <= 26) setze('fest');
+      if (d.getDay() === 5 && d.getDate() === 13) setze('freitag');
+      if (d.getMonth() === 1 && d.getDate() === 29) setze('schalt');
+      markiere();
     }
-    /** Vergleicht jede Karte mit der gespeicherten Stufe und merkt neu erreichte. @returns {object[]} die neu erreichten Stufen */
+
+    const kurz = b => ({ id: b.id, art: b.art, name: b.name });
+    /** Die Belohnungen, die genau der Schritt von Stufe alt auf Stufe neu bei dieser Karte frei macht, samt dem Titel bei Gold. */
+    function freigeschaltet(k, alt, neu) {
+      const r = BELOHNUNGEN.filter(b => b.karte === k.id && b.stufe > alt && b.stufe <= neu).map(kurz);
+      if (alt < goldStufe(k) && neu >= goldStufe(k)) r.push({ id: 'title-' + k.id, art: 'title', name: 'Title: ' + k.name });
+      return r;
+    }
+    const beschreibe = (k, s, alt) => ({ id: k.id, name: k.name, bereich: k.bereich, stufe: s, stufeName: stufeName(k, s), belohnungen: freigeschaltet(k, alt, s) });
+    function melde(l, sammel) {
+      hoerer.forEach(fn => { try { fn(l, { sammel }); } catch (err) { console.error(err); } });
+    }
+    /** Vergleicht jede Karte mit der gespeicherten Stufe und merkt neu erreichte. Die Karte "level" haengt an den Punkten aller Karten, deshalb wird wiederholt, bis nichts mehr wechselt. @returns {object[]} die neu erreichten Stufen, ein Level-Aufstieg mit dem Kennzeichen level */
     function pruefe({ sammel = false, still = false } = {}) {
       if (!stand) return [];
-      const neu = [], jetzt = Date.now();
-      for (const k of KATALOG) {
-        const w = k.wert(stand), s = k.schwellen.filter(x => w >= x).length;
-        if (s > (stand.stufen[k.id]?.s || 0)) { stand.stufen[k.id] = { s, t: jetzt }; neu.push(beschreibe(k, s)); markiere(); }
+      const jetzt = Date.now(), vorher = {}, levelVor = levelVon(stand);
+      for (let runde = 0, geaendert = true; geaendert && runde < 6; runde++) {
+        geaendert = false;
+        for (const k of KATALOG) {
+          const w = k.wert(stand), s = k.schwellen.filter(x => w >= x).length, alt = stand.stufen[k.id]?.s || 0;
+          if (s > alt) { vorher[k.id] ??= alt; stand.stufen[k.id] = { s, t: jetzt }; markiere(); geaendert = true; }
+        }
       }
+      const neu = KATALOG.filter(k => k.id in vorher).map(k => beschreibe(k, stand.stufen[k.id].s, vorher[k.id]));
+      const levelNach = levelVon(stand);
+      if (levelNach > levelVor) neu.push({ level: levelNach, id: 'level-up', name: 'Trophy level ' + levelNach, bereich: 'Meta', stufe: 0, stufeName: null, belohnungen: BELOHNUNGEN.filter(b => b.level > levelVor && b.level <= levelNach).map(kurz) });
       if (neu.length && !still) melde(neu, sammel);
       return neu;
     }
 
     const diashowLaeuft = () => slideShowManager.getTiming()?.running === true;
-    const bildGezeigt = () => Array.isArray(constants._cachedImages) && constants._cachedImages.some(e => e.selected);
+    const bildGezeigt = () => liste().some(e => e.selected);
+    const sichtbar = () => document.visibilityState === 'visible';
+    // Die Atmosphaere, die gerade wirklich laeuft: eingestellt, Discord sichtbar und nicht durch die Pause ohne Fokus angehalten.
+    function laufendeAtmosphaere() {
+      const s = constants.settings || {}, a = s.transition?.atmosphere;
+      if (!Object.hasOwn(atmosphereTypes, a) || a === 'none') return null;
+      return atmospherePausiert({ sichtbar: sichtbar(), fokus: document.hasFocus(), pauseOhneFokus: s.atmospherePause === true }) ? null : a;
+    }
+    function zeitzaehler(sek) {
+      const z = stand.z, s = constants.settings || {}, t = s.transition || {};
+      if (bildGezeigt()) stand.bildSek += sek;
+      if (!sichtbar()) return;
+      if (diashowLaeuft()) { z.laufSek += sek; if ((s.slideshow?.interval ?? 0) >= 600000) z.geduldSek += sek; }
+      const a = laufendeAtmosphaere();
+      if (a) { z.sternSek += sek; if (FEST.atmosphere.includes(a)) z['at_' + a] += sek; if (t.atmosphereStrength >= 100) z.sturmSek += sek; }
+      if (FEST.ambient.includes(t.ambient)) z['am_' + t.ambient] += sek;
+      if (s.adjustment?.parallax > 0) z.parallaxSek += sek;
+      if (s.adjustment?.grayscale >= 100) z.noirSek += sek;
+      if (glut.stand().laeuft) z.dunstSek += sek;
+    }
+    // Zustaende, die zugleich gelten muessen oder an ein Datum gebunden sind.
+    function bedingungen(jetzt) {
+      const s = constants.settings || {}, t = s.transition || {}, a = laufendeAtmosphaere(), d = new Date(jetzt);
+      if (a === 'smoke' && d.getMonth() === 9 && d.getDate() === 31) setze('gruselig');
+      if (a === 'snow' && d.getMonth() === 11) setze('gemuetlich');
+      if (a && Object.hasOwn(ambientTypes, t.ambient) && t.ambient !== 'none' && s.adjustment?.parallax > 0) setze('schichten');
+      if (a === 'smoke' && t.type === 'smoke' && glut.stand().laeuft) setze('rauchshow');
+    }
+    // Fuenf Minuten am Stueck im Photo Mode: Der Eintritt merkt die Zeit, der Takt prueft, ob der Modus noch laeuft.
+    function belichtung(jetzt) {
+      if (fotoSeit == null) return;
+      if (!fotoModus.art()) fotoSeit = null;
+      else if (jetzt < fotoSeit) fotoSeit = jetzt;
+      else if (jetzt - fotoSeit >= 300000) { setze('belichtet'); fotoSeit = null; }
+    }
     function takt() {
       if (!stand) return;
       const jetzt = Date.now(), vergangen = jetzt - letzterTakt;
       letzterTakt = jetzt;
       // Rueckwaerts oder stehend: nichts zaehlt, der Bezugspunkt ist schon neu gesetzt.
-      if (vergangen > 0) {
-        const s = Math.min(vergangen, TAKT_MAX_MS) / 1000;
-        if (diashowLaeuft() && document.visibilityState === 'visible') stand.z.laufSek += s;
-        if (bildGezeigt()) stand.bildSek += s;
-        markiere();
-      }
+      if (vergangen > 0) { zeitzaehler(Math.min(vergangen, TAKT_MAX_MS) / 1000); markiere(); }
       zaehleTag(jetzt);
+      belichtung(jetzt);
+      bedingungen(jetzt);
       pruefe();
     }
 
@@ -2642,65 +2890,182 @@ module.exports = meta => {
       if (abstand < 0) letzterWechsel = jetzt;
       else if (abstand >= WECHSEL_MIN_MS) {
         letzterWechsel = jetzt;
-        stand.z.wechsel++;
-        if (new Date(jetzt).getHours() === 3) stand.z.nacht++;
+        const z = stand.z, s = constants.settings || {}, t = s.transition || {}, d = new Date(jetzt), tg = tagVon(jetzt);
+        z.wechsel++;
+        if (d.getHours() === 3) z.nacht++;
+        if (d.getHours() === 5 || d.getHours() === 6) setze('frueh');
+        if (d.getMonth() === 0 && d.getDate() === 1 && d.getHours() === 0 && d.getMinutes() === 0) setze('neujahr');
+        if (t.enabled !== false && t.type === 'heart' && d.getMonth() === 1 && d.getDate() === 14) setze('herz');
+        if (t.enabled !== false && FEST.transition.includes(t.type)) z['ta_' + t.type]++;
+        if (s.slideshow?.enabled && s.slideshow.shuffle) z.zufall++;
+        if (s.slideshow?.enabled && s.slideshow.favoritesOnly) z.favwechsel++;
+        const w = stand.tage;
+        stand.tage = { ...w, wTag: tg, wN: w.wTag === tg ? w.wN + 1 : 1, wMax: Math.max(w.wMax, w.wTag === tg ? w.wN + 1 : 1) };
+        const gezeigt = liste().find(e => e.selected), kat = gezeigt ? gezeigt.category || FALLBACK_CATEGORY : null;
+        if (kat && !stand.kat.includes(kat) && stand.kat.length < 300) stand.kat.push(kat);
       }
       markiere();
       pruefe();
     });
-    const zaehle = feld => () => { if (!stand) return; stand.z[feld]++; markiere(); pruefe(); };
     const taktSicher = sicher('tick', takt);
-    const foto = sicher('photo', zaehle('foto'));
-    const sicherung = sicher('backup', zaehle('sicher'));
+    const foto = sicher('photo', modus => {
+      if (!stand) return;
+      stand.z.foto++;
+      if (modus === 'halten') zaehleEreignis('halten');
+      fotoSeit = Date.now();
+      if (laufendeAtmosphaere()) setze('szenisch');
+      markiere(); pruefe();
+    });
+    // art: export, import, restore oder auto; ohne Angabe zaehlt nur die Sicherung selbst.
+    const sicherung = sicher('backup', art => {
+      if (!stand) return;
+      stand.z.sicher++;
+      if (['export', 'restore', 'auto'].includes(art)) zaehleEreignis(art);
+      markiere(); pruefe();
+    });
     const art = sicher('type', (gruppe, schluessel, wert) => {
-      const g = gruppe === 'transition' && Object.hasOwn(ART_ZU_GRUPPE, schluessel) ? ART_ZU_GRUPPE[schluessel] : null;
-      if (!stand || !g || !artenListe(g).includes(wert) || stand.arten[g].includes(wert)) return;
+      const g = gruppe === 'transition' && Object.hasOwn(ART_ZU_GRUPPE, schluessel) ? ART_ZU_GRUPPE[schluessel] : gruppe == null && schluessel === 'hoverEffect' ? 'hover' : null;
+      if (!stand || !g || !FEST[g].includes(wert) || stand.arten[g].includes(wert)) return;
       stand.arten[g].push(wert);
       markiere();
       pruefe();
     });
+    /** Ereignisse der Oberflaeche (besuch, einstellungen, pokal, viewer, chat, paste, drop, zip, geloescht, umsortiert, verschoben, weiter, zoom, streamer). */
+    const ereignis = sicher('event', name => {
+      if (!stand || !Object.hasOwn(EREIGNIS_MIN, name)) return;
+      zaehleEreignis(name);
+      pruefe();
+    });
+    // Ein Bild wurde angenommen; herkunft sagt, ueber welchen Weg (drop, paste, chat, zip), sonst zaehlt nur der Bestand.
+    const hinzugefuegt = sicher('added', herkunft => {
+      if (!stand) return;
+      if (Object.hasOwn(EREIGNIS_MIN, herkunft)) zaehleEreignis(herkunft);
+      pruefe();
+    });
+    const REGLER = ['dimming', 'blur', 'grayscale', 'saturate', 'contrast', 'parallax'];
+    /** Jede Aenderung der Einstellungen (settingsStore.setze), mit dem alten und dem neuen Stand. */
+    const einstellung = sicher('settings', (alt, neu) => {
+      if (!stand || !alt || !neu) return;
+      const jetzt = Date.now(), a = alt.adjustment || {}, n = neu.adjustment || {};
+      if (REGLER.some(k => a[k] !== n[k])) zaehleEreignis('regler');
+      if (a.xPosition !== n.xPosition || a.yPosition !== n.yPosition) zaehleEreignis('rahmen');
+      if (n.saturate >= 300 && a.saturate !== n.saturate) setze('satt');
+      if (n.blur >= 50 && a.blur !== n.blur) setze('traum');
+      if (n.dimming >= 0.8 && a.dimming !== n.dimming) setze('dunkel');
+      const si = alt.slideshow?.interval, ni = neu.slideshow?.interval;
+      if (si !== ni) { if (ni === 1000) setze('sprint'); if (ni === 42000) setze('antwort'); }
+      const sd = alt.transition?.duration, nd = neu.transition?.duration;
+      if (sd !== nd) { if (nd === 10000) setze('traege'); if (nd === 0) setze('flink'); }
+      const filter = x => (x.slideshow?.categoryFilters || []).length;
+      if (filter(neu) > 0 && filter(neu) !== filter(alt)) setze('gefiltert');
+      if ((neu.privateCategories?.length || 0) > (alt.privateCategories?.length || 0)) setze('privat');
+      if (!!alt.privacyHidden !== !!neu.privacyHidden && zaehleEreignis('verbergen') && haeuftSich(fenster.verbergen, jetzt, 20)) setze('guckguck');
+      if (alt.transition?.type !== neu.transition?.type && zaehleEreignis('typ') && haeuftSich(fenster.typ, jetzt, 10)) setze('unentschlossen');
+      const eigeneTaste = k => !!neu[k] && neu[k] !== alt[k] && neu[k] !== TASTEN_STANDARD[k];
+      if (eigeneTaste('photoKey') || eigeneTaste('privacyKey')) setze('tasten');
+      bedingungen(jetzt);
+      pruefe();
+    });
 
+    /* Konami-Code: Der Zuhoerer lebt nur, solange der Manager offen ist und die Achievements an sind. */
+    const KONAMI = ['ArrowUp', 'ArrowUp', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'b', 'a'];
+    const beiTaste = sicher('key', e => {
+      if (!stand || e.repeat) return;
+      const t = String(e.key).length === 1 ? String(e.key).toLowerCase() : e.key;
+      konamiPos = t === KONAMI[konamiPos] ? konamiPos + 1 : t === KONAMI[0] ? 1 : 0;
+      if (konamiPos < KONAMI.length) return;
+      konamiPos = 0;
+      setze('konami');
+      pruefe();
+    });
+    function pflegeKonami() {
+      if (managerOffen && stand && !konamiAc) {
+        konamiPos = 0;
+        konamiAc = new AbortController();
+        document.addEventListener('keydown', beiTaste, { capture: true, signal: konamiAc.signal });
+      } else if (!(managerOffen && stand) && konamiAc) { konamiAc.abort(); konamiAc = null; }
+    }
+    const managerAuf = sicher('open', () => { managerOffen = true; pflegeKonami(); ereignis('besuch'); });
+    const managerZu = sicher('close', () => { managerOffen = false; pflegeKonami(); });
+
+    function vergiss() { for (const k of Object.keys(letzte)) delete letzte[k]; fenster.verbergen.length = fenster.typ.length = 0; fotoSeit = null; }
     async function starte() {
-      if (stand || startet || !constants.settings?.achievements?.enabled) return;
+      if (stand || startet) return;
       startet = true;
       const nr = ++epoche;
       try {
         const roh = Data.load(meta.slug, SCHLUESSEL);
-        let neu = null;
+        let neu = null, alt = false;
         const erster = roh == null;
         if (!erster && typeof roh === 'object' && !Array.isArray(roh) && typeof roh.sum === 'string') {
           const { sum, ...inhalt } = roh;
-          if (sum === await signiere(inhalt)) neu = bereinige(inhalt);
+          if (sum === await signiere(inhalt)) { neu = bereinige(inhalt); alt = !!neu && inhalt.v !== FORMAT; }
         }
         if (nr !== epoche) return;
+        // Ausgeschaltet wird nur gelesen: kein Zaehlen, kein Schreiben, kein Takt, und ein ungueltiger Stand bleibt ohne Meldung.
+        if (!constants.settings?.achievements?.enabled) { gelesen = neu; return; }
         const verworfen = !erster && !neu;
+        gelesen = null;
         stand = neu || frisch();
-        letzterTakt = Date.now(); letzterWechsel = -Infinity;
+        letzterTakt = Date.now(); letzterWechsel = -Infinity; vergiss();
         if (verworfen) UI.showToast('Achievement progress was changed outside the plugin and has been reset.', { type: 'warning' });
         zaehleTag(letzterTakt);
-        // Nach einem Verwerfen stimmen die abgeleiteten Karten still wieder; gesammelt gemeldet wird nur der erste Start.
-        pruefe({ sammel: erster, still: verworfen });
-        if (erster || verworfen) schreibe();
+        // Nach einem Verwerfen stimmen die abgeleiteten Karten still wieder; gesammelt gemeldet wird nur der erste Start und der Wechsel vom Grundgeruest.
+        pruefe({ sammel: erster || alt, still: verworfen });
+        if (erster || verworfen || alt) schreibe();
         taktTimer = setInterval(taktSicher, TAKT_MS);
+        pflegeKonami();
       } finally {
         startet = false;
       }
     }
-    /** Haelt Takt und Schreiben an, schreibt den Stand und gibt ihn frei; die Abonnenten bleiben. */
+    /** Haelt Takt und Schreiben an, schreibt den Stand und gibt ihn frei; die Abonnenten bleiben. Der Stand bleibt als gelesener fuer die Belohnungen. */
     function beende() {
       epoche++;
       clearInterval(taktTimer); taktTimer = null;
       clearTimeout(schreibTimer); schreibTimer = null;
       if (stand && schmutzig) schreibe();
+      if (stand) gelesen = stand;
       stand = null;
+      pflegeKonami();
     }
-    function stoppe() { beende(); hoerer.clear(); }
+    function stoppe() { beende(); gelesen = null; managerOffen = false; hoerer.clear(); }
 
     // Fuer Stellen im Manager: sofort melden statt auf den Takt zu warten, ohne dass ein Fehler dort etwas stoert.
     const pruefung = sicher('check', () => { pruefe(); });
 
+    /* Belohnungen */
+    const frei = (b, s) => {
+      if (b.frei) return true;
+      if (!s) return false;
+      if (b.titel) return KATALOG.some(k => (s.stufen[k.id]?.s || 0) >= goldStufe(k));
+      if (b.karte) return (s.stufen[b.karte]?.s || 0) >= b.stufe;
+      return levelVon(s) >= b.level;
+    };
+    function bedingungText(b) {
+      if (b.frei) return 'Available from the start';
+      if (b.titel) return 'Reach Gold in any achievement';
+      if (b.level) return 'Reach trophy level ' + b.level;
+      const k = KARTE[b.karte];
+      return k.schwellen.length === 1 ? 'Complete "' + k.name + '"' : STUFE_TEXT[STUFEN[b.stufe - 1]] + ' in "' + k.name + '"';
+    }
+    const titelListe = s => s ? KATALOG.filter(k => (s.stufen[k.id]?.s || 0) >= goldStufe(k)).map(k => ({ id: k.id, name: k.name })) : [];
+    /** Gewaehlte Einstellungen, die nun auf ein gesperrtes Extra zeigen, mit dem neutralen Wert, auf den sie gehoeren. */
+    function gesperrteWahl() {
+      const s = constants.settings || {}, aus = [], r = rohStand();
+      for (const b of BELOHNUNGEN) {
+        if (!b.feld || b.titel || frei(b, r)) continue;
+        if (s[b.feld[0]]?.[b.feld[1]] === b.wert) aus.push({ gruppe: b.feld[0], schluessel: b.feld[1], standard: b.standard, wert: b.wert });
+      }
+      const gewaehlt = s.achievements?.title;
+      if (gewaehlt && gewaehlt !== 'none' && !titelListe(r).some(t => t.id === gewaehlt)) aus.push({ gruppe: 'achievements', schluessel: 'title', standard: 'none', wert: gewaehlt });
+      return aus;
+    }
+    // Nach dem Zuruecksetzen: Was gewaehlt ist und nun gesperrt, faellt auf den neutralen Wert zurueck, ueber den Weg, der es auch anwendet.
+    const nachZuruecksetzen = sicher('afterReset', () => { for (const w of gesperrteWahl()) setzeEinstellung(w.gruppe, w.schluessel, w.standard); });
+
     return {
-      starte, beende, stoppe, pruefe, pruefung, takt: taktSicher, wechsel, foto, sicherung, art,
+      starte, beende, stoppe, pruefe, pruefung, takt: taktSicher, wechsel, foto, sicherung, art, ereignis, hinzugefuegt, einstellung, managerAuf, managerZu, nachZuruecksetzen,
       laeuft: () => !!stand,
       /** Ein-/Ausschalten zur Laufzeit: Einstellung setzen, dann Takt und Zustand starten oder beenden. */
       schalte(an) {
@@ -2709,30 +3074,50 @@ module.exports = meta => {
         beende();
         return Promise.resolve();
       },
-      /** fn(liste, { sammel }): liste sind die neu erreichten Stufen {id, name, bereich, stufe, stufeName}; sammel ist wahr bei der einen Meldung des ersten Starts. */
+      /** fn(liste, { sammel }): liste sind die neu erreichten Stufen {id, name, bereich, stufe, stufeName, belohnungen}; ein Level-Aufstieg hat das Kennzeichen level (die neue Zahl); sammel ist wahr bei der einen Meldung des ersten Starts. */
       abonniere(fn) { hoerer.add(fn); return () => hoerer.delete(fn); },
-      /** Alle Karten; geheime sind bis zum Erreichen ohne Namen, Text und Fortschritt. */
+      /** Alle Karten; geheime sind bis zum Erreichen ohne Namen, Text und Fortschritt und zeigen nur ihren Hinweis. */
       karten() {
         if (!stand) return [];
         return KATALOG.map(k => {
           const e = stand.stufen[k.id], s = e?.s || 0, verdeckt = !!k.geheim && s === 0;
           const w = verdeckt ? 0 : k.wert(stand), ziel = verdeckt ? null : k.schwellen[s] ?? null;
+          const lohn = BELOHNUNGEN.filter(b => b.karte === k.id);
           return {
             id: k.id, bereich: k.bereich, einheit: k.einheit, geheim: !!k.geheim, verdeckt, einmalig: k.schwellen.length === 1,
-            name: verdeckt ? 'Secret' : k.name, text: verdeckt ? 'Keep using the plugin to find out.' : k.text,
+            name: verdeckt ? 'Secret' : k.name, text: verdeckt ? k.hinweis : k.text,
             stufe: s, stufenZahl: k.schwellen.length, stufeName: s ? stufeName(k, s) : null, erreichtAm: e?.t ?? null,
-            wert: w, ziel, anteil: verdeckt ? 0 : ziel == null ? 1 : Math.min(1, w / ziel)
+            wert: w, ziel, anteil: verdeckt ? 0 : ziel == null ? 1 : Math.min(1, w / ziel),
+            hatBelohnung: lohn.length > 0, liefertTitel: goldStufe(k) <= k.schwellen.length, belohnungen: verdeckt ? [] : lohn.map(b => ({ ...kurz(b), stufe: b.stufe }))
           };
         });
       },
-      /** Leert den Stand; die abgeleiteten Karten stimmen sofort wieder, ohne Meldung. Ausgeschaltet geschieht nichts. */
+      /** Alle Belohnungen mit Status; bei geheimer Quelle steht bis zur Freischaltung nur "Secret achievement". */
+      belohnungen() {
+        const r = rohStand();
+        return BELOHNUNGEN.map(b => {
+          const f = frei(b, r), geheim = !!KARTE[b.karte]?.geheim;
+          return { id: b.id, art: b.art, name: b.name, wert: b.wert, frei: f, geheim, bedingung: geheim && !f ? 'Secret achievement' : bedingungText(b) };
+        });
+      },
+      istFrei: id => { const b = BELOHNUNGEN.find(x => x.id === id); return !!b && frei(b, rohStand()); },
+      /** Level, Punkte, Punkte bis zum naechsten Level; von und bis sind die Punkte, zwischen denen das Level liegt. */
+      level() {
+        const r = rohStand(), p = r ? punkteVon(r) : 0, n = r ? levelVon(r) : 0;
+        return { level: n, punkte: p, bisNaechstes: schwelle(n + 1) - p, von: schwelle(n), bis: schwelle(n + 1) };
+      },
+      /** Verfuegbare Titel: jede Karte auf Gold oder hoeher liefert ihren Namen. */
+      titel: () => titelListe(rohStand()),
+      gesperrteWahl,
+      /** Leert den Stand; die abgeleiteten Karten stimmen sofort wieder, ohne Meldung. Gewaehlte Extras, die nun gesperrt sind, fallen zurueck. Ausgeschaltet geschieht nichts. */
       zuruecksetzen() {
         if (!stand) return;
         stand = frisch();
-        letzterTakt = Date.now(); letzterWechsel = -Infinity;
+        letzterTakt = Date.now(); letzterWechsel = -Infinity; vergiss();
         zaehleTag(letzterTakt);
         pruefe({ still: true });
         schreibe();
+        nachZuruecksetzen();
       }
     };
   }();
@@ -2816,7 +3201,10 @@ module.exports = meta => {
       const { z, sig } = signaturJetzt();
       meldeUnsicher(z);
       if (sig === signatur) return;
+      const warVerborgen = signatur?.[0] === '1';
       signatur = sig;
+      // Verborgen, ohne dass der Schalter oder ein Lesefehler es war: also der Streamer Mode.
+      if (z.verborgen && !warVerborgen && !z.unsicher && !constants.settings?.privacyHidden && constants.settings?.privateCategories?.length) erfolge.ereignis('streamer');
       epoche++;
       try { anzeigeAbgleichen(); } catch (err) { console.error(err); }
       hoerer.forEach(fn => { try { fn(); } catch (err) { console.error(err); } });
@@ -3048,7 +3436,7 @@ module.exports = meta => {
       const ebene = viewTransition.bgContainer()?.parentElement;
       if (!ebene) return false;
       art = neueArt;
-      erfolge.foto();
+      erfolge.foto(neueArt);
       ebene.setAttribute('data-db-photo', 'bild');
       markiert.push(ebene);
       for (let el = ebene.parentElement; el && el !== document.documentElement; el = el.parentElement) {
@@ -3634,7 +4022,7 @@ module.exports = meta => {
         const standZiel = path.join(standVerz, datei);
         await aufruf(fs.writeFile, standZiel + '.tmp', JSON.stringify(inhalt, null, 1), 'utf8');
         await aufruf(fs.rename, standZiel + '.tmp', standZiel);
-        erfolge.sicherung();
+        erfolge.sicherung('auto');
       }
 
       for (const n of plan.loescheStaende) await entferne(path.join(standVerz, n));
@@ -3723,6 +4111,7 @@ module.exports = meta => {
       let aus = false;
       const handle = { setImages: setItems, istGeladen: () => loadedRef.current, bilder: () => itemsRef.current };
       offenerManager = handle;
+      erfolge.managerAuf();
       sicherung.aktualisiereStaende();
       speicher.lade({ mitOffenem: true }).then(({ records }) => {
         if (aus) return;
@@ -3738,7 +4127,7 @@ module.exports = meta => {
       }).catch(err => speicher.meldeLadefehler(err));
       return () => {
         aus = true;
-        if (offenerManager === handle) offenerManager = null;
+        if (offenerManager === handle) { offenerManager = null; erfolge.managerZu(); }
         if (!loadedRef.current) return;
         const endstand = itemsRef.current;
         if (!pluginLaeuft) return void speicher.schreiben(() => endstand);
@@ -4556,7 +4945,8 @@ module.exports = meta => {
                 if (!src) return;
                 ContextMenu.open(e, ContextMenu.buildMenu(saveAndCopy(sichtbarRef.current.find(e => e.src === src))))
               },
-            })
+            });
+            erfolge.ereignis('viewer');
           } catch (err) { console.error(err) }
         } : null
       }
@@ -4567,13 +4957,16 @@ module.exports = meta => {
       const item = waehleNaechstes(diashowBilder(imagesRef.current, slideshow, privacy.sperre), slideshow.shuffle);
       if (!item) return UI.showToast('No images match the slideshow selection.', { type: 'info' });
       if (!wechsleBild(item.id)) return;
+      erfolge.ereignis('weiter');
       slideshow.enabled ? slideShowManager.start() : slideShowManager.stop();
     }, []);
 
     // Kategorie-Funktionen
     const sortedCategories = useMemo(() => [...(settings.categories || [])].sort(vergleicheKategorien), [settings.categories]);
     const handleCategoryChange = useCallback((imageId, category) => {
+      const alt = imagesRef.current.find(i => i.id === imageId);
       setImages(prev => prev.map(img => img.id === imageId ? { ...img, category } : img));
+      if ((alt?.category || FALLBACK_CATEGORY) !== category) erfolge.ereignis('verschoben');
     }, [setImages]);
 
     const handleAddCategory = useCallback(() => {
@@ -4702,7 +5095,7 @@ module.exports = meta => {
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
         UI.showToast("ZIP file downloaded", { type: 'success' });
-        erfolge.sicherung();
+        erfolge.sicherung('export');
       } catch (error) {
         console.error('ZIP Download failed:', error);
         UI.showToast("Could not create the ZIP file: " + error.message, { type: 'error' });
@@ -4812,7 +5205,7 @@ module.exports = meta => {
             if (!type) { failed++; continue; }
             const duplicate = known.some(k => k.category === category && (k.origSize === data.length || k.size === data.length) && (!k.origName || k.origName === base));
             if (duplicate) { skipped++; continue; }
-            const ok = await upload.handleFileTransfer(new File([data], base, { type }), { category, origName: base, origSize: data.length });
+            const ok = await upload.handleFileTransfer(new File([data], base, { type }), { category, origName: base, origSize: data.length, herkunft: 'zip' });
             if (ok) { imported++; known.push({ category, origSize: data.length, origName: base }); } else failed++;
           } catch (error) {
             console.error('Could not import ' + entry.name + ':', error);
@@ -4821,7 +5214,7 @@ module.exports = meta => {
           setImportProgress((n + 1) / candidates.length);
         }
         UI.showToast(`Imported ${imported} image${imported === 1 ? '' : 's'}, skipped ${skipped} already present` + (failed ? `, ${failed} failed` : ''), { type: failed ? 'warning' : 'success' });
-        if (imported) erfolge.sicherung();
+        if (imported) erfolge.sicherung('import');
       } catch (error) {
         console.error('ZIP import failed:', error);
         UI.showToast('Could not import the ZIP file: ' + error.message, { type: 'error' });
@@ -4850,7 +5243,7 @@ module.exports = meta => {
         UI.showToast('Restoring the backup...', { type: 'info' });
         const neu = await stelleWiederHer(stand, imagesRef.current.map(i => i.id));
         UI.showToast(`Restored ${neu.length} image${neu.length === 1 ? '' : 's'} from the backup.`, { type: 'success' });
-        erfolge.sicherung();
+        erfolge.sicherung('restore');
       } catch (error) {
         console.error('Restoring the backup failed:', error);
         UI.showToast('Could not restore the backup: ' + error.message, { type: 'error' });
@@ -5152,12 +5545,12 @@ module.exports = meta => {
                         })()
                       }) : null
                     ]),
-                    settings.achievements?.enabled ? jsx(TrophyButton, { key: 'trophies', onClick: () => setShowTrophies(true) }) : null,
+                    settings.achievements?.enabled ? jsx(TrophyButton, { key: 'trophies', onClick: () => { setShowTrophies(true); erfolge.ereignis('pokal'); } }) : null,
                     jsx(BarButton, {
                       key: 'settings',
                       label: 'Open Settings',
                       path: BAR_ICONS.gear,
-                      onClick: () => setShowSettings(true)
+                      onClick: () => { setShowSettings(true); erfolge.ereignis('einstellungen'); }
                     })
                   ]
                 })
@@ -5504,6 +5897,7 @@ module.exports = meta => {
       clearObjectURL(item);
       speicher.loesche([item.id]);
       setImages(prev => prev.filter(e => e.id !== item.id));
+      erfolge.ereignis('geloescht');
       item.selected && viewTransition.removeImage();
     }, [setImages, item.id, item.selected, item.src]);
     // Der Knopf oeffnet nur die Rueckfrage an der Kachel.
@@ -5661,6 +6055,7 @@ module.exports = meta => {
           // Nur die Reihenfolge wird neu gezaehlt; die ids bleiben.
           return newItems.map((img, i) => img.order === i + 1 ? img : { ...img, order: i + 1 });
         });
+        erfolge.ereignis('umsortiert');
       }
     }, [item.id, setImages]);
 
@@ -5803,7 +6198,9 @@ module.exports = meta => {
    * @param {object} [extra]
    * @returns {Promise<boolean>} ob das Bild aufgenommen wurde
    */
-  async function handleFileTransfer(blob, extra = {}) {
+  async function handleFileTransfer(blob, optionen = {}) {
+    // herkunft (drop, paste, chat, zip) gehoert den Erfolgen und kommt nicht in den Datensatz.
+    const { herkunft, ...extra } = optionen;
     if (!(blob instanceof Blob)) return false;
     // Optimize newly uploaded images before creating object URL
     const optimized = await optimizeNewUpload(blob, blob.name);
@@ -5822,7 +6219,7 @@ module.exports = meta => {
     const angenommen = sammlungAendern(prev => [...prev, { ...felder, id: Math.max(naechsteId(prev), speicher.naechsteNachGeloeschten()), order: naechsteReihenfolge(prev) }]);
     if (!angenommen && offen) URL.revokeObjectURL(url);
     // Bei offenem Manager steht das Bild erst nach dessen naechstem Zeichnen im Zwischenspeicher; dort wird noch einmal geprueft.
-    if (angenommen) erfolge.pruefung();
+    if (angenommen) erfolge.hinzugefuegt(herkunft);
     return angenommen;
   }
 
@@ -5834,12 +6231,12 @@ module.exports = meta => {
 
     /* Dateien aus Ablegen und Einfuegen: Was kein Bild ist, wird gemeldet statt
        stillschweigend verworfen. */
-    const nimmDateienAn = useCallback(async dateien => {
+    const nimmDateienAn = useCallback(async (dateien, herkunft) => {
       const keinBild = [], fehlgeschlagen = [];
       for (const datei of dateien) {
         const name = datei?.name || 'file';
         if (!(await istBilddatei(datei))) { keinBild.push(name); continue; }
-        if (!(await transfer(datei))) fehlgeschlagen.push(name);
+        if (!(await transfer(datei, { herkunft }))) fehlgeschlagen.push(name);
       }
       if (keinBild.length) UI.showToast(keinBild.length === 1 ? `"${keinBild[0]}" is not an image and was not added.` : `${keinBild.length} files are not images and were not added.`, { type: 'error' });
       if (fehlgeschlagen.length) UI.showToast(fehlgeschlagen.length === 1 ? `"${fehlgeschlagen[0]}" could not be read as an image.` : `${fehlgeschlagen.length} files could not be read as images.`, { type: 'error' });
@@ -5876,7 +6273,7 @@ module.exports = meta => {
     const handleDrop = useCallback(e => {
       if (e.dataTransfer?.files?.length) {
         // Die Liste muss noch im Ereignis gelesen werden.
-        nimmDateienAn(Array.from(e.dataTransfer.files)).catch(err => {
+        nimmDateienAn(Array.from(e.dataTransfer.files), 'drop').catch(err => {
           console.error(err);
           UI.showToast('Image could not be added. ' + err, { type: 'error' });
         });
@@ -5887,7 +6284,7 @@ module.exports = meta => {
           res.headers.get('Content-Type').startsWith('image/') ?
             res.blob() :
             Promise.reject('Dropped item is not an image.')
-        ).then(blob => transfer(blob)).then(ok => {
+        ).then(blob => transfer(blob, { herkunft: 'drop' })).then(ok => {
           if (!ok) UI.showToast('The dropped item could not be read as an image.', { type: 'error' });
         }).catch(err => {
           UI.showToast('Image data could not be fetched. ' + err, { type: 'error' });
@@ -5900,7 +6297,7 @@ module.exports = meta => {
       // Wie bisher nur die erste Datei der Zwischenablage; Text ohne Datei bleibt ohne Wirkung.
       const datei = Array.from(e.clipboardData?.items || []).find(item => item.kind === 'file')?.getAsFile();
       if (!datei) return;
-      nimmDateienAn([datei]).catch(err => {
+      nimmDateienAn([datei], 'paste').catch(err => {
         console.error(err);
         UI.showToast('Image could not be added. ' + err, { type: 'error' });
       });
@@ -7194,7 +7591,7 @@ module.exports = meta => {
             // Derselbe Weg wie beim Hinzufuegen im Manager; mit dem Namen aus der Adresse als Originalname.
             let datei = blub;
             try { datei = new File([blub], decodeURIComponent(new URL(mediaURL).pathname.split('/').pop() || 'image'), { type: blub.type }); } catch (e) { /* ohne Namen weiter */ }
-            if (await handleFileTransfer(datei)) UI.showToast("Successfully added to DynamicBackgrounds", { type: 'success' });
+            if (await handleFileTransfer(datei, { herkunft: 'chat' })) UI.showToast("Successfully added to DynamicBackgrounds", { type: 'success' });
             else UI.showToast("Could not add. The image could not be read or the collection is not loaded.", { type: 'error' });
           } catch (err) {
             console.error('Status ', err)
@@ -10535,6 +10932,13 @@ input.DynamicBackgrounds-numField:focus-visible {
   text-transform: uppercase;
 }
 .DynamicBackgrounds-trophyToast[data-tier="rainbow"] .DynamicBackgrounds-trophyToastTier { color: #c9d1d9; }
+.DynamicBackgrounds-trophyToastReward {
+  margin-top: 2px;
+  color: #dbdee1;
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
 /* Der Glanz laeuft einmal ueber die Karte; das Element gibt es nur mit Bewegung. */
 .DynamicBackgrounds-trophyToastShine {
   position: absolute;
@@ -11683,6 +12087,19 @@ input.DynamicBackgrounds-numField:focus-visible {
       hatWelche: () => Object.keys(lies()).length > 0,
       /** Zahl aller Figuren (Glut oder Pusten) ueber alle Bilder. */
       figuren: () => Object.values(lies()).reduce((n, e) => n + e.punkte.length, 0),
+      /** Zahlen fuer die Erfolge, aus den gespeicherten Punkten: Bilder mit Glut, Figuren, Muender, Bilder mit Blow out, groesster Chor im Takt, dichtestes Bild, eigene Farbe. */
+      zahlen() {
+        const z = { bilder: 0, figuren: 0, mund: 0, blow: 0, chor: 0, dichte: 0, eigen: false };
+        const eigene = f => typeof f === 'string' && /^#[0-9a-f]{6}$/i.test(f) && !Object.hasOwn(GLUT_FARBEN, f.toLowerCase());
+        for (const e of Object.values(lies())) {
+          z.bilder++; z.figuren += e.punkte.length; z.dichte = Math.max(z.dichte, e.punkte.length);
+          z.mund += e.punkte.filter(p => p.m).length;
+          if (e.o?.style === 'blow' || e.punkte.some(p => p.m && p.o?.style === 'blow')) z.blow++;
+          z.chor = Math.max(z.chor, e.punkte.filter(p => p.m && { ...e.o, ...p.o }.sync).length);
+          if ([e.o, ...e.punkte.map(p => p.o)].some(o => eigene(o?.color) || eigene(o?.emberColor))) z.eigen = true;
+        }
+        return z;
+      },
       fuer: h => lies()[h] || null,
       setze(h, eintrag) {
         // Immer auf dem gespeicherten Stand, und Entferntes bleibt daneben liegen: Die Punkte sind Handarbeit.
@@ -12069,6 +12486,7 @@ input.DynamicBackgrounds-numField:focus-visible {
         blick.x = Math.min(0, Math.max(B * (1 - neu), cx - (cx - blick.x) * neu / blick.z));
         blick.y = Math.min(0, Math.max(H * (1 - neu), cy - (cy - blick.y) * neu / blick.z));
         blick.z = neu;
+        if (neu >= 4) erfolge.ereignis('zoom');
         ebene.style.transform = neu === 1 ? '' : `translate(${blick.x}px, ${blick.y}px) scale(${neu})`;
         ebene.style.setProperty('--ember-unzoom', String(1 / neu));
         zoomInfo.textContent = neu === 1 ? 'Scroll to zoom' : Math.round(neu * 100) + ' %  ·  right-drag to move';
@@ -12135,6 +12553,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       glutDaten.setze(o.hash, o.speichere());
       zuletzt = { ...o.optionen };
       glut.erneuere();
+      erfolge.pruefung();
       UI.showToast('Ember and smoke saved.', { type: 'success' });
       schliesse();
     }
@@ -12142,7 +12561,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     async function weiter(o) {
       // Angefangenes ginge beim Speichern verloren, auch eine mit Undo zurueckgeholte Figur.
       if (o.akt && o.akt.g !== undefined) { o.wurzel.querySelector('.DynamicBackgrounds-emberText').textContent = 'Finish this smoker first, or undo it.'; return; }
-      if (o.hash && o.liste.length) { zuletzt = { ...o.optionen }; glutDaten.setze(o.hash, o.speichere()); glut.erneuere(); }
+      if (o.hash && o.liste.length) { zuletzt = { ...o.optionen }; glutDaten.setze(o.hash, o.speichere()); glut.erneuere(); erfolge.pruefung(); }
       const kat = b => b.category || FALLBACK_CATEGORY;
       const alle = (offenerManager?.bilder?.() || constants._cachedImages || []).filter(b => b.image && !privacy.sperre(kat(b)));
       const geordnet = [...alle].sort((a, b) => (kat(a) !== kat(o.item)) - (kat(b) !== kat(o.item)) || vergleicheNachKategorie(a, b));
@@ -12204,6 +12623,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       symbol.setAttribute('aria-hidden', 'true');
       symbol.innerHTML = SYMBOL;
       text.append(el('span', 'trophyToastName', eintrag.name), el('span', 'trophyToastTier', eintrag.stufe));
+      if (eintrag.belohnung) text.append(el('span', 'trophyToastReward', eintrag.belohnung));
       k.append(symbol, text);
       if (!prefersReducedMotion()) k.appendChild(el('span', 'trophyToastShine'));
       k.addEventListener('click', () => schliesse(k));
@@ -12213,8 +12633,15 @@ input.DynamicBackgrounds-numField:focus-visible {
     }
     function beiNeu(liste, { sammel } = {}) {
       if (!liste?.length || unterdrueckt()) return;
-      if (sammel) schlange.push({ name: liste.length + (liste.length === 1 ? ' achievement unlocked' : ' achievements unlocked'), stufe: 'From your collection', tier: 'gold' });
-      else for (const e of liste) schlange.push({ name: e.name, stufe: STUFE_TEXT[e.stufeName] || 'Unlocked', tier: STUFE_TEXT[e.stufeName] ? e.stufeName : 'gold' });
+      const lohn = e => e.belohnungen?.length ? 'Unlocked: ' + e.belohnungen.map(b => b.name).join(', ') : null;
+      if (sammel) {
+        // Ein Level-Aufstieg ist keine Karte und zaehlt nicht mit.
+        const karten = liste.filter(e => !e.level), n = liste.reduce((a, e) => a + (e.belohnungen?.length || 0), 0);
+        if (karten.length) schlange.push({ name: karten.length + (karten.length === 1 ? ' achievement unlocked' : ' achievements unlocked'), stufe: 'From your collection', tier: 'gold', belohnung: n ? 'Unlocked: ' + n + (n === 1 ? ' reward' : ' rewards') : null });
+      } else for (const e of liste) {
+        if (e.level) schlange.push({ name: 'Trophy level ' + e.level, stufe: 'Level up', tier: 'gold', belohnung: lohn(e) });
+        else schlange.push({ name: e.name, stufe: STUFE_TEXT[e.stufeName] || 'Unlocked', tier: STUFE_TEXT[e.stufeName] ? e.stufeName : 'gold', belohnung: lohn(e) });
+      }
       if (!karte && !weiterTimer) zeigeNaechste();
     }
     function start() { abmelden?.(); abmelden = erfolge.abonniere(beiNeu); }
