@@ -323,10 +323,12 @@ const GLUT_FARBEN = { '#ff6fb5': 'Pink', '#b98cff': 'Lilac', '#6f9dff': 'Blue', 
    ist feuchter und groeber, deshalb weisslich und etwas waermer. */
 const GLUT_NATUR = { mund: [1, 0.975, 0.93], glut: [0.76, 0.86, 1] };
 const glutFarben = { natural: 'Natural', white: 'White', accent: 'Image color', custom: 'Custom' };
+// Wandernde Rauchfarben aus den Erfolgen: als Wert bekannt, ob sie gelten, entscheidet der Kern der Erfolge.
+const GLUT_FARBEN_ERFOLG = { rainbow: 'Rainbow', galaxy: 'Galaxy' };
 function bereinigeGlut(ember) {
   const e = { enabled: ember?.enabled !== false, glow: ember?.glow !== false, exhale: ember?.exhale !== false };
   for (const [k, g] of Object.entries(GLUT_GRENZEN)) e[k] = begrenzeZahl(ember?.[k], g.min, g.max, g.standard);
-  e.color = Object.hasOwn(glutFarben, ember?.color) ? ember.color : 'natural';
+  e.color = Object.hasOwn(glutFarben, ember?.color) || Object.hasOwn(GLUT_FARBEN_ERFOLG, ember?.color) ? ember.color : 'natural';
   e.custom = /^#[0-9a-f]{6}$/i.test(ember?.custom || '') ? ember.custom : '#ff8fc0';
   return e;
 }
@@ -334,7 +336,7 @@ const istStelle = p => Array.isArray(p) && p.length === 2 && p.every(z => Number
 function leseGlutOptionen(o, nurFigur) {
   const aus = {};
   if (o?.style === 'blow' || o?.style === 'drift') aus.style = o.style;
-  const istFarbe = f => f === 'natural' || f === 'white' || f === 'accent' || (typeof f === 'string' && /^#[0-9a-f]{6}$/i.test(f));
+  const istFarbe = f => f === 'natural' || f === 'white' || f === 'accent' || (typeof f === 'string' && Object.hasOwn(GLUT_FARBEN_ERFOLG, f)) || (typeof f === 'string' && /^#[0-9a-f]{6}$/i.test(f));
   if (!nurFigur) for (const k of ['color', 'emberColor']) if (istFarbe(o?.[k])) aus[k] = o[k];
   if (typeof o?.sync === 'boolean') aus.sync = o.sync;
   for (const [k, g] of Object.entries(nurFigur ? GLUT_FIGUR : { ...GLUT_BILD, ...GLUT_FIGUR })) if (Number.isFinite(o?.[k])) aus[k] = Math.min(g.max, Math.max(g.min, o[k]));
@@ -759,6 +761,7 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
   };
   const paar = (b, h, art) => { const x = { vorn: feld(b, h, art), hinten: feld(b, h, art), tausche() { [x.vorn, x.hinten] = [x.hinten, x.vorn]; } }; return x; };
   let v, du, dr, di, wi, wo, akku, glatt, bildDauer = 1 / 60, seite = 0, staerke = 0.8, dt = TAKT;
+  let artMund = null, artGlut = null;   // wandernde Rauchfarbe (rainbow, galaxy) statt fester Farbe
   let punkte = [], aktiv = false, uhr = 0, glueh = 0, farbe = [1, 1, 1], farbeGlut = [0.78, 0.87, 1], abstand = 18, verweilen = 120, verteilen = 1, tempo = 1, uhrEcht = 0, vollGlut = 0, vollMund = 0;
   const felder = () => [v?.vorn, v?.hinten, du?.vorn, du?.hinten, dr?.vorn, dr?.hinten, di, wi, wo, akku].filter(Boolean);
   function baue() {
@@ -1091,7 +1094,23 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     for (const x of felder()) { gl.bindFramebuffer(gl.FRAMEBUFFER, x.fb); gl.clear(gl.COLOR_BUFFER_BIT); }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.clear(gl.COLOR_BUFFER_BIT);
   }
+  /* Wandernde Rauchfarben: Farbe aus Art und echter Zeit, ohne Aenderung an den Shadern, denn die Uniforms nehmen sie je Bild.
+     Rainbow dreht den Farbton in 40 s einmal herum, Galaxy geht in 36 s durch Violett, Tiefblau und Rosa. Der Ton ist wie bei
+     rauchTon zu 70 Prozent gefaerbt; die Formel steht hier, weil der Motor im Worker laeuft und nichts ausserhalb nutzen darf. */
+  const WANDER = { rainbow: 40, galaxy: 36 };
+  const STOPPS = [[139, 92, 246], [48, 82, 235], [255, 111, 181]];
+  const hell = z => { const hoch = Math.max(...z, 1); return z.map(n => +(0.3 + 0.7 * n / hoch).toFixed(3)); };
+  function farbeZu(art, t) {
+    const p = ((t / WANDER[art]) % 1 + 1) % 1;
+    if (art === 'rainbow') {
+      const h = p * 6, f = n => { const k = (n + h) % 6; return 255 * (1 - Math.max(0, Math.min(k, 4 - k, 1))); };
+      return hell([f(5), f(3), f(1)]);
+    }
+    const s = p * STOPPS.length, i = Math.floor(s), w = (1 - Math.cos(Math.PI * (s - i))) / 2, a = STOPPS[i], b = STOPPS[(i + 1) % STOPPS.length];
+    return hell(a.map((n, j) => n + (b[j] - n) * w));
+  }
   return {
+    farbeZu,
     groesse(b, h) { canvas.width = b; canvas.height = h; const s = b / h; if (Math.abs(s - seite) > 0.01) { seite = s; baue(); } },
     staerke(x) { staerke = x; },
     /** Punkte des laufenden Bildes; leer laesst Glut und Rauch vergehen, sofort nimmt beides weg. */
@@ -1102,10 +1121,13 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     },
     /** Dieselben Figuren mit neuen Werten oder an neuer Stelle, ohne den Atem neu zu beginnen. */
     verschiebe(liste) { if (punkte.length === liste.length) punkte = punkte.map((q, i) => ({ ...liste[i], e: q.e })); },
-    werte(w) { if (w.farbe) farbe = w.farbe; if (w.farbeGlut) farbeGlut = w.farbeGlut; if (w.abstand) abstand = w.abstand; if (w.verweilen) verweilen = w.verweilen; if (w.verteilen != null) verteilen = w.verteilen;
+    werte(w) {
+      if (w.farbe) { farbe = w.farbe; artMund = Object.hasOwn(WANDER, w.farbeArt) ? w.farbeArt : null; if (artMund) farbe = farbeZu(artMund, uhrEcht); }
+      if (w.farbeGlut) { farbeGlut = w.farbeGlut; artGlut = Object.hasOwn(WANDER, w.farbeGlutArt) ? w.farbeGlutArt : null; if (artGlut) farbeGlut = farbeZu(artGlut, uhrEcht); }
+      if (w.abstand) abstand = w.abstand; if (w.verweilen) verweilen = w.verweilen; if (w.verteilen != null) verteilen = w.verteilen;
       if (w.tempo > 0) tempo = w.tempo;
      },
-    weiter(sekunden) { if (sekunden > 0) bildDauer = sekunden; const n = Math.max(1, Math.ceil(sekunden * Math.max(1, tempo) / TAKT - 1e-6)); if (sekunden > 0) { dt = sekunden * tempo / n; for (let i = 0; i < n; i++) schritt(); gibAb(sekunden); glueh += ((aktiv ? 1 : 0) - glueh) * (1 - Math.exp(-sekunden * 2.2)); } zeichne(); },
+    weiter(sekunden) { if (sekunden > 0) bildDauer = sekunden; const n = Math.max(1, Math.ceil(sekunden * Math.max(1, tempo) / TAKT - 1e-6)); if (sekunden > 0) { dt = sekunden * tempo / n; for (let i = 0; i < n; i++) schritt(); gibAb(sekunden); glueh += ((aktiv ? 1 : 0) - glueh) * (1 - Math.exp(-sekunden * 2.2)); } if (artMund) farbe = farbeZu(artMund, uhrEcht); if (artGlut) farbeGlut = farbeZu(artGlut, uhrEcht); zeichne(); },
     ende() { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
   };
 }
@@ -1539,6 +1561,21 @@ function lohnText(k) {
   return l.length ? 'Unlocks ' + l.map(b => b.name + (k.einmalig ? '' : ' (' + STUFEN_NAMEN[b.stufe - 1] + ')')).join(', ') : '';
 }
 
+/** Der Name des gewaehlten Titels, wenn er unter den verfuegbaren steht; sonst null, dann zeigt niemand einen. */
+const gewaehlterTitel = (titel, gewaehlt) => (Array.isArray(titel) ? titel : []).find(t => t.id === gewaehlt)?.name ?? null;
+
+// Die neutralen Werte der Wahlfelder, die den Manager veraendern; fuer sie gibt es kein data-Attribut.
+const MANAGER_NEUTRAL = { frame: 'none', shine: 'none', scheme: 'default' };
+/** Die Extras, die im Manager gerade wirken: gewaehlt und vom Kern erlaubt (frei und gebaut). Alles andere ist undefined, damit kein data-Attribut entsteht und keine Regel greift. */
+function managerExtras(achievements, erlaubt) {
+  const aus = {};
+  for (const [k, neutral] of Object.entries(MANAGER_NEUTRAL)) {
+    const w = achievements?.[k];
+    aus[k] = typeof w === 'string' && w !== neutral && erlaubt('achievements', k, w) ? w : undefined;
+  }
+  return aus;
+}
+
 /** Kopf der Trophaeenseite aus karten(), level(), belohnungen(), titel() und dem gewaehlten Titel. Die Extras zaehlen ohne die von Anfang an freien. */
 function trophaeenKopf(karten, level, belohnungen, titel, gewaehlt) {
   const a = trophaeenAnsicht(karten), l = level || {}, punkte = l.punkte || 0, von = l.von || 0;
@@ -1546,7 +1583,7 @@ function trophaeenKopf(karten, level, belohnungen, titel, gewaehlt) {
   return {
     level: l.level || 0, naechstes: (l.level || 0) + 1, punkte, von, bis: l.bis ?? 5, bisNaechstes: l.bisNaechstes ?? 0,
     anteil: Math.min(1, Math.max(0, (punkte - von) / Math.max(1, (l.bis ?? 5) - von))),
-    titel: (Array.isArray(titel) ? titel : []).find(t => t.id === gewaehlt)?.name ?? null,
+    titel: gewaehlterTitel(titel, gewaehlt),
     stufen: a.stufen, stufenGesamt: a.stufenGesamt, erreicht: a.erreicht, gesamt: a.gesamt,
     extras: extras.filter(b => b.frei).length, extrasGesamt: extras.length
   };
@@ -1580,6 +1617,12 @@ function belohnungsGruppen(belohnungen, titel, settings) {
 function gesperrteExtras(belohnungen, art, namen) {
   return (Array.isArray(belohnungen) ? belohnungen : []).filter(b => b.art === art && b.feld && b.status !== 'free' && !(namen || []).includes(b.wert))
     .map(b => ({ id: b.id, wert: b.wert, name: b.name, status: b.status, hinweis: extraHinweis(b) }));
+}
+
+/** Die freien und gebauten Extras einer Art, die in der Auswahl noch keinen eigenen Eintrag haben (namen): Sie werden dort zu waehlbaren Knoepfen. */
+function freieExtras(belohnungen, art, namen) {
+  return (Array.isArray(belohnungen) ? belohnungen : []).filter(b => b.art === art && b.feld && b.status === 'free' && b.wert != null && !(namen || []).includes(b.wert))
+    .map(b => ({ id: b.id, wert: b.wert, name: b.name }));
 }
 
 function entscheideVerbergen({ schalter, auto, streamerAn, streamerLesbar }) {
@@ -2787,10 +2830,10 @@ module.exports = meta => {
       B('popup-retro', 'popup', 'Retro', 'retro', { karte: 'konami', stufe: 1 }, ['achievements', 'popupStyle'], 'default'),
       B('popup-minimal', 'popup', 'Minimal', 'minimal', { frei: true }, ['achievements', 'popupStyle'], 'default')
     ];
-    /* Extras, die es als waehlbaren Wert schon gibt. Popup, Schema, Rahmen, Glanz und Titel stehen als Wert da und
-       wirken erst mit der naechsten Etappe. Atmosphaeren, Uebergaenge, Dauereffekte und Glutextras fehlen hier, bis ihr
-       Effekt gebaut ist: Bis dahin sind sie "Coming soon" und lassen sich auch frei nicht setzen. */
-    const GEBAUT = new Set(BELOHNUNGEN.filter(b => ['popup', 'scheme', 'frame', 'shine', 'title'].includes(b.art)).map(b => b.id));
+    /* Extras, die es als waehlbaren Wert schon gibt und die wirken: Popup, Schema, Rahmen, Glanz, Titel und die beiden
+       wandernden Rauchfarben. Atmosphaeren, Uebergaenge, Dauereffekte, Funken und Ringe fehlen hier, bis ihr Effekt gebaut ist:
+       Bis dahin sind sie "Coming soon" und lassen sich auch frei nicht setzen. */
+    const GEBAUT = new Set(BELOHNUNGEN.filter(b => ['popup', 'scheme', 'frame', 'shine', 'title'].includes(b.art) || b.id === 'ember-rainbow' || b.id === 'ember-galaxy').map(b => b.id));
     // Jede Einstellung, in der ein Extra gewaehlt wird, einmal mit ihrem neutralen Wert.
     const FELDER = [...new Map(BELOHNUNGEN.filter(b => b.feld).map(b => [b.feld.join('.'), { gruppe: b.feld[0], schluessel: b.feld[1], standard: b.standard }])).values()];
 
@@ -4348,6 +4391,7 @@ module.exports = meta => {
 
   function ManagerComponent({ onRequestClose }) {
     const mainComponent = useRef(null);
+    const extras = useManagerExtras();
     useEffect(() => {
       let mouseDownOnPopout = false;
 
@@ -4424,6 +4468,8 @@ module.exports = meta => {
       "aria-modal": "true",
       style: { overflow: 'visible' },
       className: [constants.messagesPopoutClasses?.messagesPopoutWrap, 'DynamicBackgrounds-popoutWrap'].filter(Boolean).join(' '),
+      // Rahmen, Glanz und Farbschema aus den Erfolgen: nur gesetzt, wenn frei und gewaehlt.
+      'data-frame': extras.frame, 'data-shine': extras.shine, 'data-scheme': extras.scheme
     }, jsx('div', { className: 'DynamicBackgrounds-popoutInner' }, jsx(ManagerBody)) )
   }
 
@@ -6472,7 +6518,7 @@ module.exports = meta => {
   }
 
   /** Runder Symbolknopf der Werkzeugleiste. Das title-Attribut wird dort unterdrueckt, deshalb Discords Tooltip. */
-  function BarButton({ label, tooltip, path, className, badge, ...rest }) {
+  function BarButton({ label, tooltip, path, className, badge, sub, ...rest }) {
     return jsx(constants.nativeUI.Tooltip, {
       spacing: 8,
       position: 'bottom',
@@ -6488,7 +6534,8 @@ module.exports = meta => {
         children: [
           jsx('svg', { key: 'i', width: 20, height: 20, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true',
             children: jsx('path', { d: path }) }),
-          badge ? jsx('span', { key: 'b', className: 'DynamicBackgrounds-barBadge', 'aria-hidden': 'true' }, String(badge)) : null
+          badge ? jsx('span', { key: 'b', className: 'DynamicBackgrounds-barBadge', 'aria-hidden': 'true' }, String(badge)) : null,
+          sub ? jsx('span', { key: 's', className: 'DynamicBackgrounds-barSub', 'aria-hidden': 'true' }, sub) : null
         ]
       })
     });
@@ -7333,8 +7380,7 @@ module.exports = meta => {
     }
     return jsx('div', { className: 'DynamicBackgrounds-row stacked' }, [
       jsx('div', { key: 't', className: 'DynamicBackgrounds-rowText' }, [
-        jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, label),
-        jsx('span', { key: 'n', className: 'DynamicBackgrounds-rowNote' }, 'Takes effect in a coming update')
+        jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, label)
       ]),
       jsx('div', { key: 'c', className: 'DynamicBackgrounds-filterChips' + (art === 'title' ? ' scroll' : ''), role: 'group', 'aria-label': label }, knoepfe)
     ]);
@@ -7437,16 +7483,26 @@ module.exports = meta => {
     return daten;
   }
 
+  /** Die Extras des Managers (Rahmen, Glanz, Schema) fuer die data-Attribute; liest neu, sobald der Stand steht oder sich aendert. */
+  function useManagerExtras() {
+    const [settings] = useSettings();
+    useErfolge();
+    return managerExtras(settings.achievements, erfolge.erlaubt);
+  }
+
   const symbol = (pfad, groesse, key) => jsx('svg', { key, className: 'DynamicBackgrounds-miniIcon', width: groesse, height: groesse, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, jsx('path', { d: pfad }));
 
   /** Knopf der Werkzeugleiste mit dem Pokal-Level; ohne eingeschaltete Erfolge gibt es ihn nicht. */
   function TrophyButton({ onClick }) {
-    const stufe = useErfolge().level.level;
+    const { level, titel } = useErfolge(), [settings] = useSettings();
+    const stufe = level.level, name = gewaehlterTitel(titel, settings.achievements?.title);
     return jsx(BarButton, {
       label: 'Achievements',
-      tooltip: stufe ? 'Achievements (level ' + stufe + ')' : 'Achievements',
+      tooltip: (stufe ? 'Achievements (level ' + stufe + ')' : 'Achievements') + (name ? ', ' + name : ''),
       path: BAR_ICONS.trophy,
       badge: stufe || null,
+      // Der Titel steht klein unter dem Knopf; ohne Wahl gibt es nichts.
+      sub: name,
       onClick
     });
   }
@@ -7509,7 +7565,7 @@ module.exports = meta => {
             jsx('span', { key: 'p', className: 'DynamicBackgrounds-trophyProgress' }, kopf.bisNaechstes + (kopf.bisNaechstes === 1 ? ' point' : ' points') + ' to level ' + kopf.naechstes)
           ]),
           jsx('div', { key: 'sum', className: 'DynamicBackgrounds-trophySummary' }, [
-            jsx('span', { key: 't' }, ['Title: ', jsx('strong', { key: 'n' }, kopf.titel || 'None')]),
+            kopf.titel ? jsx('span', { key: 't', className: 'DynamicBackgrounds-trophyTitle' }, ['Title: ', jsx('strong', { key: 'n' }, kopf.titel)]) : null,
             jsx('span', { key: 'a' }, [jsx('strong', { key: 'n' }, kopf.stufen), ' of ' + kopf.stufenGesamt + ' levels reached']),
             jsx('span', { key: 'b' }, [jsx('strong', { key: 'n' }, kopf.erreicht), ' of ' + kopf.gesamt + ' achievements unlocked']),
             jsx('span', { key: 'x' }, [jsx('strong', { key: 'n' }, kopf.extras), ' of ' + kopf.extrasGesamt + ' extras unlocked'])
@@ -7558,7 +7614,7 @@ module.exports = meta => {
       }, e.gewaehlt ? 'Applied' : 'Apply') : null
     ]);
     return [
-      jsx('p', { key: 'note', className: 'DynamicBackgrounds-sectionHint' }, 'Pop-up styles, color schemes, frames, shine and titles can be applied here. They take effect in a coming update.'),
+      jsx('p', { key: 'note', className: 'DynamicBackgrounds-sectionHint' }, 'Unlocked extras can be applied here. Extras marked "coming soon" are unlocked, but their effect is still to come.'),
       ...belohnungsGruppen(belohnungen, titel, settings).map(g => jsx('section', { key: g.art, className: 'DynamicBackgrounds-settingsSection' }, [
         jsx('h3', { key: 't', className: 'DynamicBackgrounds-sectionTitle' }, g.text + ' (' + g.freigeschaltet + ' of ' + g.gesamt + ')'),
         jsx('div', { key: 'g', className: 'DynamicBackgrounds-rewardGrid' }, g.eintraege.map(eintrag))
@@ -7685,6 +7741,8 @@ module.exports = meta => {
             jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, 'Smoke color'),
             jsx('div', { key: 'c', className: 'DynamicBackgrounds-filterChips' }, [
               ...Object.entries(glutFarben).map(([name, text]) => kategorienChip(name, text, settings.ember.color === name, () => setzeEinstellung('ember', 'color', name))),
+              // Freie Rauchfarben aus den Erfolgen sind echte Farbwahlen; der Motor laesst sie wandern.
+              ...freieExtras(belohnungen, 'ember', Object.keys(glutFarben)).map(g => kategorienChip(g.id, g.name, settings.ember.color === g.wert, () => setzeEinstellung('ember', 'color', g.wert))),
               // Rauchfarben aus den Erfolgen: ausgegraut mit Schloss und Hinweis, bis sie frei und gebaut sind.
               ...gesperrteExtras(belohnungen, 'ember', Object.keys(glutFarben)).map(g => jsx('button', {
                 key: g.id, type: 'button', disabled: true, title: g.hinweis, className: 'DynamicBackgrounds-filterChip locked'
@@ -8866,6 +8924,22 @@ module.exports = meta => {
   box-shadow: 0 4px 14px -4px var(--dbm-accent);
 }
 .DynamicBackgrounds-barBtn.primary:hover { filter: brightness(1.12); }
+/* Der gewaehlte Titel steht klein unter dem Pokal-Knopf, in dem Rand unter der Leiste. */
+.DynamicBackgrounds-barSub {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 50%;
+  max-width: 96px;
+  overflow: hidden;
+  transform: translateX(-50%);
+  color: var(--dbm-text-muted);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
 /* Abzeichen am Pokal: die Summe der erreichten Stufen. */
 .DynamicBackgrounds-barBtn { position: relative; }
 .DynamicBackgrounds-barBadge {
@@ -9567,6 +9641,121 @@ module.exports = meta => {
 }
 @media (prefers-reduced-motion: reduce) {
   .DynamicBackgrounds-imageWrapper:hover { translate: none; }
+}
+
+/* BELOHNUNGEN DER ERFOLGE im Manager: Kachelrahmen, Glanz und Farbschema.
+   Alles haengt an data-Attributen der Manager-Wurzel (frame, shine, scheme). Sie stehen nur, wenn das Extra frei und
+   gewaehlt ist; ohne Attribut greift keine dieser Regeln. Kein :has(), kein Filter und keine Dauer-Animation auf den Kacheln. */
+
+/* Rahmen: ein Ring auf dem ::before der Kachel (dort lag die helle Innenkante), per Maske auf 2px begrenzt.
+   Ohne mask-composite wuerde das Pseudoelement das Bild verdecken, deshalb nur mit dessen Unterstuetzung. */
+@supports (mask-composite: exclude) {
+  .DynamicBackgrounds-popoutWrap[data-frame] .DynamicBackgrounds-imageWrapper::before {
+    padding: 2px;
+    box-sizing: border-box;
+    box-shadow: none;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+  }
+  .DynamicBackgrounds-popoutWrap[data-frame="golden"] .DynamicBackgrounds-imageWrapper::before {
+    background: linear-gradient(135deg, #fff1b3 0%, #ffd166 22%, #a8741a 48%, #ffd166 74%, #fff1b3 100%);
+  }
+  /* Der Regenbogen steht still und laeuft nur auf der Kachel unter der Maus und auf dem aktiven Bild: eine laufende
+     Flaeche auf jeder Kachel waere bei grossen Sammlungen eine Dauerlast. Erste und letzte Farbe sind gleich, der
+     Verlauf wandert um genau eine Bildbreite, die Schleife ist nahtlos. */
+  .DynamicBackgrounds-popoutWrap[data-frame="rainbow"] .DynamicBackgrounds-imageWrapper::before {
+    background: linear-gradient(90deg, #ff5e7e, #ffd166, #5eead4, #7c8cff, #ff5e7e) 0 0 / 200% 100% repeat-x;
+  }
+  .DynamicBackgrounds-popoutWrap[data-frame="neon"] .DynamicBackgrounds-imageWrapper::before {
+    background: var(--dbm-accent);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @supports (mask-composite: exclude) {
+    .DynamicBackgrounds-popoutWrap[data-frame="rainbow"] .DynamicBackgrounds-imageWrapper:is(:hover, :focus-visible, .selected)::before {
+      animation: DynamicBackgrounds-frameFlow 3s linear infinite;
+    }
+  }
+}
+@keyframes DynamicBackgrounds-frameFlow {
+  from { background-position: 0 0; }
+  to { background-position: 200% 0; }
+}
+/* Das Leuchten liegt auf der Kachel selbst, weil die Maske des Rings es abschneiden wuerde. Beide Zustaende haben
+   gleich viele Schatten, damit der Uebergang interpolierbar bleibt. */
+.DynamicBackgrounds-popoutWrap[data-frame="neon"] .DynamicBackgrounds-imageWrapper {
+  box-shadow: 0 0 10px 0 color-mix(in srgb, var(--dbm-accent) 60%, transparent), 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+.DynamicBackgrounds-popoutWrap[data-frame="neon"] .DynamicBackgrounds-imageWrapper:hover {
+  box-shadow: 0 0 18px 1px color-mix(in srgb, var(--dbm-accent) 75%, transparent), 0 14px 28px rgba(0, 0, 0, 0.55);
+}
+
+/* Glanz: Varianten des Holo-Glanzes, ebenfalls nur beim Ueberfahren und mit derselben Position (--holo-x, --holo-y). */
+.DynamicBackgrounds-popoutWrap[data-shine="glitter"] .DynamicBackgrounds-imageWrapper:hover::after,
+.DynamicBackgrounds-popoutWrap[data-shine="glitter"] .DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackCard:is(.is-top, .is-travel)::after {
+  background:
+    radial-gradient(circle at var(--holo-x, 50%) var(--holo-y, 50%), rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0) 50%),
+    radial-gradient(circle, #fff 0 1px, transparent 1.6px),
+    radial-gradient(circle, #ffe7a0 0 1px, transparent 1.6px),
+    radial-gradient(circle, #bfe3ff 0 1.2px, transparent 1.8px);
+  background-size: 100% 100%, 19px 23px, 29px 31px, 37px 41px;
+  background-position: 0 0, 0 0, 7px 11px, 13px 5px;
+  mask-image: radial-gradient(circle at var(--holo-x, 50%) var(--holo-y, 50%), #000 0, rgba(0, 0, 0, 0.2) 60%, transparent 100%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .DynamicBackgrounds-popoutWrap[data-shine="glitter"] .DynamicBackgrounds-imageWrapper:hover::after,
+  .DynamicBackgrounds-popoutWrap[data-shine="glitter"] .DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackCard:is(.is-top, .is-travel)::after {
+    animation: DynamicBackgrounds-holoIn 220ms ease-out, DynamicBackgrounds-glitter 1.2s step-end infinite;
+  }
+}
+@keyframes DynamicBackgrounds-glitter {
+  0% { background-position: 0 0, 0 0, 7px 11px, 13px 5px; }
+  33% { background-position: 0 0, 9px 4px, 15px 2px, 4px 17px; }
+  66% { background-position: 0 0, 3px 15px, 21px 19px, 20px 9px; }
+}
+.DynamicBackgrounds-popoutWrap[data-shine="aurora"] .DynamicBackgrounds-imageWrapper:hover::after,
+.DynamicBackgrounds-popoutWrap[data-shine="aurora"] .DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackCard:is(.is-top, .is-travel)::after {
+  background:
+    radial-gradient(circle at var(--holo-x, 50%) var(--holo-y, 50%), rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0) 55%),
+    linear-gradient(115deg, rgba(0, 0, 0, 0) 6%, rgba(70, 255, 170, 0.26) 26%, rgba(120, 90, 255, 0.3) 46%, rgba(70, 230, 200, 0.22) 62%, rgba(176, 92, 255, 0.26) 78%, rgba(0, 0, 0, 0) 94%);
+  background-size: 100% 100%, 280% 280%;
+  background-position: 0 0, var(--holo-x, 50%) var(--holo-y, 50%);
+}
+
+/* Farbschema: ueberschreibt nur die Farben des Managers, an dessen Wurzel. --db-accent-* wird hier lokal gesetzt, damit
+   auch das, was die Akzentfarbe des Bildes direkt liest, im Schema bleibt; Discord und das Theme sehen davon nichts. */
+.DynamicBackgrounds-popoutWrap[data-scheme="midnight"] {
+  --dbm-surface: hsl(224 52% 6%);
+  --dbm-surface-raised: hsl(224 42% 10%);
+  --dbm-surface-hover: hsl(224 38% 15%);
+  --dbm-line: rgba(140, 170, 255, 0.12);
+  --dbm-text: #e9eeff;
+  --dbm-text-muted: rgba(233, 238, 255, 0.62);
+  --db-accent-1: #7a97ff;
+  --db-accent-2: #3d5bd9;
+  --db-accent-1-contrast: #050a1f;
+}
+.DynamicBackgrounds-popoutWrap[data-scheme="sakura"] {
+  --dbm-surface: hsl(335 26% 9%);
+  --dbm-surface-raised: hsl(335 22% 14%);
+  --dbm-surface-hover: hsl(335 20% 19%);
+  --dbm-line: rgba(255, 200, 225, 0.14);
+  --dbm-text: #fff5f9;
+  --dbm-text-muted: rgba(255, 245, 249, 0.66);
+  --db-accent-1: #ff9ec4;
+  --db-accent-2: #ffd1e3;
+  --db-accent-1-contrast: #3b0d24;
+}
+.DynamicBackgrounds-popoutWrap[data-scheme="neon"] {
+  --dbm-surface: hsl(265 50% 5%);
+  --dbm-surface-raised: hsl(265 40% 9%);
+  --dbm-surface-hover: hsl(265 36% 14%);
+  --dbm-line: rgba(0, 240, 255, 0.16);
+  --dbm-text: #f1fdff;
+  --dbm-text-muted: rgba(241, 253, 255, 0.62);
+  --db-accent-1: #21f0ff;
+  --db-accent-2: #ff2bd6;
+  --db-accent-1-contrast: #031014;
 }
 
 
@@ -11412,6 +11601,48 @@ input.DynamicBackgrounds-numField:focus-visible {
   to { background-position: 0 0, 200% 0; }
 }
 
+/* Popup-Designs: data-style steht nur, wenn das Design frei und gewaehlt ist; default hat kein Attribut. Alle haben eine
+   feste Hintergrundfarbe. Die Regeln tragen data-tier mit, damit sie die Stufenregeln (Regenbogenrahmen) uebertreffen. */
+.DynamicBackgrounds-trophyToast[data-style="holo"]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(115deg, rgba(255, 255, 255, 0) 15%, rgba(255, 90, 170, 0.22) 34%, rgba(255, 226, 90, 0.2) 44%, rgba(90, 235, 200, 0.22) 54%, rgba(120, 140, 255, 0.22) 64%, rgba(255, 255, 255, 0) 84%);
+  background-size: 260% 100%;
+  background-position: 20% 0;
+}
+.DynamicBackgrounds-trophyToast[data-style="holo"][data-motion]::after { animation: DynamicBackgrounds-toastHolo 3.2s ease-in-out infinite alternate; }
+@keyframes DynamicBackgrounds-toastHolo {
+  from { background-position: 0% 0; }
+  to { background-position: 100% 0; }
+}
+.DynamicBackgrounds-trophyToast[data-style="neon"][data-tier] {
+  border-color: #5ff3ff;
+  background: #080a12;
+  box-shadow: 0 0 0 1px rgba(95, 243, 255, 0.35), 0 0 16px rgba(95, 243, 255, 0.65), 0 0 34px rgba(255, 64, 216, 0.35), inset 0 0 14px rgba(95, 243, 255, 0.22);
+}
+.DynamicBackgrounds-trophyToast[data-style="neon"][data-tier][data-motion] { animation: DynamicBackgrounds-toastIn 320ms ease-out backwards; }
+.DynamicBackgrounds-trophyToast[data-style="neon"] .DynamicBackgrounds-trophyToastName { text-shadow: 0 0 8px rgba(95, 243, 255, 0.6); }
+/* Retro: kantig, Rahmen mit abgestuften Ecken wie aus Pixeln, Blockbuchstaben, stufige Bewegung. Es gibt keinen Ton. */
+.DynamicBackgrounds-trophyToast[data-style="retro"][data-tier] {
+  border: 4px solid var(--tc);
+  border-radius: 0;
+  background: #1b1f33;
+  box-shadow: none;
+  clip-path: polygon(0 4px, 4px 4px, 4px 0, calc(100% - 4px) 0, calc(100% - 4px) 4px, 100% 4px, 100% calc(100% - 4px), calc(100% - 4px) calc(100% - 4px), calc(100% - 4px) 100%, 4px 100%, 4px calc(100% - 4px), 0 calc(100% - 4px));
+  font-family: "Lucida Console", "Courier New", monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.DynamicBackgrounds-trophyToast[data-style="retro"][data-tier][data-motion] { animation: DynamicBackgrounds-toastIn 400ms steps(5) backwards; }
+.DynamicBackgrounds-trophyToast[data-style="minimal"][data-tier] {
+  border: 1px solid color-mix(in srgb, var(--tc) 60%, transparent);
+  border-radius: 8px;
+  background: #232428;
+  box-shadow: none;
+}
+
 /* GLUT IM BILD: eine Flaeche ueber Bild und Uebergang, im Container, damit sie mit Dauereffekt
    und Parallax mitgeht. */
 .DynamicBackgrounds-emberCanvas {
@@ -12587,10 +12818,16 @@ input.DynamicBackgrounds-numField:focus-visible {
     const moeglich = () => wahl().enabled && !prefersReducedMotion() && glutDaten.hatWelche();
     function werte(o = {}) {
       const e = wahl(), alle = e.color === 'custom' ? e.custom : e.color;
-      const ton = (f, natur) => f === 'natural' ? natur : f === 'white' ? [1, 1, 1] : rauchTon(f === 'accent' ? getComputedStyle(document.documentElement).getPropertyValue('--db-accent-1') : f);
+      // Eine wandernde Farbe gilt nur, solange sie frei ist; sonst wie natural, ob sie nun in den Einstellungen oder in den Daten des Bildes steht.
+      const wandert = f => Object.hasOwn(GLUT_FARBEN_ERFOLG, f);
+      const gilt = f => wandert(f) && !erfolge.erlaubt('ember', 'color', f) ? 'natural' : f;
+      const ton = (f, natur) => f === 'natural' || wandert(f) ? natur : f === 'white' ? [1, 1, 1] : rauchTon(f === 'accent' ? getComputedStyle(document.documentElement).getPropertyValue('--db-accent-1') : f);
+      const fm = gilt(o.color ?? alle), fg = gilt(o.emberColor ?? o.color ?? alle);
       return { staerke: e.strength / 100, werte: {
         abstand: o.interval ?? e.interval, verweilen: o.linger ?? e.linger, verteilen: (o.spread ?? e.spread) / 100, tempo: e.speed / 100,
-        farbe: ton(o.color ?? alle, GLUT_NATUR.mund), farbeGlut: ton(o.emberColor ?? o.color ?? alle, GLUT_NATUR.glut)
+        farbe: ton(fm, GLUT_NATUR.mund), farbeGlut: ton(fg, GLUT_NATUR.glut),
+        // Der Motor setzt die Farbe dann je Bild aus seiner Uhr; hier steht nur die Art.
+        ...(wandert(fm) ? { farbeArt: fm } : {}), ...(wandert(fg) ? { farbeGlutArt: fg } : {})
       } };
     }
     function setzeWerte() { if (eintrag) flaeche?.sende(werte(eintrag.o)); }
@@ -12778,14 +13015,14 @@ input.DynamicBackgrounds-numField:focus-visible {
           taster(f, k === 'emberColor' ? 'Like exhale' : 'Settings', !an, () => stelle(k, null));
           for (const [w, name] of [['natural', 'Natural'], ['white', 'White'], ['accent', 'Image color']]) taster(f, name, an === w, () => stelle(k, w));
           // Rauchfarben aus den Erfolgen stehen gesperrt dabei, bis sie frei und gebaut sind; ein Fehler dort laesst den Editor unberuehrt.
-          if (k === 'color') {
-            try {
-              for (const g of gesperrteExtras(erfolge.belohnungen(), 'ember', Object.keys(glutFarben))) {
-                const b = el('button', 'emberButton locked', g.name); b.type = 'button'; b.disabled = true; b.title = g.hinweis; b.setAttribute('aria-label', vor + g.name + ': ' + g.hinweis);
-                f.append(b);
-              }
-            } catch (err) { console.error(err); }
-          }
+          try {
+            const lohn = erfolge.belohnungen();
+            for (const g of freieExtras(lohn, 'ember', Object.keys(glutFarben))) taster(f, g.name, an === g.wert, () => stelle(k, g.wert));
+            if (k === 'color') for (const g of gesperrteExtras(erfolge.belohnungen(), 'ember', Object.keys(glutFarben))) {
+              const b = el('button', 'emberButton locked', g.name); b.type = 'button'; b.disabled = true; b.title = g.hinweis; b.setAttribute('aria-label', vor + g.name + ': ' + g.hinweis);
+              f.append(b);
+            }
+          } catch (err) { console.error(err); }
           for (const [hex, name] of Object.entries(GLUT_FARBEN)) {
             const b = el('button', 'emberSwatch'); b.type = 'button'; b.title = name; b.style.background = hex;
             b.setAttribute('aria-label', vor + name); b.setAttribute('aria-pressed', String(an === hex));
@@ -13051,6 +13288,8 @@ input.DynamicBackgrounds-numField:focus-visible {
     const el = (tag, klasse, text) => { const e = document.createElement(tag); if (klasse) e.className = 'DynamicBackgrounds-' + klasse; if (text) e.textContent = text; return e; };
     // Streamer Mode zaehlt auch dann, wenn das Verbergen privater Kategorien dafuer ausgeschaltet ist.
     const unterdrueckt = () => constants.settings?.achievements?.popups === false || privacy.streamerAn() || privacy.verborgen();
+    // Das gewaehlte Design, wenn es frei und gebaut ist; default hat kein Attribut. Minimal und Retro bleiben ohne Bewegung und Glanz.
+    const popupStil = () => { const w = constants.settings?.achievements?.popupStyle; return typeof w === 'string' && w !== 'default' && erfolge.erlaubt('achievements', 'popupStyle', w) ? w : null; };
 
     function entferne(k) {
       clearTimeout(schlussTimer); schlussTimer = null;
@@ -13078,14 +13317,16 @@ input.DynamicBackgrounds-numField:focus-visible {
         document.body.appendChild(wurzel);
       }
       const k = el('div', 'trophyToast'), symbol = el('span', 'trophyToastIcon'), text = el('span', 'trophyToastText');
+      const stil = popupStil(), bewegt = !prefersReducedMotion() && stil !== 'minimal';
       k.setAttribute('data-tier', eintrag.tier);
-      if (!prefersReducedMotion()) k.setAttribute('data-motion', '');
+      if (stil) k.setAttribute('data-style', stil);
+      if (bewegt) k.setAttribute('data-motion', '');
       symbol.setAttribute('aria-hidden', 'true');
       symbol.innerHTML = SYMBOL;
       text.append(el('span', 'trophyToastName', eintrag.name), el('span', 'trophyToastTier', eintrag.stufe));
       if (eintrag.belohnung) text.append(el('span', 'trophyToastReward', eintrag.belohnung));
       k.append(symbol, text);
-      if (!prefersReducedMotion()) k.appendChild(el('span', 'trophyToastShine'));
+      if (bewegt && stil !== 'retro' && stil !== 'holo') k.appendChild(el('span', 'trophyToastShine'));
       k.addEventListener('click', () => schliesse(k));
       wurzel.appendChild(k);
       karte = k;
@@ -14120,7 +14361,8 @@ input.DynamicBackgrounds-numField:focus-visible {
         constants.settings.slideshow.enabled && slideShowManager.start();
         // Erst hier: Der Bestand steht, und ein Fehler im Kern soll den Start nicht stoeren. Das Popup hoert vorher zu, damit es die Sammelmeldung des ersten Starts bekommt.
         try { erfolgePopup.start(); } catch (err) { console.error('%c[DynamicBackgrounds] %cAchievement pop-ups could not start:', "color:#DBDCA6;font-weight:bold", "", err); }
-        Array.isArray(constants._cachedImages) && erfolge.starte().catch(err => console.error('%c[DynamicBackgrounds] %cAchievements could not start:', "color:#DBDCA6;font-weight:bold", "", err));
+        // Die wandernden Rauchfarben gelten erst, wenn der Stand gelesen ist, und fallen mit ihm (Zuruecksetzen) wieder weg: Die Glut liest ihre Werte bei jeder Aenderung neu.
+        Array.isArray(constants._cachedImages) && erfolge.starte().then(() => erfolge.beiAenderung(() => glut.erneuere(true))).catch(err => console.error('%c[DynamicBackgrounds] %cAchievements could not start:', "color:#DBDCA6;font-weight:bold", "", err));
         constants.settings.overwriteCSS && themeObserver.start();
         addButton();
       } catch (e) {
