@@ -3074,6 +3074,8 @@ module.exports = meta => {
 
      Schnittstelle fuer Popup, Trophaeenseite und Einstellungen: abonniere, karten,
      belohnungen, istFrei, level, titel, zuruecksetzen, schalte, pruefung. */
+  // NUR ZUM TESTEN, vor dem Release auf false: schaltet jede Belohnung frei, ohne den gespeicherten Stand zu aendern.
+  const ERFOLGE_ALLES_FREI = true;
   const erfolge = function () {
     const SCHLUESSEL = 'achievements';
     const FORMAT = 2;                     // 1 war das Grundgeruest; sein Siegel gilt weiter, die neuen Felder fangen bei null an
@@ -3616,7 +3618,7 @@ module.exports = meta => {
 
     /* Belohnungen */
     const frei = (b, s) => {
-      if (b.frei) return true;
+      if (b.frei || ERFOLGE_ALLES_FREI) return true;
       if (!s) return false;
       if (b.titel) return KATALOG.some(k => (s.stufen[k.id]?.s || 0) >= goldStufe(k));
       if (b.karte) return (s.stufen[b.karte]?.s || 0) >= b.stufe;
@@ -3629,7 +3631,7 @@ module.exports = meta => {
       const k = KARTE[b.karte];
       return k.schwellen.length === 1 ? 'Complete "' + k.name + '"' : STUFE_TEXT[STUFEN[b.stufe - 1]] + ' in "' + k.name + '"';
     }
-    const titelListe = s => s ? KATALOG.filter(k => (s.stufen[k.id]?.s || 0) >= goldStufe(k)).map(k => ({ id: k.id, name: k.name })) : [];
+    const titelListe = s => ERFOLGE_ALLES_FREI ? KATALOG.map(k => ({ id: k.id, name: k.name })) : s ? KATALOG.filter(k => (s.stufen[k.id]?.s || 0) >= goldStufe(k)).map(k => ({ id: k.id, name: k.name })) : [];
     /* "locked": Bedingung nicht erfuellt; "soon": frei, aber der Effekt ist noch nicht gebaut; "free": waehlbar. */
     const statusVon = (b, r) => !frei(b, r) ? 'locked' : GEBAUT.has(b.id) ? 'free' : 'soon';
     /** Darf dieser Wert in dieser Einstellung stehen? Nur gesperrte oder noch nicht gebaute Extras und unbekannte Werte der eigenen Auswahl sind es nicht; alles andere ist nicht Sache der Erfolge.
@@ -15251,6 +15253,7 @@ input.DynamicBackgrounds-numField:focus-visible {
         // Erst hier: Der Bestand steht, und ein Fehler im Kern soll den Start nicht stoeren. Das Popup hoert vorher zu, damit es die Sammelmeldung des ersten Starts bekommt.
         try { erfolgePopup.start(); } catch (err) { console.error('%c[DynamicBackgrounds] %cAchievement pop-ups could not start:', "color:#DBDCA6;font-weight:bold", "", err); }
         // Die wandernden Rauchfarben gelten erst, wenn der Stand gelesen ist, und fallen mit ihm (Zuruecksetzen) wieder weg: Die Glut liest ihre Werte bei jeder Aenderung neu.
+        if (ERFOLGE_ALLES_FREI) UI.showToast('Test mode: every achievement reward is unlocked.', { type: 'warning' });
         Array.isArray(constants._cachedImages) && erfolge.starte().then(() => erfolge.beiAenderung(() => glut.erneuere(true))).catch(err => console.error('%c[DynamicBackgrounds] %cAchievements could not start:', "color:#DBDCA6;font-weight:bold", "", err));
         constants.settings.overwriteCSS && themeObserver.start();
         addButton();
