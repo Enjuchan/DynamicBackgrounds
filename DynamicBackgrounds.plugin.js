@@ -303,7 +303,7 @@ const GLUT_BILD = {
 const GLUT_FIGUR = {
   size:       { min: 10, max: 300, standard: 100, name: 'Size', suffix: ' %', feld: 'groesse', teil: 'mund' },
   amount:     { min: 10, max: 250, standard: 100, name: 'Amount', suffix: ' %', feld: 'menge', teil: 'mund' },
-  breath:     { min: 1, max: 15, standard: 3.2, step: 0.1, name: 'Breath length', suffix: ' s', feld: 'dauer', teiler: 1, teil: 'mund' },
+  breath:     { min: 1, max: 60, standard: 3.2, step: 0.1, name: 'Breath length', suffix: ' s', feld: 'dauer', teiler: 1, teil: 'mund' },
   width:      { min: 20, max: 300, standard: 100, name: 'Smoke width', suffix: ' %', feld: 'breite', teil: 'mund' },
   cloud:      { min: 0, max: 300, standard: 100, name: 'Cloud size', suffix: ' %', feld: 'wolke', teil: 'mund', blow: true },
   viewer:     { min: 0, max: 100, standard: 0, name: 'Toward viewer', suffix: ' %', feld: 'zu', teil: 'mund', blow: true },
@@ -357,10 +357,8 @@ function glutAufFlaeche(eintrag, seite, x = 50, y = 50, pusten = true, takt = 18
     const g = glimmen && p.g ? um(p.g) : null, m = pusten && p.m ? um(p.m) : null;
     for (const [k, f] of Object.entries(GLUT_FIGUR)) if (o[k] != null && (f.teil === 'glut' ? g : m)) aus[f.feld] = o[k] / (f.teiler ?? 100);
     // Die Groesse gehoert zum Bild: Wird es beschnitten und damit groesser gezeigt, waechst alles mit.
-    // Wer der Glut keine eigene Groesse und kein eigenes Tempo gibt, meint mit size und speed beide.
-    if (g && o.emberSpeed == null && o.speed != null) aus.tempoGlut = o.speed / 100;
     aus.groesse = (o.size ?? 100) / 100 / vy;
-    aus.glutGroesse = (o.emberSize ?? o.size ?? 100) / 100 / vy;
+    aus.glutGroesse = (o.emberSize ?? 100) / 100 / vy;
     if (g) {
       aus.gx = g[0]; aus.gy = 1 - g[1];
       if (p.e) { const e = um(p.e); aus.ex = (e[0] - g[0]) * seite; aus.ey = g[1] - e[1]; }
@@ -11218,9 +11216,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       }
       const teilVon = k => k === 'style' ? 'mund' : GLUT_FIGUR[k]?.teil;
       const fuerEine = k => o.wahl != null && teilVon(k) === o.wahl.teil;
-      const holeRoh = k => (fuerEine(k) ? o.liste[o.wahl.i].o?.[k] : undefined) ?? o.optionen[k];
-      const erbt = { emberSize: 'size', emberSpeed: 'speed' };
-      const hole = k => holeRoh(k) ?? (erbt[k] ? (o.wahl ? o.liste[o.wahl.i].o?.[erbt[k]] : undefined) ?? o.optionen[erbt[k]] : undefined);
+      const hole = k => (fuerEine(k) ? o.liste[o.wahl.i].o?.[k] : undefined) ?? o.optionen[k];
       /** Mit angewaehltem Teil (Pusten oder Glut einer Figur) gilt ein Wert nur fuer ihn, sonst fuer alle. */
       function setze(k, wert) {
         if (fuerEine(k)) { o.liste[o.wahl.i].o = { ...o.liste[o.wahl.i].o, [k]: wert }; return; }
