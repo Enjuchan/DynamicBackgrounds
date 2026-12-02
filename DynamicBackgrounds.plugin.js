@@ -253,7 +253,7 @@ const BEREICHE = {
   ambient:    [['transition', 'ambient'], ['transition', 'ambientSpeed'], ['transition', 'atmosphere'], ['transition', 'atmosphereStrength'], ['transition', 'atmosphereSpeed'], [null, 'atmospherePause']],
   image:      [['adjustment', 'dimming'], ['adjustment', 'blur'], ['adjustment', 'grayscale'], ['adjustment', 'saturate'], ['adjustment', 'contrast'], ['adjustment', 'xPosition'], ['adjustment', 'yPosition'], ['adjustment', 'parallax']],
   // Wie bei Diashow und Uebergang: Der Schalter gehoert nicht zum Reset.
-  ember:      [['ember', 'glow'], ['ember', 'exhale'], ['ember', 'strength'], ['ember', 'interval'], ['ember', 'linger'], ['ember', 'spread'], ['ember', 'speed'], ['ember', 'color'], ['ember', 'custom']],
+  ember:      [['ember', 'glow'], ['ember', 'exhale'], ['ember', 'sparks'], ['ember', 'strength'], ['ember', 'interval'], ['ember', 'linger'], ['ember', 'spread'], ['ember', 'speed'], ['ember', 'color'], ['ember', 'custom']],
   hover:      [[null, 'hoverEffect']],
   photo:      [[null, 'photoKey']],
   /* Weder der Schalter privacyHidden noch die Liste der privaten Kategorien
@@ -321,7 +321,7 @@ const GLUT_FIGUR = {
   breath:     { min: 1, max: 60, standard: 3.2, step: 0.1, name: 'Breath length', suffix: ' s', feld: 'dauer', teiler: 1, teil: 'mund' },
   width:      { min: 20, max: 300, standard: 100, name: 'Smoke width', suffix: ' %', feld: 'breite', teil: 'mund' },
   cloud:      { min: 0, max: 300, standard: 100, name: 'Cloud size', suffix: ' %', feld: 'wolke', teil: 'mund', blow: true },
-  viewer:     { min: 0, max: 100, standard: 0, name: 'Toward viewer', suffix: ' %', feld: 'zu', teil: 'mund', blow: true },
+  viewer:     { min: 0, max: 100, standard: 0, name: 'Toward viewer', suffix: ' %', feld: 'zu', teil: 'mund', blow: true, ring: true },
   speed:      { min: 10, max: 300, standard: 100, name: 'Smoke speed', suffix: ' %', feld: 'tempoMund', teil: 'mund' },
   emberSize:  { min: 10, max: 300, standard: 100, name: 'Size', suffix: ' %', feld: 'glutGroesse', teil: 'glut' },
   emberSmoke: { min: 0, max: 400, standard: 100, name: 'Smoke', suffix: ' %', feld: 'rauch', teil: 'glut' },
@@ -339,7 +339,7 @@ const glutFarben = { natural: 'Natural', white: 'White', accent: 'Image color', 
 // Wandernde Rauchfarben aus den Erfolgen: als Wert bekannt, ob sie gelten, entscheidet der Kern der Erfolge.
 const GLUT_FARBEN_ERFOLG = { rainbow: 'Rainbow', galaxy: 'Galaxy' };
 function bereinigeGlut(ember) {
-  const e = { enabled: ember?.enabled !== false, glow: ember?.glow !== false, exhale: ember?.exhale !== false };
+  const e = { enabled: ember?.enabled !== false, glow: ember?.glow !== false, exhale: ember?.exhale !== false, sparks: ember?.sparks === true };
   for (const [k, g] of Object.entries(GLUT_GRENZEN)) e[k] = begrenzeZahl(ember?.[k], g.min, g.max, g.standard);
   e.color = Object.hasOwn(glutFarben, ember?.color) || Object.hasOwn(GLUT_FARBEN_ERFOLG, ember?.color) ? ember.color : 'natural';
   e.custom = /^#[0-9a-f]{6}$/i.test(ember?.custom || '') ? ember.custom : '#ff8fc0';
@@ -348,7 +348,7 @@ function bereinigeGlut(ember) {
 const istStelle = p => Array.isArray(p) && p.length === 2 && p.every(z => Number.isFinite(z) && z >= -0.5 && z <= 1.5);
 function leseGlutOptionen(o, nurFigur) {
   const aus = {};
-  if (o?.style === 'blow' || o?.style === 'drift') aus.style = o.style;
+  if (o?.style === 'blow' || o?.style === 'drift' || o?.style === 'rings') aus.style = o.style;
   const istFarbe = f => f === 'natural' || f === 'white' || f === 'accent' || (typeof f === 'string' && Object.hasOwn(GLUT_FARBEN_ERFOLG, f)) || (typeof f === 'string' && /^#[0-9a-f]{6}$/i.test(f));
   if (!nurFigur) for (const k of ['color', 'emberColor']) if (istFarbe(o?.[k])) aus[k] = o[k];
   if (typeof o?.sync === 'boolean') aus.sync = o.sync;
@@ -367,8 +367,10 @@ function leseGlut(eintrag) {
   return punkte.length ? { seite: eintrag.seite, punkte, ...mitO(leseGlutOptionen(eintrag.o)) } : null;
 }
 /** Vom Bild auf die Flaeche, wie background-size: cover mit Position x und y in Prozent. Ergebnis fuer glutMotor, y von unten;
-    ohne gx nur Mund, ohne mx nur Glut. Was nach den Schaltern nichts mehr zeigt, faellt weg. */
-function glutAufFlaeche(eintrag, seite, x = 50, y = 50, pusten = true, takt = 18, glimmen = true) {
+    ohne gx nur Mund, ohne mx nur Glut. Was nach den Schaltern nichts mehr zeigt, faellt weg.
+    frei: Welche Extras aus den Erfolgen gelten (ringe, funken); ein Stil rings, der nicht frei ist, wirkt wie Drift,
+    und Funken gibt es nur mit frei.funken. */
+function glutAufFlaeche(eintrag, seite, x = 50, y = 50, pusten = true, takt = 18, glimmen = true, frei = {}) {
   const vx = Math.min(1, seite / eintrag.seite), vy = Math.min(1, eintrag.seite / seite);
   const um = p => [(p[0] - (1 - vx) * x / 100) / vx, (p[1] - (1 - vy) * y / 100) / vy];
   // Wer im Takt pustet, beginnt mit dem ersten dieser Figuren.
@@ -383,12 +385,14 @@ function glutAufFlaeche(eintrag, seite, x = 50, y = 50, pusten = true, takt = 18
     aus.glutGroesse = (o.emberSize ?? 100) / 100 / vy;
     if (g) {
       aus.gx = g[0]; aus.gy = 1 - g[1];
+      if (frei.funken) aus.funken = true;
       if (p.e) { const e = um(p.e); aus.ex = (e[0] - g[0]) * seite; aus.ey = g[1] - e[1]; }
     }
     if (m) {
       const w = um(p.w);
       aus.mx = m[0]; aus.my = 1 - m[1]; aus.dx = (w[0] - m[0]) * seite; aus.dy = m[1] - w[1];
-      if (o.style !== 'blow') aus.quillt = true;
+      if (o.style === 'rings' && frei.ringe) aus.ringe = true;
+      else if (o.style !== 'blow') aus.quillt = true;
     }
     return aus;
   }).filter(q => q.gx != null || q.mx != null);
@@ -783,6 +787,34 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     return { p, ort: ortVon(p, ['K', 'w', 'h', 'r', 'zi', 'v', 's', 'n', 'u']) };
   };
   const fahnenBild = baueFahne(false), fahnenAbgabe = baueFahne(true);
+  /* RING: Ein Rauchring ist eine Roehre um eine Ellipse, dieselbe Art Schleier wie die Fahnen, nur dass die Breite hier
+     entlang der Kurvennormalen liegt, nicht in einer festen Richtung. Er teilt sich mit den Fahnen die Fragment-Shader:
+     Wie er verblasst und was er an die Luft abgibt, folgt damit derselben Rechnung wie beim uebrigen Rauch. Die Dichte
+     ist je Flaeche gleich, damit der Ring ueberall gleich hell ist.
+     c Mitte, Roehrenbreite und Wabern, e die beiden Halbachsen, q Alter und Phase. */
+  const RING_N = 96, RING_Q = 8;
+  const baueRing = abgabe => {
+    const p = gl.createProgram(), von = abgabe ? fahnenAbgabe : fahnenBild;
+    const vtext = '#version 300 es\nprecision highp float;uniform vec4 c,e,q,zi;out float G,A,D;vec2 P(float f){float w=1.+c.w*(.6*sin(3.*f+q.z)+.4*sin(5.*f-q.z*1.3+1.7)+.25*sin(2.*f+q.z*.7+4.));return(e.xy*cos(f)+e.zw*sin(f))*w;}void main(){int h=gl_VertexID/6,n=gl_VertexID-h*6,a=h/' + RING_Q + ',b=h-a*' + RING_Q + ';int da=(n==1||n==2||n==4)?1:0,db=(n==2||n==4||n==5)?1:0;float f=float(a+da)/' + RING_N + '.*6.2831853,g=float(b+db)/' + RING_Q + '.*2.-1.;vec2 T=(P(f+.02)-P(f-.02))/.04;vec2 N=vec2(T.y,-T.x)/(length(T)+1e-4)*sign(e.x*e.w-e.y*e.z);float W=c.z*(1.+.3*sin(2.*f+q.z*.8+2.)+.15*sin(4.*f-q.z));vec2 X=c.xy+P(f)+N*W*g;D=(1.+.3*sin(3.*f+q.z*1.1)+.2*sin(7.*f-q.z*.7))/(W+.004);A=q.y;G=g;gl_Position=vec4(X*zi.xy+zi.zw,0.,1.);}';
+    gl.attachShader(p, shader(gl.VERTEX_SHADER, vtext));
+    gl.attachShader(p, gl.getAttachedShaders(von.p).find(s => gl.getShaderParameter(s, gl.SHADER_TYPE) === gl.FRAGMENT_SHADER));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    return { p, ort: ortVon(p, ['c', 'e', 'q', 'zi', 'n', 'u']) };
+  };
+  const ringBild = baueRing(false), ringAbgabe = baueRing(true);
+  /* FUNKEN: Je Funke ein Lichtpunkt, gezeichnet als Punktsprite aus einem Uniform-Feld: x (Anteil der Breite), y, Groesse
+     in Pixeln und Helligkeit. Additiv wie das Glimmen. */
+  const FUNKEN = 48;
+  const funkenProg = (() => {
+    const p = gl.createProgram();
+    gl.attachShader(p, shader(gl.VERTEX_SHADER, '#version 300 es\nprecision highp float;uniform vec4 S[' + FUNKEN + '];out float B;void main(){vec4 q=S[gl_VertexID];B=q.w;gl_PointSize=q.z;gl_Position=vec4(q.x*2.-1.,q.y*2.-1.,0.,1.);}'));
+    gl.attachShader(p, shader(gl.FRAGMENT_SHADER, '#version 300 es\nprecision highp float;in float B;out vec4 o;void main(){vec2 c=gl_PointCoord*2.-1.;float r=dot(c,c),a=exp(-r*4.5)*smoothstep(1.,.6,r);vec3 C=mix(vec3(1.,.3,.06),vec3(1.,.88,.45),clamp(B*B,0.,1.));o=vec4(C*a*B,0.);}'));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    return { p, ort: ortVon(p, ['S']) };
+  })();
+  const funkenFeld = new Float32Array(FUNKEN * 4);
   const N = 'vec2 g2(vec2 p){float n=sin(dot(p,vec2(127.1,311.7)))*43758.5453;float w=fract(n)*6.2832+z*(.6+fract(n*7.3)*1.2);return vec2(cos(w),sin(w));}float N(vec2 p){vec2 i=floor(p),q=fract(p),w=q*q*q*(q*(q*6.-15.)+10.);return mix(mix(dot(g2(i),q),dot(g2(i+vec2(1.,0.)),q-vec2(1.,0.)),w.x),mix(dot(g2(i+vec2(0.,1.)),q-vec2(0.,1.)),dot(g2(i+vec2(1.,1.)),q-vec2(1.,1.)),w.x),w.y);}';
   const K = N + 'vec2 K(vec2 p){float e=.05;return vec2(N(p+vec2(0.,e))-N(p-vec2(0.,e)),N(p-vec2(e,0.))-N(p+vec2(e,0.)))/(2.*e);}';
   /* Der gepustete Strahl als ein zusammenhaengendes Stueck: Jede Stelle weiss, wann der Rauch
@@ -880,7 +912,7 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
   const ZUG = 2.1, HALTEN = 1.1;
   // Jede Figur hat ihren eigenen Zufall: Sonst flackern und steigen zwei Zigaretten im Gleichtakt.
   function eigen(q) {
-    return { saat: zufall(0, 1000), w1: zufall(0.5, 1), w2: zufall(1.3, 2.4), w3: zufall(3, 5.5), tempo: zufall(0.85, 1.15), beginn: uhrEcht + q.ab, uG: uhr, uM: uhr, runde: 0, kraft: 1, lang: 1, weit: 0, marken: [], naechsteMarke: 0, atem: [] };
+    return { saat: zufall(0, 1000), w1: zufall(0.5, 1), w2: zufall(1.3, 2.4), w3: zufall(3, 5.5), tempo: zufall(0.85, 1.15), beginn: uhrEcht + q.ab, uG: uhr, uM: uhr, runde: 0, kraft: 1, lang: 1, weit: 0, marken: [], naechsteMarke: 0, atem: [], funken: [], funkenRest: 0 };
   }
   const atemDauer = (q, e) => (q.dauer ?? 3.2) * e.lang;
   /** Wo im Atemzug: wie stark gezogen und wie stark gepustet wird (0 bis 1), a ist der Anteil des Pustens. */
@@ -929,7 +961,7 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
   function wind(x, y) {
     let wx = 0, wy = 0;
     for (const q of punkte) {
-      if (q.mx == null) continue;
+      if (q.mx == null || q.ringe) continue;   // Ringe tragen ihren Schwung selbst und blasen die Luft nicht an
       const l = q.lage, weg = Math.hypot(q.dx, q.dy) || 1e-4, rx = q.dx / weg, ry = q.dy / weg, px = (x - q.mx) * seite, py = y - q.my;
       if (!l || l.aus <= 0.01) continue;
       const a = px * rx + py * ry, n = -px * ry + py * rx, zu = q.quillt ? 0 : q.zu ?? 0, g = q.groesse ?? 1;
@@ -1010,7 +1042,7 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
      auffaechern und uebereinander falten. Wo eine Stelle ist, folgt allein daraus, wann sie den Mund
      verliess: schnell hinaus, gebremst bis zum Ziel, dort quellend und langsam steigend. */
   const ATEM = 11, AL = 130, AQ = 30, Ka = new Float32Array(FAHNE * 4);
-  const atemLebt = q => (q.quillt ? 6.5 : 4.4) * (0.55 + 0.45 * Math.min(2, fahnenZeit() / 5.7));
+  const atemLebt = q => (q.quillt ? 6.5 : q.ringe ? 5.4 : 4.4) * (0.55 + 0.45 * Math.min(2, fahnenZeit() / 5.7));
   /** Jeder Atemzug lebt fuer sich weiter, bis er verweht ist: Der naechste beginnt oft, bevor es so weit ist. */
   function merkeAtem(q, l) {
     const e = q.e, T = atemDauer(q, e);
@@ -1018,7 +1050,71 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     while (e.atem.length && e.uM - e.atem.at(-1).beginn > e.atem.at(-1).T + atemLebt(q)) e.atem.pop();
   }
   function atemZeichne(q, ab) {
-    if (q.mx != null) for (let i = q.e.atem.length - 1; i >= 0; i--) zugZeichne(q, q.e.atem[i], ab);
+    if (q.mx != null) for (let i = q.e.atem.length - 1; i >= 0; i--) (q.ringe ? ringeZeichne : zugZeichne)(q, q.e.atem[i], ab);
+  }
+  /* Rauchringe: Ein Atemzug schickt ein bis drei Ringe nacheinander los. Jeder zieht zum zweiten Punkt, wird dabei weiter
+     und waebert, bis er zum Verblassen in die Luft uebergeht (Abgabe wie bei den Fahnen). Seine Ebene steht quer zur
+     Flugrichtung, im Bild also als flache Ellipse; zum Betrachter wird sie rund und waechst. */
+  const zf = x => { const s = Math.sin(x) * 43758.5453; return s - Math.floor(s); };
+  function ringeZeichne(q, zug, ab) {
+    const prog = ab ? ringAbgabe : ringBild, e = q.e, T = zug.T, zeit = e.uM - zug.beginn, lebt = atemLebt(q);
+    const g = (q.groesse ?? 1) * Math.sqrt(q.breite ?? 1), zu = q.zu ?? 0, weg = Math.hypot(q.dx, q.dy) || 1e-4, rx = q.dx / weg, ry = q.dy / weg;
+    const L = Math.max(0.05, weg * zug.kraft), tau = 0.3 + 1.2 * L, zahl = 1 + Math.floor(zf(e.saat + zug.runde * 5.7) * 3), z0 = e.saat + zug.runde * 7.3;
+    gl.useProgram(prog.p);
+    gl.uniform4f(prog.ort.zi, ...(ab ? inDieLuft() : insBild())); gl.uniform3f(prog.ort.n, ...(ab ? [1, 0, 0] : farbe));
+    for (let k = 0; k < zahl; k++) {
+      const a = zeit - k * T * 0.2;
+      if (a <= 0 || a >= lebt) continue;
+      const h = a / lebt, z = z0 + k * 2.3 + a * 0.6, sk = 1 + 0.08 * k, Lk = L * (1 - 0.28 * k);
+      const s = Lk * (1 - Math.exp(-a / tau)) + (0.008 + 0.05 * L) * a, vor = s * (1 - zu) + zu * Math.min(s, L * 1.2) * 0.45;
+      const R = g * sk * (0.018 + 0.05 * (1 - Math.exp(-a / 2.4)) + 0.004 * a) * (1 + 1.1 * zu * (1 - Math.exp(-a / 1.4)));
+      const w = 0.05 * (k - (zahl - 1) / 2) + 0.05 * Math.sin(z0 + k) + 0.09 * h * Math.sin(a * 0.8 + z0 * 1.7), cw = Math.cos(w), sw = Math.sin(w);
+      const dx = rx * cw - ry * sw, dy = rx * sw + ry * cw, ratio = (0.5 + 0.5 * zu) * (1 + 0.1 * Math.sin(a * 0.9 + z0 + k));
+      const [x, y] = rand(q.mx * seite + dx * vor, q.my + dy * vor + 0.004 * g * a * a * (1 - zu), 0.6 * Math.sin(z0 + k * 1.9 + a * 0.4));
+      gl.uniform4f(prog.ort.c, x, y, R * (0.2 + 0.25 * h), 0.02 + 0.1 * h);
+      gl.uniform4f(prog.ort.e, -dy * R, dx * R, dx * R * ratio, dy * R * ratio);
+      gl.uniform4f(prog.ort.q, seite, a, z, 0);
+      gl.uniform3f(prog.ort.u, lebt, 0.0085 * (q.menge ?? 1) * Math.sqrt(q.groesse ?? 1) * (1 - 0.12 * k), ab ? ab * tempo * tM(q) * Math.max(0, 1 - vollMund / VOLL) : staerke * Math.min(1, glueh * 2) * (1 - 0.25 * zu));
+      gl.drawArrays(gl.TRIANGLES, 0, RING_N * RING_Q * 6);
+    }
+  }
+  /* Funken loesen sich von der Glut, steigen ein Stueck, flackern und verloeschen. Alles in echten Sekunden; beim Ziehen am Atemzug kommen mehr. */
+  function funkenSchritt(q, l) {
+    const e = q.e, g = q.glutGroesse ?? q.groesse ?? 1, ds = dt / tempo;
+    if (q.funken) {
+      e.funkenRest += ds * (2.2 + 6 * l.zug) * Math.sqrt(g) * zufall(0.6, 1.4);
+      while (e.funkenRest >= 1) {
+        e.funkenRest -= 1;
+        if (e.funken.length >= 16) continue;
+        const w = zufall(0, 6.2832), r = 0.003 * g * Math.sqrt(zufall(0, 1));
+        e.funken.push({ x: q.gx * seite + Math.cos(w) * r, y: q.gy + Math.sin(w) * r, vx: zufall(-0.035, 0.035) * g, vy: zufall(0.05, 0.13) * g * (1 + 0.6 * l.zug), a: 0, L: zufall(0.25, 1.05), s: zufall(0.8, 1.3), ph: zufall(0, 6.28), f: zufall(18, 34) });
+      }
+    }
+    for (const f of e.funken) {
+      f.a += ds;
+      f.vx += Math.sin(f.a * f.f * 0.4 + f.ph) * 0.2 * g * ds; f.vy *= Math.exp(-1.8 * ds);
+      f.x += f.vx * ds; f.y += f.vy * ds;
+    }
+    e.funken = e.funken.filter(f => f.a < f.L);
+  }
+  /** Alle Funken als Punkte ins Bild, mit der Helligkeit der Glut; ihre Groesse waechst mit der Glutgroesse. */
+  function funkenZeichne() {
+    let n = 0;
+    for (const q of punkte) {
+      if (q.gx == null || !q.funken) continue;
+      const g = q.glutGroesse ?? q.groesse ?? 1, licht = Math.min(1.2, q.licht ?? 1);
+      for (const f of q.e.funken) {
+        if (n >= FUNKEN) break;
+        const t = f.a / f.L, hell = Math.pow(1 - t, 1.3) * weich(0, 0.06, f.a) * (0.55 + 0.45 * Math.sin(f.a * f.f + f.ph)) * 1.25 * licht * glueh;
+        funkenFeld[n * 4] = f.x / seite; funkenFeld[n * 4 + 1] = f.y; funkenFeld[n * 4 + 2] = Math.max(5, 0.0095 * g * f.s * (1 - 0.4 * t) * canvas.height); funkenFeld[n * 4 + 3] = hell;
+        n++;
+      }
+    }
+    if (!n) return;
+    gl.useProgram(funkenProg.p);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.uniform4fv(funkenProg.ort.S, funkenFeld);
+    gl.drawArrays(gl.POINTS, 0, n);
   }
   function zugZeichne(q, zug, ab) {
     const fahne = ab ? fahnenAbgabe : fahnenBild;
@@ -1083,7 +1179,7 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
   /** Werte des Strahls einer Figur, solange noch Rauch unterwegs ist. */
   function strom(q) {
     const e = q.e, l = lage(q), g = q.groesse ?? 1, T = atemDauer(q, e) * tempo * tM(q), t = l.a * T;
-    if (q.mx == null || q.quillt || l.a <= 0 || t > T + 3) return null;
+    if (q.mx == null || q.quillt || q.ringe || l.a <= 0 || t > T + 3) return null;
     const zu = q.zu ?? 0, weg = Math.hypot(q.dx, q.dy) || 1e-4, L = Math.max(0.03, weg * e.kraft);
     if (zu >= 1) return null;
     const z = e.uM * e.tempo + e.saat, w = 0.03 * Math.sin(z * 1.9) + 0.015 * Math.sin(z * 4.3), rx = q.dx / weg, ry = q.dy / weg;
@@ -1110,7 +1206,7 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     for (const q of punkte) {
       if (q.gx != null) { fahneZeichne(q, sekunden); vollGlut += 0.0035 * Math.pow(q.rauch ?? 1, 0.7) * Math.pow(q.glutGroesse ?? q.groesse ?? 1, 1.2) * Math.sqrt(q.fuss ?? 1) * Math.max(0, 1 - vollGlut / VOLL) * sekunden * tempo * tG(q) / flaeche; }
       atemZeichne(q, sekunden);
-      if (q.mx != null && q.lage?.aus > 0) vollMund += 0.05 * (q.menge ?? 1) * Math.sqrt(q.groesse ?? 1) * q.lage.aus * Math.max(0, 1 - vollMund / VOLL) * sekunden * tempo * tM(q) / flaeche;
+      if (q.mx != null && q.lage?.aus > 0) vollMund += (q.ringe ? 0.02 : 0.05) * (q.menge ?? 1) * Math.sqrt(q.groesse ?? 1) * q.lage.aus * Math.max(0, 1 - vollMund / VOLL) * sekunden * tempo * tM(q) / flaeche;
     }
     gl.disable(gl.BLEND);
   }
@@ -1123,8 +1219,8 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
       const l = lage(q);
       q.lage = l;
       if (q.mx != null) merkeAtem(q, l);
-      if (q.gx != null) fahneStroemt(q, l);
-      if (q.quillt) { if (l.a > 0 && l.a < 1) quelle(q, l); } else if (l.aus > 0.01) puste(q, l);
+      if (q.gx != null) { fahneStroemt(q, l); funkenSchritt(q, l); }
+      if (q.quillt) { if (l.a > 0 && l.a < 1) quelle(q, l); } else if (!q.ringe && l.aus > 0.01) puste(q, l);
     }
     male(P.trageDunst, du.hinten, du.vorn, v.vorn, { k: Math.exp(-(aktiv ? Math.LN2 / verweilen : 1.1) * dt / tempo), f: verteilen, z: uhr * 0.2 }); du.tausche();
     male(P.wirbel, wi, v.vorn);
@@ -1161,6 +1257,7 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
         const e = q.e, z = (uhrEcht + e.saat) * e.tempo, l = lage(q), ruhig = 0.5 + 0.5 * Math.sin(z * e.w2) * Math.sin(z * e.w1), zittern = 0.04 * Math.sin(z * 13) + 0.03 * Math.sin(z * 29);
         male(P.glut, null, di, null, { m: [q.gx, q.gy, (0.0105 + 0.004 * l.zug) * (q.glutGroesse ?? q.groesse ?? 1)], k: (0.28 + (q.mx == null ? 0.34 : 0.12) * ruhig + zittern + l.zug) * glueh * (q.licht ?? 1) });
       }
+      funkenZeichne();
     }
     gl.disable(gl.BLEND);
   }
@@ -1942,16 +2039,16 @@ function belohnungsGruppen(belohnungen, titel, settings) {
       if (art === 'title' && Array.isArray(titel) && titel.length) {
         for (const t of titel) eintraege.push({ id: 'title:' + t.id, art, name: t.name, status: b.status, hinweis: extraHinweis(b), bedingung: 'Gold in "' + t.name + '"', wert: t.id, feld: b.feld, standard: b.standard, gewaehlt: settings?.achievements?.title === t.id, anwendbar: b.status === 'free' });
       } else {
-        eintraege.push({ id: b.id, art, name: b.name, status: b.status, hinweis: extraHinweis(b), bedingung: b.bedingung, wert: b.wert, feld: b.feld, standard: b.standard, gewaehlt: gewaehlt(b), anwendbar: b.status === 'free' && !!b.feld && b.wert != null });
+        eintraege.push({ id: b.id, art, name: b.name, status: b.status, hinweis: extraHinweis(b), bedingung: b.bedingung, wert: b.wert, feld: b.feld, standard: b.standard, gewaehlt: gewaehlt(b), anwendbar: b.status === 'free' && !!b.feld && b.wert != null && !b.proBild });
       }
     }
     return { art, text, eintraege, freigeschaltet: eintraege.filter(e => e.status !== 'locked').length, gesamt: eintraege.length };
   }).filter(g => g.eintraege.length);
 }
 
-/** Die Extras einer Art, die in der Auswahl gesperrt oder noch nicht gebaut stehen, ohne die, die es als Eintrag schon gibt (namen). */
-function gesperrteExtras(belohnungen, art, namen) {
-  return (Array.isArray(belohnungen) ? belohnungen : []).filter(b => b.art === art && b.feld && b.status !== 'free' && !(namen || []).includes(b.wert))
+/** Die Extras einer Art, die in der Auswahl gesperrt oder noch nicht gebaut stehen, ohne die, die es als Eintrag schon gibt (namen). Mit schluessel nur die, die in dieser Einstellung gewaehlt werden. */
+function gesperrteExtras(belohnungen, art, namen, schluessel) {
+  return (Array.isArray(belohnungen) ? belohnungen : []).filter(b => b.art === art && b.feld && (!schluessel || b.feld[1] === schluessel) && b.status !== 'free' && !(namen || []).includes(b.wert))
     .map(b => ({ id: b.id, wert: b.wert, name: b.name, status: b.status, hinweis: extraHinweis(b) }));
 }
 
@@ -1962,8 +2059,8 @@ function waehlbareArten(typen, belohnungen, art) {
 }
 
 /** Die freien und gebauten Extras einer Art, die in der Auswahl noch keinen eigenen Eintrag haben (namen): Sie werden dort zu waehlbaren Knoepfen. */
-function freieExtras(belohnungen, art, namen) {
-  return (Array.isArray(belohnungen) ? belohnungen : []).filter(b => b.art === art && b.feld && b.status === 'free' && b.wert != null && !(namen || []).includes(b.wert))
+function freieExtras(belohnungen, art, namen, schluessel) {
+  return (Array.isArray(belohnungen) ? belohnungen : []).filter(b => b.art === art && b.feld && (!schluessel || b.feld[1] === schluessel) && b.status === 'free' && b.wert != null && !(namen || []).includes(b.wert))
     .map(b => ({ id: b.id, wert: b.wert, name: b.name }));
 }
 
@@ -2715,7 +2812,7 @@ module.exports = meta => {
       // Intervall und Auswahl wirken erst mit neuem Takt; ohne laufende Diashow bleibt sie aus.
       else if ((schluessel === 'interval' || schluessel === 'categoryFilters') && s.slideshow.enabled) slideShowManager.start();
     } else if (gruppe === 'ember') {
-      glut.erneuere(schluessel !== 'enabled' && schluessel !== 'glow' && schluessel !== 'exhale');
+      glut.erneuere(schluessel !== 'enabled' && schluessel !== 'glow' && schluessel !== 'exhale' && schluessel !== 'sparks');
     } else if (gruppe === 'adjustment') {
       zeigeAnpassung(schluessel, s.adjustment[schluessel]);
     } else if (schluessel === 'overwriteCSS') {
@@ -3163,8 +3260,9 @@ module.exports = meta => {
       B('scheme-sakura', 'scheme', 'Sakura', 'sakura', { karte: 'fan-atmosphere-blossoms', stufe: 3 }, ['achievements', 'scheme'], 'default'),
       B('scheme-neon', 'scheme', 'Neon', 'neon', { level: 15 }, ['achievements', 'scheme'], 'default'),
       B('title', 'title', 'Titles', null, { titel: true }, ['achievements', 'title'], 'none'),
-      B('ember-sparks', 'ember', 'Sparks', 'sparks', { karte: 'smoke', stufe: 2 }, null, null),
-      B('ember-rings', 'ember', 'Smoke rings', 'rings', { karte: 'blower', stufe: 3 }, null, null),
+      B('ember-sparks', 'ember', 'Sparks', true, { karte: 'smoke', stufe: 2 }, ['ember', 'sparks'], false),
+      // Der Stil gehoert zu jedem Bild (Glutdaten), nicht zu den Einstellungen: Er laesst sich nur im Editor waehlen.
+      B('ember-rings', 'ember', 'Smoke rings', 'rings', { karte: 'blower', stufe: 3, proBild: true }, ['ember', 'style'], 'drift'),
       B('ember-rainbow', 'ember', 'Rainbow smoke', 'rainbow', { level: 9 }, ['ember', 'color'], 'natural'),
       B('ember-galaxy', 'ember', 'Galaxy smoke', 'galaxy', { karte: 'smokeshow', stufe: 1 }, ['ember', 'color'], 'natural'),
       B('popup-holo', 'popup', 'Holo', 'holo', { level: 3 }, ['achievements', 'popupStyle'], 'default'),
@@ -3173,9 +3271,9 @@ module.exports = meta => {
       B('popup-minimal', 'popup', 'Minimal', 'minimal', { frei: true }, ['achievements', 'popupStyle'], 'default')
     ];
     /* Extras, die es als waehlbaren Wert schon gibt und die wirken: Popup, Schema, Rahmen, Glanz, Titel, Atmosphaeren,
-       Uebergaenge, Dauereffekte und die beiden wandernden Rauchfarben. Funken und Ringe fehlen hier, bis ihr Effekt gebaut ist:
-       Bis dahin sind sie "Coming soon" und lassen sich auch frei nicht setzen. */
-    const GEBAUT = new Set(BELOHNUNGEN.filter(b => ['popup', 'scheme', 'frame', 'shine', 'title', 'atmosphere', 'transition', 'ambient'].includes(b.art) || b.id === 'ember-rainbow' || b.id === 'ember-galaxy').map(b => b.id));
+       Uebergaenge, Dauereffekte und alle Extras der Glut. Ein Extra, dessen Effekt noch nicht gebaut ist, fehlt hier:
+       Es ist dann "Coming soon" und laesst sich auch frei nicht setzen. */
+    const GEBAUT = new Set(BELOHNUNGEN.filter(b => ['popup', 'scheme', 'frame', 'shine', 'title', 'atmosphere', 'transition', 'ambient', 'ember'].includes(b.art)).map(b => b.id));
     // Jede Einstellung, in der ein Extra gewaehlt wird, einmal mit ihrem neutralen Wert.
     const FELDER = [...new Map(BELOHNUNGEN.filter(b => b.feld).map(b => [b.feld.join('.'), { gruppe: b.feld[0], schluessel: b.feld[1], standard: b.standard }])).values()];
 
@@ -3602,7 +3700,7 @@ module.exports = meta => {
         const r = rohStand();
         return BELOHNUNGEN.map(b => {
           const f = frei(b, r), geheim = !!KARTE[b.karte]?.geheim;
-          return { id: b.id, art: b.art, name: b.name, wert: b.wert, frei: f, startfrei: !!b.frei, geheim, status: statusVon(b, r), feld: b.feld, standard: b.standard, bedingung: geheim && !f ? 'Secret achievement' : bedingungText(b) };
+          return { id: b.id, art: b.art, name: b.name, wert: b.wert, frei: f, startfrei: !!b.frei, geheim, status: statusVon(b, r), feld: b.feld, standard: b.standard, proBild: !!b.proBild, bedingung: geheim && !f ? 'Secret achievement' : bedingungText(b) };
         });
       },
       istFrei: id => { const b = BELOHNUNGEN.find(x => x.id === id); return !!b && frei(b, rohStand()); },
@@ -7985,6 +8083,7 @@ module.exports = meta => {
     const adj = settings.adjustment || {};
     const ach = settings.achievements || {};
     const { belohnungen, titel } = useErfolge();
+    const funken = (() => { const b = (belohnungen || []).find(x => x.id === 'ember-sparks'); return { status: b?.status || 'locked', hinweis: b ? extraHinweis(b) : '' }; })();
     const filter = diashowKategorien(sl);
 
     // Esc geht einen Schritt zurueck; das Schliessen des Managers ueberspringt es, solange diese Ansicht offen ist.
@@ -8087,6 +8186,8 @@ module.exports = meta => {
           jsx(SwitchRow, { key: 'on', label: 'Show ember and smoke', checked: settings.ember.enabled, onChange: v => setzeEinstellung('ember', 'enabled', v) }),
           jsx(SwitchRow, { key: 'gl', label: 'Ember', note: 'Off: smoke is only exhaled, no ember glows or smokes.', checked: settings.ember.glow, disabled: !settings.ember.enabled, onChange: v => setzeEinstellung('ember', 'glow', v) }),
           jsx(SwitchRow, { key: 'ex', label: 'Exhale', note: 'Off: only the ember glows and smokes, nobody blows out smoke.', checked: settings.ember.exhale, disabled: !settings.ember.enabled, onChange: v => setzeEinstellung('ember', 'exhale', v) }),
+          // Funken aus den Erfolgen: gesperrt zeigt der Schalter die Bedingung und laesst sich nicht setzen.
+          jsx(SwitchRow, { key: 'sp0', label: 'Sparks', note: funken.status === 'free' ? 'Tiny sparks now and then lift off the ember, more when it is drawn on.' : 'Locked: ' + funken.hinweis, checked: settings.ember.sparks === true && funken.status === 'free', disabled: !settings.ember.enabled || !settings.ember.glow || funken.status !== 'free', onChange: v => setzeEinstellung('ember', 'sparks', v) }),
           jsx(SliderRow, { key: 'st', label: 'Smoke strength', value: settings.ember.strength, min: GLUT_GRENZEN.strength.min, max: GLUT_GRENZEN.strength.max, suffix: ' %', standard: GLUT_GRENZEN.strength.standard, disabled: !settings.ember.enabled, onCommit: v => setzeEinstellung('ember', 'strength', v) }),
           jsx(SliderRow, { key: 'in', label: 'Time between puffs', value: settings.ember.interval, min: GLUT_GRENZEN.interval.min, max: GLUT_GRENZEN.interval.max, suffix: ' s', standard: GLUT_GRENZEN.interval.standard, disabled: !settings.ember.enabled || !settings.ember.exhale, onCommit: v => setzeEinstellung('ember', 'interval', v) }),
           jsx(SliderRow, { key: 'li', label: 'Smoke lingers', value: settings.ember.linger, min: GLUT_GRENZEN.linger.min, max: GLUT_GRENZEN.linger.max, step: 5, suffix: ' s', standard: GLUT_GRENZEN.linger.standard, disabled: !settings.ember.enabled, onCommit: v => setzeEinstellung('ember', 'linger', v) }),
@@ -8097,9 +8198,9 @@ module.exports = meta => {
             jsx('div', { key: 'c', className: 'DynamicBackgrounds-filterChips' }, [
               ...Object.entries(glutFarben).map(([name, text]) => kategorienChip(name, text, settings.ember.color === name, () => setzeEinstellung('ember', 'color', name))),
               // Freie Rauchfarben aus den Erfolgen sind echte Farbwahlen; der Motor laesst sie wandern.
-              ...freieExtras(belohnungen, 'ember', Object.keys(glutFarben)).map(g => kategorienChip(g.id, g.name, settings.ember.color === g.wert, () => setzeEinstellung('ember', 'color', g.wert))),
+              ...freieExtras(belohnungen, 'ember', Object.keys(glutFarben), 'color').map(g => kategorienChip(g.id, g.name, settings.ember.color === g.wert, () => setzeEinstellung('ember', 'color', g.wert))),
               // Rauchfarben aus den Erfolgen: ausgegraut mit Schloss und Hinweis, bis sie frei und gebaut sind.
-              ...gesperrteExtras(belohnungen, 'ember', Object.keys(glutFarben)).map(g => jsx('button', {
+              ...gesperrteExtras(belohnungen, 'ember', Object.keys(glutFarben), 'color').map(g => jsx('button', {
                 key: g.id, type: 'button', disabled: true, title: g.hinweis, className: 'DynamicBackgrounds-filterChip locked'
               }, [jsx('span', { key: 'n', className: 'DynamicBackgrounds-extraName' }, [symbol(BAR_ICONS.lock, 12, 'l'), g.name]), jsx('small', { key: 'h', className: 'DynamicBackgrounds-extraHint' }, g.hinweis)])),
               settings.ember.color === 'custom' ? jsx('input', { key: 'pick', type: 'color', className: 'DynamicBackgrounds-colorField', 'aria-label': 'Smoke color', value: settings.ember.custom, onChange: e => setzeEinstellung('ember', 'custom', e.target.value) }) : null
@@ -12340,6 +12441,7 @@ input.DynamicBackgrounds-numField:focus-visible {
   outline: 2px solid #fff;
   outline-offset: 2px;
 }
+.DynamicBackgrounds-emberButton.locked svg { width: 11px; height: 11px; margin-right: 5px; vertical-align: -1px; }
 .DynamicBackgrounds-colorField {
   width: 38px;
   height: 30px;
@@ -13496,6 +13598,12 @@ input.DynamicBackgrounds-numField:focus-visible {
     };
   }();
 
+  /** Welche Extras der Glut gelten: Funken mit Schalter und freigeschaltet, Ringe freigeschaltet. Ein Fehler beim Pruefen sperrt sie. */
+  function glutExtras() {
+    const e = constants.settings?.ember;
+    return { funken: e?.sparks === true && erfolge.erlaubt('ember', 'sparks', true), ringe: erfolge.erlaubt('ember', 'style', 'rings') };
+  }
+
   const glut = function () {
     let ac = null, flaeche = null, box = null, mass = '', nr = 0, eintrag = null, warte = null, ruhe = null, quelle = null, beob = null, schlug = 0, frei = 0;
     const wahl = () => constants.settings?.ember || bereinigeGlut();
@@ -13517,7 +13625,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     function setzeWerte() { if (eintrag) flaeche?.sende(werte(eintrag.o)); }
     function punkte() {
       const s = box.style, z = n => parseFloat(s.getPropertyValue(n)) || 0, e = wahl();
-      return glutAufFlaeche(eintrag, (box.clientWidth || 16) / (box.clientHeight || 9), 50 - z('--BgManager-position-x'), 50 - z('--BgManager-position-y'), e.exhale, e.interval, e.glow);
+      return glutAufFlaeche(eintrag, (box.clientWidth || 16) / (box.clientHeight || 9), 50 - z('--BgManager-position-x'), 50 - z('--BgManager-position-y'), e.exhale, e.interval, e.glow, glutExtras());
     }
     function melde() { flaeche?.sende({ pause: document.visibilityState !== 'visible' || (!eintrag && !ruhe) }); }
     function passeAn() {
@@ -13660,7 +13768,7 @@ input.DynamicBackgrounds-numField:focus-visible {
         flaeche?.sende({ b: Math.max(1, Math.round(b)), h: Math.max(1, Math.round(b / s)) });
       }
       const alleFiguren = () => o.akt?.g ? [...o.liste, { g: o.akt.g, e: o.akt.e, o: o.akt.o }] : o.liste;
-      const aufBuehne = () => { const e = leseGlut({ seite: seite(), punkte: alleFiguren(), o: { ...o.optionen, interval: 9 } }); return e ? glutAufFlaeche(e, seite(), 50, 50, true, 9) : []; };
+      const aufBuehne = () => { const e = leseGlut({ seite: seite(), punkte: alleFiguren(), o: { ...o.optionen, interval: 9 } }); return e ? glutAufFlaeche(e, seite(), 50, 50, true, 9, true, glutExtras()) : []; };
       function vorschau() { flaeche?.sende({ punkte: aufBuehne(), sofort: true }); }
       /** Neue Werte ohne den Rauch zu verwerfen; in der Vorschau wird haeufiger gepustet. */
       function wirke() {
@@ -13701,8 +13809,8 @@ input.DynamicBackgrounds-numField:focus-visible {
           // Rauchfarben aus den Erfolgen stehen gesperrt dabei, bis sie frei und gebaut sind; ein Fehler dort laesst den Editor unberuehrt.
           try {
             const lohn = erfolge.belohnungen();
-            for (const g of freieExtras(lohn, 'ember', Object.keys(glutFarben))) taster(f, g.name, an === g.wert, () => stelle(k, g.wert));
-            if (k === 'color') for (const g of gesperrteExtras(erfolge.belohnungen(), 'ember', Object.keys(glutFarben))) {
+            for (const g of freieExtras(lohn, 'ember', Object.keys(glutFarben), 'color')) taster(f, g.name, an === g.wert, () => stelle(k, g.wert));
+            if (k === 'color') for (const g of gesperrteExtras(erfolge.belohnungen(), 'ember', Object.keys(glutFarben), 'color')) {
               const b = el('button', 'emberButton locked', g.name); b.type = 'button'; b.disabled = true; b.title = g.hinweis; b.setAttribute('aria-label', vor + g.name + ': ' + g.hinweis);
               f.append(b);
             }
@@ -13729,16 +13837,31 @@ input.DynamicBackgrounds-numField:focus-visible {
           pult.append(w);
         }
         const nummer = o.wahl && o.liste.length > 1 ? ' ' + (o.wahl.i + 1) : '', figuren = [...o.liste, ...(o.akt ? [o.akt] : [])];
-        const blow = hole('style') === 'blow', hat = t => o.wahl ? o.wahl.teil === t : t === 'mund' ? !!o.akt || figuren.some(p => p.m) : figuren.some(p => p.g);
+        // Funken und Ringe aus den Erfolgen: gesperrt stehen sie mit Schloss und Hinweis daneben; ein Fehler beim Lesen laesst sie weg.
+        const extra = id => { try { return erfolge.belohnungen().find(b => b.id === id) || null; } catch (err) { console.error(err); return null; } };
+        const sperre = (g, name, b) => {
+          const k = el('button', 'emberButton locked'), hinweis = extraHinweis(b), svgNs = 'http://www.w3.org/2000/svg', ikon = document.createElementNS(svgNs, 'svg'), pfad = document.createElementNS(svgNs, 'path');
+          ikon.setAttribute('viewBox', '0 0 24 24'); ikon.setAttribute('aria-hidden', 'true'); pfad.setAttribute('d', BAR_ICONS.lock); pfad.setAttribute('fill', 'currentColor'); ikon.append(pfad);
+          k.append(ikon, name); k.type = 'button'; k.disabled = true; k.title = hinweis; k.setAttribute('aria-label', name + ': ' + hinweis); g.append(k);
+        };
+        const ringeB = extra('ember-rings'), funkenB = extra('ember-sparks'), stil = hole('style');
+        const blow = stil === 'blow', ringe = stil === 'rings' && ringeB?.status === 'free';
+        const hat = t => o.wahl ? o.wahl.teil === t : t === 'mund' ? !!o.akt || figuren.some(p => p.m) : figuren.some(p => p.g);
         for (const [teil, name] of [['mund', 'Exhale'], ['glut', 'Ember']]) {
           if (!hat(teil)) continue;
           const { kopf, reihen } = karte(name + nummer);
           if (teil === 'mund') {
             taster(kopf, 'Blow out', blow, () => stelle('style', 'blow'));
-            taster(kopf, 'Drift', !blow, () => stelle('style', 'drift'));
+            taster(kopf, 'Drift', !blow && !ringe, () => stelle('style', 'drift'));
+            if (ringeB?.status === 'free') taster(kopf, ringeB.name, ringe, () => stelle('style', 'rings'));
+            else if (ringeB) sperre(kopf, ringeB.name, ringeB);
             if (figuren.filter(p => p.m).length > 1) taster(kopf, 'In sync', !!hole('sync'), () => stelle('sync', !hole('sync')));
-          }
-          for (const [k, g] of Object.entries(GLUT_FIGUR)) if (g.teil === teil && (!g.blow || blow)) regler(reihen, name + ' ', k, g);
+          } else if (funkenB?.status === 'free') {
+            // Funken sind eine Einstellung der Glut fuer alle Bilder, kein Wert dieses Bildes.
+            const an = constants.settings?.ember?.sparks === true;
+            taster(kopf, funkenB.name, an, () => { setzeEinstellung('ember', 'sparks', !an); baueOptionen(); wirke(); });
+          } else if (funkenB) sperre(kopf, funkenB.name, funkenB);
+          for (const [k, g] of Object.entries(GLUT_FIGUR)) if (g.teil === teil && (!g.blow || blow || (ringe && g.ring))) regler(reihen, name + ' ', k, g);
           if (!o.wahl) farben(reihen, name + ' ', teil === 'mund' ? 'color' : 'emberColor');
           if (o.wahl) taster(kopf, 'Same as all', false, () => {
             const p = o.liste[o.wahl.i], rest = Object.fromEntries(Object.entries(p.o || {}).filter(([k]) => teilVon(k) !== teil));
