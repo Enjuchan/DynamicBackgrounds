@@ -72,7 +72,10 @@ const transitionTypes = {
   wipe:     'Wipe',
   iris:     'Iris',
   heart:    'Heart',
-  smoke:    'Smoke'
+  smoke:    'Smoke',
+  pixel:    'Pixel dissolve',
+  shatter:  'Shatter',
+  ink:      'Ink'
 };
 
 /* DAUEREFFEKTE - liegen permanent auf dem Bild und laufen weiter.
@@ -115,7 +118,7 @@ const ATMOSPHERE_TEXTUREN = {
   rain: ['regenA', 'regenB', 'regenTropfen']
 };
 const ATMOSPHERE_EBENEN = { smoke: 0, glitter: 4, snow: 3, blossoms: 0, fireflies: 0, hearts: 0, shootingstars: 0, rain: 2 };
-const UEBERGANG_TEXTUREN = { smoke: ['rauchMaske'] };
+const UEBERGANG_TEXTUREN = { smoke: ['rauchMaske'], pixel: ['pixelMaske'], ink: ['tinteA', 'tinteB', 'tinteC'] };
 const ATMOSPHERE_GRENZEN = {
   strength: { min: 10, max: 100, standard: 60 },
   speed:    { min: 25, max: 300, standard: 100 }
@@ -1617,10 +1620,162 @@ function zeichneRegen(ctx, b, h, art, seed) {
   }
 }
 
+/* PIXEL DISSOLVE -----------------------------------------------------------------
+   Die Maske des Uebergangs ist eine Bildfolge: PIXEL_BILDER Karten zu je PIXEL_B x PIXEL_H Texeln
+   untereinander. Bild 0 deckt ganz, das letzte ist leer. Das CSS springt in Schritten von Bild zu
+   Bild (steps), es wird also nur PIXEL_BILDER mal neu gemalt und nicht in jedem Takt. Weg ist weg:
+   Jede Stufe teilt nur Bloecke, die noch stehen. Erst fallen grosse Bloecke (4 Texel), dann mittlere
+   (2), am Ende einzelne Texel. */
+const PIXEL_B = 160, PIXEL_H = 90, PIXEL_BILDER = 28;
+
+/** Die Karten der Bildfolge (Uint8Array je Bild, 1 = das Texel steht noch). */
+function pixelFolge(seed = 17) {
+  const z = zufall(seed), N = PIXEL_B * PIXEL_H, steht = new Uint8Array(N).fill(1), folge = [Uint8Array.from(steht)];
+  const baueReihe = g => {
+    const l = [];
+    for (let y = 0; y < PIXEL_H; y += g) for (let x = 0; x < PIXEL_B; x += g) if (steht[y * PIXEL_B + x]) l.push(y * PIXEL_B + x);
+    for (let i = l.length - 1; i > 0; i--) { const j = Math.floor(z() * (i + 1)); [l[i], l[j]] = [l[j], l[i]]; }
+    return l;
+  };
+  let weg = 0, g = 0, reihe = [];
+  for (let k = 1; k < PIXEL_BILDER - 1; k++) {
+    const p = k / (PIXEL_BILDER - 1), ziel = Math.round(N * p), neu = p < 0.45 ? 4 : p < 0.8 ? 2 : 1;
+    if (neu !== g) { g = neu; reihe = baueReihe(g); }
+    while (weg < ziel && reihe.length) {
+      const i = reihe.pop(), x0 = i % PIXEL_B, y0 = (i / PIXEL_B) | 0;
+      for (let y = y0; y < Math.min(y0 + g, PIXEL_H); y++) for (let x = x0; x < Math.min(x0 + g, PIXEL_B); x++) if (steht[y * PIXEL_B + x]) { steht[y * PIXEL_B + x] = 0; weg++; }
+    }
+    folge.push(Uint8Array.from(steht));
+  }
+  folge.push(new Uint8Array(N));
+  return folge;
+}
+
+function zeichnePixelmaske(ctx, b, h) {
+  const bild = ctx.createImageData(b, h), d = bild.data;
+  pixelFolge().forEach((karte, f) => { for (let i = 0; i < karte.length; i++) d[(f * karte.length + i) * 4 + 3] = karte[i] ? 255 : 0; });
+  ctx.putImageData(bild, 0, 0);
+}
+
+/** Seitenlaenge eines Texels in Pixeln: Die Karte deckt die Ebene wie cover, die Bloecke bleiben quadratisch. */
+const pixelTexel = (breite, hoehe) => Math.round(Math.max(breite / PIXEL_B, hoehe / PIXEL_H, 1) * 100) / 100;
+
+/* INK ----------------------------------------------------------------------------
+   Das neue Bild steht in sechs weichen, unregelmaessigen Flecken, die aus der Ebene wachsen: Jeder ist
+   eine Maske (tinteA bis C), deren Groesse das CSS ueber eine eingetragene Laengen-Variable laufen
+   laesst. Der Fleck wird um seine Mitte vergroessert, die Mitte liegt in Pixeln fest. */
+const TINTE_FLECKEN = 6;
+const TINTE_TEXTUREN = ['tinteA', 'tinteB', 'tinteC', 'tinteB', 'tinteC', 'tinteA'];
+const TINTE_VERZUG = [0, 0.06, 0.11, 0.17, 0.22, 0.28];
+
+/** Sechs Startorte als Bruchteile der Ebene: je eine Zelle eines 3x2-Gitters, darin zufaellig, in zufaelliger Reihenfolge (wer zuerst beginnt). */
+function tintenPlan(seed = 3) {
+  const z = zufall(seed), l = [];
+  for (let j = 0; j < 2; j++) for (let i = 0; i < 3; i++) l.push({ x: (i + 0.2 + z() * 0.6) / 3, y: (j + 0.2 + z() * 0.6) / 2 });
+  for (let i = l.length - 1; i > 0; i--) { const k = Math.floor(z() * (i + 1)); [l[i], l[k]] = [l[k], l[i]]; }
+  return l;
+}
+
+/* Ein Tintenfleck: ein welliger Umriss, ein paar spitze Ausleger und einige Tropfen daneben, am Rand
+   weichgezeichnet, innen voll deckend. Der Umriss wird so begrenzt, dass der Fleck mindestens 0,3 der
+   Kantenlaenge um die Mitte deckt (daraus rechnet das CSS die Endgroesse) und nie ueber die Textur hinausragt. */
+function zeichneTinte(ctx, b, h, seed) {
+  const z = zufall(seed), m = b / 2, zw = (lo, hi) => lo + z() * (hi - lo), ZWEI_PI = 6.2832;
+  const wellen = Array.from({ length: 6 }, (_, i) => ({ k: i + 2, a: 0.1 / (1 + i * 0.5) * zw(0.6, 1.4), p: zw(0, ZWEI_PI) }));
+  const roh = w => wellen.reduce((s, q) => s + q.a * Math.sin(q.k * w + q.p), 1);
+  let hoch = 1, tief = 1;
+  for (let i = 0; i < 720; i++) { const r = roh(i / 720 * ZWEI_PI); hoch = Math.max(hoch, r); tief = Math.min(tief, r); }
+  const f = Math.min(1, 0.2 / Math.max(hoch - 1, 1 - tief, 1e-6)), R = 0.46 * b / 1.2;
+  const rad = w => R * (1 + f * (roh(w) - 1));
+  ctx.clearRect(0, 0, b, h);
+  ctx.filter = 'blur(' + (b * 0.008).toFixed(1) + 'px)';
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  for (let i = 0; i <= 360; i++) { const w = i / 360 * ZWEI_PI, r = rad(w); i ? ctx.lineTo(m + Math.cos(w) * r, m + Math.sin(w) * r) : ctx.moveTo(m + r, m); }
+  ctx.closePath(); ctx.fill();
+  // Ausleger: schmale, leicht gebogene Spitzen, die bis kurz vor den Rand der Textur reichen
+  const n = 4 + Math.floor(z() * 3);
+  for (let i = 0; i < n; i++) {
+    const w = (i + zw(0.1, 0.9)) / n * ZWEI_PI, br = zw(0.1, 0.17), r0 = rad(w) * 0.9, spitze = b * zw(0.43, 0.485), bog = zw(-0.35, 0.35);
+    const pt = (ww, r) => [m + Math.cos(ww) * r, m + Math.sin(ww) * r];
+    const [ax, ay] = pt(w - br, r0), [cx, cy] = pt(w + br, r0), [sx, sy] = pt(w + bog * 0.3, spitze), [kx, ky] = pt(w + bog * 0.5 - br * 0.4, (r0 + spitze) / 2), [lx, ly] = pt(w + bog * 0.5 + br * 0.4, (r0 + spitze) / 2);
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.quadraticCurveTo(kx, ky, sx, sy); ctx.quadraticCurveTo(lx, ly, cx, cy); ctx.closePath(); ctx.fill();
+  }
+  // Tropfen, die sich vom Fleck gelost haben
+  for (let i = 0, t = 5 + Math.floor(z() * 5); i < t; i++) {
+    const w = zw(0, ZWEI_PI), r = Math.min(rad(w) * zw(1.04, 1.18), b * 0.46), tr = b * zw(0.012, 0.03);
+    ctx.beginPath(); ctx.arc(m + Math.cos(w) * r, m + Math.sin(w) * r, tr, 0, ZWEI_PI); ctx.fill();
+  }
+  ctx.filter = 'none';
+}
+
+/* SHATTER ------------------------------------------------------------------------
+   Das alte Bild springt von einem Einschlag aus in Scherben: Strahlen und Ringe um einen Punkt, jede Zelle
+   (im Kern Dreiecke) auf die Ebene zugeschnitten. Gegeben sind Breite und Hoehe der Ebene; geliefert wird je
+   Scherbe der Umriss in Pixeln der Ebene, sein Rahmen (x, y, w, h), der Drehpunkt (ox, oy) im Rahmen, Weg
+   (dx, dy) und Drehung (dr in Grad) sowie Beginn und Dauer als Bruchteile der Wechseldauer. */
+function schneidePolygon(pts, b, h) {
+  let aus = pts;
+  const kante = (innen, schnitt) => {
+    const eing = aus; aus = [];
+    eing.forEach((p, i) => {
+      const q = eing[(i + 1) % eing.length], pin = innen(p), qin = innen(q);
+      if (pin) aus.push(p);
+      if (pin !== qin) aus.push(schnitt(p, q));
+    });
+  };
+  kante(p => p[0] >= 0, (p, q) => [0, p[1] + (q[1] - p[1]) * (0 - p[0]) / (q[0] - p[0])]);
+  if (aus.length) kante(p => p[0] <= b, (p, q) => [b, p[1] + (q[1] - p[1]) * (b - p[0]) / (q[0] - p[0])]);
+  if (aus.length) kante(p => p[1] >= 0, (p, q) => [p[0] + (q[0] - p[0]) * (0 - p[1]) / (q[1] - p[1]), 0]);
+  if (aus.length) kante(p => p[1] <= h, (p, q) => [p[0] + (q[0] - p[0]) * (h - p[1]) / (q[1] - p[1]), h]);
+  return aus;
+}
+const polygonFlaeche = pts => Math.abs(pts.reduce((s, p, i) => { const q = pts[(i + 1) % pts.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+
+function scherbenPlan(b, h, seed = 9) {
+  const z = zufall(seed), zw = (lo, hi) => lo + z() * (hi - lo), ZWEI_PI = 6.2832;
+  const ix = b * zw(0.3, 0.7), iy = h * zw(0.28, 0.62);
+  const dmax = Math.max(Math.hypot(ix, iy), Math.hypot(b - ix, iy), Math.hypot(ix, h - iy), Math.hypot(b - ix, h - iy));
+  const RINGE = [0.06, 0.14, 0.25, 0.38, 0.53, 0.7, 0.88, 1.08, 1.3], STRAHLEN = 11, a0 = zw(0, ZWEI_PI);
+  const punkt = RINGE.map(rr => Array.from({ length: STRAHLEN }, (_, i) => {
+    const w = a0 + (i + zw(-0.3, 0.3)) / STRAHLEN * ZWEI_PI, r = rr * dmax * zw(0.88, 1.12);
+    return [ix + Math.cos(w) * r, iy + Math.sin(w) * r];
+  }));
+  const zellen = [];
+  for (let i = 0; i < STRAHLEN; i++) {
+    const j = (i + 1) % STRAHLEN;
+    zellen.push([[ix, iy], punkt[0][i], punkt[0][j]]);
+    for (let k = 1; k < RINGE.length; k++) zellen.push([punkt[k - 1][i], punkt[k][i], punkt[k][j], punkt[k - 1][j]]);
+  }
+  const plan = [];
+  for (const zelle of zellen) {
+    const pts = schneidePolygon(zelle, b, h);
+    if (pts.length < 3 || polygonFlaeche(pts) < 40) continue;
+    const sx = pts.reduce((s, p) => s + p[0], 0) / pts.length, sy = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+    // Jede Kante ein Stueck nach aussen, damit benachbarte Scherben ueberlappen und keine Naht das neue Bild durchlaesst
+    const gross = pts.map(p => { const d = Math.hypot(p[0] - sx, p[1] - sy) || 1; return [p[0] + (p[0] - sx) / d * 0.8, p[1] + (p[1] - sy) / d * 0.8]; });
+    const x0 = Math.floor(Math.min(...gross.map(p => p[0]))), y0 = Math.floor(Math.min(...gross.map(p => p[1])));
+    const x1 = Math.ceil(Math.max(...gross.map(p => p[0]))), y1 = Math.ceil(Math.max(...gross.map(p => p[1])));
+    const abstand = Math.min(1, Math.hypot(sx - ix, sy - iy) / dmax);
+    plan.push({
+      pts: gross.map(p => [Math.round((p[0] - x0) * 10) / 10, Math.round((p[1] - y0) * 10) / 10]),
+      x: x0, y: y0, w: x1 - x0, h: y1 - y0, ox: Math.round(sx - x0), oy: Math.round(sy - y0),
+      dx: Math.round((sx - ix) / dmax * b * 0.14 + zw(-0.05, 0.05) * b), dy: Math.round(h * zw(0.5, 1.1)),
+      dr: Math.round((z() < 0.5 ? -1 : 1) * zw(25, 140)),
+      beginn: Math.round((0.04 + 0.34 * Math.pow(abstand, 0.9) + zw(0, 0.03)) * 1000) / 1000, dauer: 0.58
+    });
+  }
+  return plan;
+}
+
 /* Was jede Textur braucht: Groesse und Zeichenfunktion. m ist das Mass des Fensters
    (Breite begrenzt, Seitenverhaeltnis wie das Fenster), damit Funken und Flocken rund bleiben. */
 const TEXTUR_BAU = {
   rauchMaske: () => ({ b: 256, h: 768, zeichne: zeichneRauchmaske }),
+  pixelMaske: () => ({ b: PIXEL_B, h: PIXEL_H * PIXEL_BILDER, zeichne: zeichnePixelmaske }),
+  tinteA: () => ({ b: 512, h: 512, zeichne: (c, b, h) => zeichneTinte(c, b, h, 71) }),
+  tinteB: () => ({ b: 512, h: 512, zeichne: (c, b, h) => zeichneTinte(c, b, h, 72) }),
+  tinteC: () => ({ b: 512, h: 512, zeichne: (c, b, h) => zeichneTinte(c, b, h, 73) }),
   rauchBild: () => ({ b: 360, h: 226, zeichne: zeichneRauchbild }),
   glitzerA: m => ({ b: m.b, h: m.h, zeichne: (c, b, h) => zeichneFunken(c, b, h, 'A', 11) }),
   glitzerB: m => ({ b: m.b, h: m.h, zeichne: (c, b, h) => zeichneFunken(c, b, h, 'B', 23) }),
@@ -3018,9 +3173,9 @@ module.exports = meta => {
       B('popup-minimal', 'popup', 'Minimal', 'minimal', { frei: true }, ['achievements', 'popupStyle'], 'default')
     ];
     /* Extras, die es als waehlbaren Wert schon gibt und die wirken: Popup, Schema, Rahmen, Glanz, Titel, Atmosphaeren,
-       Dauereffekte und die beiden wandernden Rauchfarben. Uebergaenge, Funken und Ringe fehlen hier, bis ihr Effekt gebaut ist:
+       Uebergaenge, Dauereffekte und die beiden wandernden Rauchfarben. Funken und Ringe fehlen hier, bis ihr Effekt gebaut ist:
        Bis dahin sind sie "Coming soon" und lassen sich auch frei nicht setzen. */
-    const GEBAUT = new Set(BELOHNUNGEN.filter(b => ['popup', 'scheme', 'frame', 'shine', 'title', 'atmosphere', 'ambient'].includes(b.art) || b.id === 'ember-rainbow' || b.id === 'ember-galaxy').map(b => b.id));
+    const GEBAUT = new Set(BELOHNUNGEN.filter(b => ['popup', 'scheme', 'frame', 'shine', 'title', 'atmosphere', 'transition', 'ambient'].includes(b.art) || b.id === 'ember-rainbow' || b.id === 'ember-galaxy').map(b => b.id));
     // Jede Einstellung, in der ein Extra gewaehlt wird, einmal mit ihrem neutralen Wert.
     const FELDER = [...new Map(BELOHNUNGEN.filter(b => b.feld).map(b => [b.feld.join('.'), { gruppe: b.feld[0], schluessel: b.feld[1], standard: b.standard }])).values()];
 
@@ -7032,7 +7187,7 @@ module.exports = meta => {
           disabled: !setting.transition.enabled,
           label: 'Transition effect',
           value: setting.transition.type || 'fade',
-          options: Object.entries(transitionTypes).map(([value, label]) => ({ value, label })),
+          options: waehlbareArten(transitionTypes, erfolge.belohnungen(), 'transition').map(([value, label]) => ({ value, label })),
           onChange: newVal => setzeEinstellung('transition', 'type', newVal),
         }),
         jsx(FormSelect, {
@@ -7438,6 +7593,16 @@ module.exports = meta => {
     ]);
   }
 
+  /* Die sechs Stuecke der Shatter-Kachel: Umriss (Prozent der Kachel), Weg in Pixeln, Drehung in Grad, Drehpunkt. */
+  const SCHERBEN_KACHEL = [
+    ['0 0, 40% 0, 46% 48%', -10, 22, -24, '20% 16%'],
+    ['0 0, 46% 48%, 0 60%', -14, 30, 18, '12% 40%'],
+    ['40% 0, 100% 0, 100% 45%, 46% 48%', 12, 26, 22, '70% 25%'],
+    ['46% 48%, 100% 45%, 100% 100%', 16, 40, -16, '80% 70%'],
+    ['46% 48%, 100% 100%, 60% 100%', 6, 44, 20, '60% 85%'],
+    ['0 60%, 46% 48%, 60% 100%, 0 100%', -8, 42, -20, '25% 80%']
+  ];
+
   /* Kachel mit kleiner Vorschau. Die Vorschau steht im Ruhezustand und laeuft,
      solange die Maus ueber der Kachel liegt, der Fokus per Tastatur darauf steht
      oder die Kachel gerade gewaehlt wurde (dann einmal kurz). Die Bewegung
@@ -7492,7 +7657,9 @@ module.exports = meta => {
         jsx('svg', { width: 34, height: 34, viewBox: '0 0 24 24', fill: 'currentColor' },
           jsx('path', { d: 'M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2zm3 4a1.4 1.4 0 100 2.8A1.4 1.4 0 008 7zm8 0a1.4 1.4 0 100 2.8A1.4 1.4 0 0016 7zm-4 4.6a1.4 1.4 0 100 2.8 1.4 1.4 0 000-2.8zM8 14.2a1.4 1.4 0 100 2.8 1.4 1.4 0 000-2.8zm8 0a1.4 1.4 0 100 2.8 1.4 1.4 0 000-2.8z' })));
     } else if (kind === 'transition') {
-      vorschau = [jsx('span', { key: 'a', className: 'DynamicBackgrounds-pv a' }), jsx('span', { key: 'b', className: 'DynamicBackgrounds-pv b' })];
+      vorschau = name === 'shatter'
+        ? [jsx('span', { key: 'b', className: 'DynamicBackgrounds-pv b' }), ...SCHERBEN_KACHEL.map(([umriss, tx, ty, tr, o], i) => jsx('span', { key: 'a' + i, className: 'DynamicBackgrounds-pv a', style: { clipPath: 'polygon(' + umriss + ')', transformOrigin: o, '--tx': tx + 'px', '--ty': ty + 'px', '--tr': tr + 'deg' } }))]
+        : [jsx('span', { key: 'a', className: 'DynamicBackgrounds-pv a' }), jsx('span', { key: 'b', className: 'DynamicBackgrounds-pv b' })];
     } else {
       vorschau = [jsx('span', { key: 'a', className: 'DynamicBackgrounds-pv a' }), name === 'none' ? null : jsx('span', { key: 'o', className: 'DynamicBackgrounds-pv over' })];
     }
@@ -7878,7 +8045,7 @@ module.exports = meta => {
         jsx(SettingsSection, { key: 'transition', id: 'transition', title: 'Transition', hint: 'How the background changes from one image to the next.', bereich: 'transition', settings }, [
           jsx(SwitchRow, { key: 'on', label: 'Animate image changes', checked: !!tr.enabled, onChange: v => setzeEinstellung('transition', 'enabled', v) }),
           jsx(SliderRow, { key: 'dur', label: 'Duration', value: tr.duration ?? defaultSettings.transition.duration, min: 0, max: 10000, step: 50, suffix: ' ms', standard: defaultSettings.transition.duration, disabled: !tr.enabled, onCommit: v => setzeEinstellung('transition', 'duration', v) }),
-          jsx(EffectGrid, { key: 'fx', label: 'Transition effect', kind: 'transition', effects: Object.entries(transitionTypes), value: tr.type || 'fade', onSelect: n => setzeEinstellung('transition', 'type', n), gesperrt: gesperrteExtras(belohnungen, 'transition', Object.keys(transitionTypes)) })
+          jsx(EffectGrid, { key: 'fx', label: 'Transition effect', kind: 'transition', effects: waehlbareArten(transitionTypes, belohnungen, 'transition'), value: tr.type || 'fade', onSelect: n => setzeEinstellung('transition', 'type', n), gesperrt: gesperrteExtras(belohnungen, 'transition', waehlbareArten(transitionTypes, belohnungen, 'transition').map(([n]) => n)) })
         ]),
         jsx(SettingsSection, { key: 'ambient', id: 'ambient', title: 'Ambient', hint: 'Slow motion that stays on the image. It works with every transition, even when transitions are off. Atmosphere adds smoke, glitter, snow, blossoms and more above the image and combines with any ambient effect.', bereich: 'ambient', settings }, [
           jsx(EffectGrid, { key: 'fx', label: 'Ambient effect', kind: 'ambient', effects: waehlbareArten(ambientTypes, belohnungen, 'ambient'), value: tr.ambient || 'none', onSelect: n => setzeEinstellung('transition', 'ambient', n), gesperrt: gesperrteExtras(belohnungen, 'ambient', waehlbareArten(ambientTypes, belohnungen, 'ambient').map(([n]) => n)) }),
@@ -8165,6 +8332,7 @@ module.exports = meta => {
     atmosphaere.stoppe();
     parallax.stoppe();
     bildRauch.stoppe();
+    scherben.leere();
     glut.stoppe();
     emberEditor.schliesse();
     uebergangsTextur.stoppe();
@@ -8413,6 +8581,13 @@ module.exports = meta => {
     DOM.removeStyle(meta.slug + '-style');
     const herz = herzBeschnitt();
     const herzVorschau = herzEndgroesse(400, 96);   // Kachel: breiter als jede Kachel hoch
+    // Ink: dieselbe Zeile fuer jeden Fleck, ohne sie sechsmal von Hand zu schreiben
+    const tinteReihe = (f, trenn = ', ') => Array.from({ length: TINTE_FLECKEN }, (_, i) => f(i + 1)).join(trenn);
+    const tinteDauer = 'var(--BgManager-transition-duration, 0ms)', tinteZeit = 'cubic-bezier(0.3, 0.15, 0.55, 0.9)';
+    const tinteMaske = `mask-image: ${TINTE_TEXTUREN.map(n => 'var(--bm-tex-' + n + ')').join(', ')};
+  mask-repeat: no-repeat;
+  mask-size: ${tinteReihe(i => `var(--bm-ink${i}) var(--bm-ink${i})`)};
+  mask-position: ${tinteReihe(i => `calc(var(--bm-ix${i}, 50vw) - var(--bm-ink${i}) / 2) calc(var(--bm-iy${i}, 50vh) - var(--bm-ink${i}) / 2)`)};`;
     DOM.addStyle(meta.slug + '-style', `
 /* Gliederung: Variablen, Grundflaeche, Kopf, Werkzeugleiste, Raster und Stapel,
    Kacheln, Zustaende, Overlays, Einstellungen, Bewegung, danach die
@@ -11099,6 +11274,35 @@ input.DynamicBackgrounds-numField:focus-visible {
   mask-repeat: no-repeat;
   animation: DynamicBackgrounds-pv-smoke 1400ms ease-in-out -560ms infinite alternate both paused;
 }
+/* Pixel: wie Rauch, nur springt die Maske in Schritten durch die Bildfolge; die Kachel hat grobe Bloecke (2px je Texel). */
+.DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="pixel"] .DynamicBackgrounds-pv.b { opacity: 1; animation: none; }
+.DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="pixel"] .DynamicBackgrounds-pv.a {
+  z-index: 1;
+  image-rendering: pixelated;
+  mask-image: var(--bm-tex-pixelMaske);
+  mask-size: ${PIXEL_B * 2}px ${PIXEL_H * PIXEL_BILDER * 2}px;
+  mask-repeat: no-repeat;
+  animation: DynamicBackgrounds-pv-pixel 1400ms steps(${PIXEL_BILDER - 1}, end) -560ms infinite alternate both paused;
+}
+@keyframes DynamicBackgrounds-pv-pixel { 0%, 8% { mask-position: 50% 0; } 70%, 100% { mask-position: 50% -${PIXEL_H * (PIXEL_BILDER - 1) * 2}px; } }
+/* Ink: Das neue Bild (b) liegt oben und steht in drei wachsenden Flecken. */
+.DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="ink"] .DynamicBackgrounds-pv.b {
+  opacity: 1;
+  z-index: 1;
+  --bm-ink1: 0px; --bm-ink2: 0px; --bm-ink3: 0px;
+  mask-image: var(--bm-tex-tinteA), var(--bm-tex-tinteB), var(--bm-tex-tinteC);
+  mask-repeat: no-repeat;
+  mask-size: var(--bm-ink1) var(--bm-ink1), var(--bm-ink2) var(--bm-ink2), var(--bm-ink3) var(--bm-ink3);
+  mask-position: calc(26px - var(--bm-ink1) / 2) calc(20px - var(--bm-ink1) / 2), calc(78px - var(--bm-ink2) / 2) calc(54px - var(--bm-ink2) / 2), calc(52px - var(--bm-ink3) / 2) calc(40px - var(--bm-ink3) / 2);
+}
+@keyframes DynamicBackgrounds-pv-ink { 0%, 8% { --bm-ink1: 0px; --bm-ink2: 0px; --bm-ink3: 0px; } 70%, 100% { --bm-ink1: 440px; --bm-ink2: 440px; --bm-ink3: 440px; } }
+/* Shatter: Das neue Bild (b) steht unten, das alte (a) liegt darueber in sechs Stuecken, die sich drehen und fallen (spans der Kachel, Umriss und Weg stehen am Stueck). */
+.DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="shatter"] .DynamicBackgrounds-pv.b { opacity: 1; animation: none; }
+.DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="shatter"] .DynamicBackgrounds-pv.a {
+  z-index: 1;
+  animation: DynamicBackgrounds-pv-shatter 1400ms ease-in -560ms infinite alternate both paused;
+}
+@keyframes DynamicBackgrounds-pv-shatter { 0%, 8% { opacity: 1; transform: none; } 70%, 100% { opacity: 0; transform: translate(var(--tx), var(--ty)) rotate(var(--tr)); } }
 
 /* Vorschau der Atmosphaere: dunkles Bild (a) und eine Ueberlagerung (over) aus denselben Texturen. */
 .DynamicBackgrounds-fxTile[data-kind="atmosphere"] .DynamicBackgrounds-pv.over { background-repeat: no-repeat; animation: var(--pvo, none) 2600ms ease-in-out -900ms infinite alternate both paused; }
@@ -11709,6 +11913,101 @@ input.DynamicBackgrounds-numField:focus-visible {
   transition: mask-position var(--BgManager-transition-duration, 0ms) linear, transform var(--BgManager-transition-duration, 0ms) ease-in, opacity 0s linear var(--BgManager-transition-duration, 0ms);
 }
 
+/* PIXEL DISSOLVE: Das alte Bild liegt oben, seine Maske ist die Bildfolge pixelMaske (PIXEL_BILDER Karten
+   untereinander). mask-position springt in Schritten von Karte zu Karte, die Bloecke fallen also in
+   zufaelliger Reihenfolge weg, erst grosse, dann feine. --bm-px-t ist die Texelgroesse (setImage); die
+   Karte deckt die Ebene wie cover. Fehlt die Textur noch, bleibt das alte Bild bis zum Ende stehen. */
+.DynamicBackgrounds-bgContainer[data-transition="pixel"] .DynamicBackgrounds-bg {
+  z-index: -1;
+  transform: none;
+  transition: none;
+  image-rendering: pixelated;
+  mask-repeat: no-repeat;
+  mask-size: calc(var(--bm-px-t, 12px) * ${PIXEL_B}) calc(var(--bm-px-t, 12px) * ${PIXEL_H * PIXEL_BILDER});
+  mask-position: 50% 0;
+}
+.DynamicBackgrounds-bgContainer[data-transition="pixel"] .DynamicBackgrounds-bg:not(.active) {
+  z-index: 0;
+}
+.DynamicBackgrounds-bgContainer[data-transition="pixel"][data-fading] .DynamicBackgrounds-bg {
+  mix-blend-mode: normal;
+}
+.DynamicBackgrounds-bgContainer[data-transition="pixel"][data-fading] .DynamicBackgrounds-bg:not(.active) {
+  mask-image: var(--bm-tex-pixelMaske);
+  mask-position: 50% calc(var(--bm-px-t, 12px) * -${PIXEL_H * (PIXEL_BILDER - 1)});
+  transition: mask-position ${tinteDauer} steps(${PIXEL_BILDER - 1}, end), opacity 0s linear ${tinteDauer};
+}
+
+/* INK: Das neue Bild liegt oben und steht nur in sechs wachsenden Flecken (tinteA bis C als Maske). Jeder
+   Fleck waechst ueber eine eingetragene Laengen-Variable (--bm-inkN) um seine Mitte (--bm-ixN, --bm-iyN in
+   Pixeln, setImage setzt sie je Wechsel); die Flecken beginnen versetzt und enden zusammen. Die Endgroesse
+   deckt auch vom Rand aus die ganze Ebene. Im Ruhezustand stehen alle Variablen am Ende und es gibt keine
+   Maske. Die Ebene, die ein neuer Wechsel mitten im Wachsen ablost, waechst kurz zu Ende. */
+@property --bm-ink1 { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --bm-ink2 { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --bm-ink3 { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --bm-ink4 { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --bm-ink5 { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --bm-ink6 { syntax: '<length>'; inherits: false; initial-value: 0px; }
+.DynamicBackgrounds-bgContainer[data-transition="ink"] {
+  --bm-ink-end: calc(max(100vw, 100vh) * 4);
+}
+.DynamicBackgrounds-bgContainer[data-transition="ink"] .DynamicBackgrounds-bg {
+  z-index: -1;
+  transform: none;
+  transition: none;
+  ${tinteReihe(i => `--bm-ink${i}: var(--bm-ink-end);`, '\n  ')}
+}
+.DynamicBackgrounds-bgContainer[data-transition="ink"] .DynamicBackgrounds-bg.active {
+  z-index: 0;
+}
+.DynamicBackgrounds-bgContainer[data-transition="ink"][data-fading] .DynamicBackgrounds-bg {
+  mix-blend-mode: normal;
+  ${tinteMaske}
+}
+.DynamicBackgrounds-bgContainer[data-transition="ink"][data-fading] .DynamicBackgrounds-bg.active {
+  transition: ${tinteReihe(i => `--bm-ink${i} calc(${tinteDauer} * ${1 - TINTE_VERZUG[i - 1]}) ${tinteZeit} calc(${tinteDauer} * ${TINTE_VERZUG[i - 1]})`)};
+}
+.DynamicBackgrounds-bgContainer[data-transition="ink"][data-fading] .DynamicBackgrounds-bg:not(.active) {
+  transition: ${tinteReihe(i => `--bm-ink${i} min(280ms, ${tinteDauer}) ease-out`)}, opacity 0s linear ${tinteDauer};
+}
+
+/* SHATTER: Die Scherben sind echte Elemente (scherben im Plugin), die nur waehrend des Wechsels entstehen.
+   Jede zeigt den ihr zugehoerigen Ausschnitt des alten Bildes, ein Kind in voller Ebenengroesse hinter dem
+   Beschnitt der Scherbe, und faellt ueber transform und opacity (laeuft auf der Grafikkarte). Das neue Bild
+   steht von Anfang an darunter; die Ebenen wechseln solange ohne Uebergang. Ohne Scherben (Dauer 0,
+   reduzierte Bewegung, Fenster verborgen) bleibt es eine Ueberblendung. */
+.DynamicBackgrounds-bgContainer[data-transition="shatter"][data-scherben] .DynamicBackgrounds-bg {
+  transition: none;
+  mix-blend-mode: normal;
+}
+.DynamicBackgrounds-scherben {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.DynamicBackgrounds-bgContainer[data-fx] .DynamicBackgrounds-scherben {
+  filter: grayscale(var(--BgManager-grayscale, 0%)) contrast(var(--BgManager-contrast, 100%)) saturate(var(--BgManager-saturation, 100%));
+}
+.DynamicBackgrounds-scherbe {
+  position: absolute;
+  overflow: hidden;
+  will-change: transform, opacity;
+  animation: DynamicBackgrounds-scherbe-fall var(--dt) cubic-bezier(0.45, 0, 0.9, 0.55) var(--dl) both,
+             DynamicBackgrounds-scherbe-weg var(--dt) linear var(--dl) both;
+}
+.DynamicBackgrounds-scherbe > i {
+  position: absolute;
+  display: block;
+  background-image: var(--bm-sch-bild);
+  background-position: calc(50% - var(--BgManager-position-x, 0%)) calc(50% - var(--BgManager-position-y, 0%));
+  background-size: cover;
+  background-repeat: no-repeat;
+}
+@keyframes DynamicBackgrounds-scherbe-fall { from { transform: translate3d(0, 0, 0) rotate(0deg); } to { transform: translate3d(var(--dx), var(--dy), 0) rotate(var(--dr)); } }
+@keyframes DynamicBackgrounds-scherbe-weg { 0%, 40% { opacity: 1; } 100% { opacity: 0; } }
+
 
 /* POPUP DER ERFOLGE: feste Hintergrundfarbe, weil das Theme Discords Variablen durchsichtig setzt.
    Bewegung steht nur unter data-motion; ohne das Attribut (reduzierte Bewegung) steht alles still.
@@ -12211,7 +12510,9 @@ input.DynamicBackgrounds-numField:focus-visible {
   .DynamicBackgrounds-bgContainer[data-ambient] { animation: none !important; }
   .DynamicBackgrounds-bgContainer[data-ambient]::before { animation: none !important; }
   .DynamicBackgrounds-bgContainer[data-transition="heart"][data-fading] .DynamicBackgrounds-bg,
-  .DynamicBackgrounds-bgContainer[data-transition="smoke"][data-fading] .DynamicBackgrounds-bg { transition: none !important; }
+  .DynamicBackgrounds-bgContainer[data-transition="smoke"][data-fading] .DynamicBackgrounds-bg,
+  .DynamicBackgrounds-bgContainer[data-transition="pixel"][data-fading] .DynamicBackgrounds-bg,
+  .DynamicBackgrounds-bgContainer[data-transition="ink"][data-fading] .DynamicBackgrounds-bg { transition: none !important; }
 }
 
 /* PARALLAX: translate und scale sind eigene Eigenschaften und liegen neben dem
@@ -13885,6 +14186,55 @@ input.DynamicBackgrounds-numField:focus-visible {
     return { anwenden, merke, beginne, saeubere, leere, haengeAb, stoppe, stand: () => ({ bereit: bereit?.src ?? null, laufKat, box: !!box }) };
   }();
 
+  /* DAS BILD ZERSPRINGT -----------------------------------------------------------
+     Der Uebergang Shatter. Beim Wechsel entsteht eine Schicht im Container mit einem Element je Scherbe
+     (scherbenPlan); sie zeigt das alte Bild, solange es faellt, und ist danach wieder weg. Das Bild
+     steckt als Kopie in jeder Scherbe, deshalb merkt sich jeder Lauf seine Kategorie, und das Verbergen
+     raeumt ihn wie die Bildebenen. Ohne Scherben (Dauer 0, Vorschau, reduzierte Bewegung, Fenster
+     verborgen) bleibt der Uebergang eine Ueberblendung. */
+  const scherben = function () {
+    const laeufe = new Set();
+    function raeume(lauf) {
+      clearTimeout(lauf.timer);
+      lauf.wurzel.remove();
+      laeufe.delete(lauf);
+      if (!laeufe.size) lauf.box.removeAttribute('data-scherben');
+    }
+    /** Laesst das Bild (der Wert von background-image der alten Ebene) zerspringen; false, wenn nichts zu tun ist. */
+    function beginne(box, bild, kat, dauerMs) {
+      if (!box || !bild || !(dauerMs > 0) || prefersReducedMotion() || document.visibilityState !== 'visible') return false;
+      const b = box.clientWidth, h = box.clientHeight;
+      if (!b || !h) return false;
+      const wurzel = document.createElement('div');
+      wurzel.className = 'DynamicBackgrounds-scherben';
+      wurzel.setAttribute('aria-hidden', 'true');
+      wurzel.style.setProperty('--bm-sch-bild', bild);
+      let ende = 0;
+      for (const s of scherbenPlan(b, h, Math.floor(Math.random() * 1e9))) {
+        const el = document.createElement('div'), kind = document.createElement('i'), beginn = Math.round(s.beginn * dauerMs), lang = Math.round(s.dauer * dauerMs);
+        el.className = 'DynamicBackgrounds-scherbe';
+        el.style.cssText = 'left:' + s.x + 'px;top:' + s.y + 'px;width:' + s.w + 'px;height:' + s.h + 'px;clip-path:polygon(' + s.pts.map(p => p[0] + 'px ' + p[1] + 'px').join(',') + ');transform-origin:' + s.ox + 'px ' + s.oy + 'px;--dx:' + s.dx + 'px;--dy:' + s.dy + 'px;--dr:' + s.dr + 'deg;--dt:' + lang + 'ms;--dl:' + beginn + 'ms';
+        kind.style.cssText = 'left:' + (-s.x) + 'px;top:' + (-s.y) + 'px;width:' + b + 'px;height:' + h + 'px';
+        el.appendChild(kind);
+        wurzel.appendChild(el);
+        ende = Math.max(ende, beginn + lang);
+      }
+      box.setAttribute('data-scherben', '');
+      box.appendChild(wurzel);
+      const lauf = { wurzel, box, kat: kat ?? FALLBACK_CATEGORY, timer: 0 };
+      lauf.timer = setTimeout(() => raeume(lauf), ende + 150);
+      laeufe.add(lauf);
+      return true;
+    }
+    return {
+      beginne,
+      /** Verbergen: Jeder Lauf, der ein gesperrtes Bild haelt, ist sofort weg. */
+      saeubere() { for (const l of [...laeufe]) if (privacy.sperre(l.kat)) raeume(l); },
+      leere() { for (const l of [...laeufe]) raeume(l); },
+      anzahl: () => laeufe.size
+    };
+  }();
+
   /* ATMOSPHAERE ---------------------------------------------------------------
      Eine Ebene neben dem Container des Bildes, im beschnittenen Elternelement:
      unter der Oberflaeche von Discord, ueber dem Bild, ohne Mausereignisse und
@@ -14084,6 +14434,23 @@ input.DynamicBackgrounds-numField:focus-visible {
   }();
 
   /**  Controller for switching images */
+  /* Die Tinte waechst aus null. Die Ebene, die jetzt aktiv wird, steht mit den Endwerten da; wie beim Herz
+     steht sie fuer einen Stilabgleich auf null, damit der Browser ein Wachstum startet. Die Startorte
+     (in Pixeln der Ebene) bleiben an der Ebene, damit eine abloesende Ebene nicht springt. */
+  function tintenStart(ebene, b, h) {
+    if (!ebene) return;
+    const st = ebene.style;
+    st.transition = 'none';
+    tintenPlan(Math.floor(Math.random() * 1e9)).forEach((p, i) => {
+      st.setProperty('--bm-ink' + (i + 1), '0px');
+      st.setProperty('--bm-ix' + (i + 1), Math.round(p.x * b) + 'px');
+      st.setProperty('--bm-iy' + (i + 1), Math.round(p.y * h) + 'px');
+    });
+    void ebene.offsetWidth;
+    st.transition = '';
+    for (let i = 1; i <= TINTE_FLECKEN; i++) st.removeProperty('--bm-ink' + i);
+  }
+
   const viewTransition = function () {
     let bgContainer, activeIndex = 0, domBG = [], property, originalBackground = true, cleanupPatch, currentSrc, timer;
     // Kategorie des gezeigten Bildes (null ohne Bild): Daran erkennt anzeigeAbgleichen, ob etwas Gesperrtes laeuft.
@@ -14177,6 +14544,7 @@ input.DynamicBackgrounds-numField:focus-visible {
         return () => {
           parallax.stoppe();
           bildRauch.haengeAb();
+          scherben.leere();
           glut.haengeAb();
           atmosphaere.haengeAb();
           bgContainer = null;
@@ -14267,6 +14635,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       verwerfeAccents();
       bgContainer?.removeAttribute('data-fading');
       bildRauch.leere();
+      scherben.leere();
       glut.leere();
       domBG.forEach(e => { e.style.backgroundImage = ''; e.classList.remove('active'); });
       ebenenKat = [null, null];
@@ -14278,6 +14647,7 @@ input.DynamicBackgrounds-numField:focus-visible {
        auslaufende mitten in einem Uebergang. */
     function saeubere() {
       bildRauch.saeubere();
+      scherben.saeubere();
       domBG.forEach((e, i) => {
         if (ebenenKat[i] == null || !privacy.sperre(ebenenKat[i])) return;
         e.style.backgroundImage = '';
@@ -14336,8 +14706,13 @@ input.DynamicBackgrounds-numField:focus-visible {
         // Die Dauer am Element gilt, nicht die Einstellung: Vorschau und sofortiger Wechsel setzen sie auf 0.
         const dauerJetzt = parseFloat(bgContainer?.style.getPropertyValue('--BgManager-transition-duration')) || 0;
         if (src !== vorher) bildRauch.beginne(vorher, dauerJetzt);
+        const art = bgContainer?.getAttribute('data-transition');
+        if (art === 'pixel') bgContainer.style.setProperty('--bm-px-t', pixelTexel(bgContainer.clientWidth, bgContainer.clientHeight) + 'px');
+        // Die Scherben nehmen das Bild der Ebene, die gleich abgeloest wird: Bild und Kategorie vor dem Umschalten.
+        if (art === 'shatter' && src !== vorher && vorher) scherben.beginne(bgContainer, domBG[activeIndex].style.backgroundImage, ebenenKat[activeIndex], dauerJetzt);
         document.visibilityState === 'visible' && (activeIndex ^= 1);
         if (herz) herzStart(domBG[activeIndex]);
+        if (art === 'ink') tintenStart(domBG[activeIndex], bgContainer.clientWidth, bgContainer.clientHeight);
         domBG[activeIndex].style.backgroundImage = 'linear-gradient(rgba(0,0,0,var(--BgManager-dimming,0)), rgba(0,0,0,var(--BgManager-dimming,0))), url(' + src + ')';
         domBG[activeIndex].classList.add('active');
         domBG[activeIndex ^ 1].classList.remove('active');
@@ -14363,6 +14738,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     }
     function removeImage() {
       bildRauch.leere();
+      scherben.leere();
       glut.leere();
       domBG.forEach(e => e.classList.remove('active'));
       originalBackground = true
