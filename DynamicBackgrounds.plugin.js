@@ -312,6 +312,7 @@ const GLUT_FIGUR = {
   emberSmoke: { min: 0, max: 400, standard: 100, name: 'Smoke', suffix: ' %', feld: 'rauch', teil: 'glut' },
   emberRise:  { min: 10, max: 300, standard: 100, name: 'Rise', suffix: ' %', feld: 'steigen', teil: 'glut' },
   emberWidth: { min: 50, max: 400, standard: 100, name: 'Smoke width', suffix: ' %', feld: 'dicke', teil: 'glut' },
+  emberBase:  { min: 50, max: 2500, standard: 100, step: 10, name: 'Base width', suffix: ' %', feld: 'fuss', teil: 'glut' },
   emberSpeed: { min: 10, max: 300, standard: 100, name: 'Smoke speed', suffix: ' %', feld: 'tempoGlut', teil: 'glut' },
   emberGlow:  { min: 0, max: 250, standard: 100, name: 'Glow', suffix: ' %', feld: 'licht', teil: 'glut' }
 };
@@ -333,6 +334,7 @@ function leseGlutOptionen(o, nurFigur) {
   if (o?.style === 'blow' || o?.style === 'drift') aus.style = o.style;
   const istFarbe = f => f === 'natural' || f === 'white' || f === 'accent' || (typeof f === 'string' && /^#[0-9a-f]{6}$/i.test(f));
   if (!nurFigur) for (const k of ['color', 'emberColor']) if (istFarbe(o?.[k])) aus[k] = o[k];
+  if (typeof o?.sync === 'boolean') aus.sync = o.sync;
   for (const [k, g] of Object.entries(nurFigur ? GLUT_FIGUR : { ...GLUT_BILD, ...GLUT_FIGUR })) if (Number.isFinite(o?.[k])) aus[k] = Math.min(g.max, Math.max(g.min, o[k]));
   return aus;
 }
@@ -352,9 +354,12 @@ function leseGlut(eintrag) {
 function glutAufFlaeche(eintrag, seite, x = 50, y = 50, pusten = true, takt = 18, glimmen = true) {
   const vx = Math.min(1, seite / eintrag.seite), vy = Math.min(1, eintrag.seite / seite);
   const um = p => [(p[0] - (1 - vx) * x / 100) / vx, (p[1] - (1 - vy) * y / 100) / vy];
+  // Wer im Takt pustet, beginnt mit dem ersten dieser Figuren.
+  const imTakt = p => !!p.m && !!{ ...eintrag.o, ...p.o }.sync, erster = eintrag.punkte.findIndex(imTakt);
   return eintrag.punkte.map((p, i) => {
-    const o = { ...eintrag.o, ...p.o }, aus = { ab: 1.5 + i * (eintrag.o?.interval ?? takt) / eintrag.punkte.length };
+    const o = { ...eintrag.o, ...p.o }, aus = { ab: 1.5 + (imTakt(p) ? erster : i) * (eintrag.o?.interval ?? takt) / eintrag.punkte.length };
     const g = glimmen && p.g ? um(p.g) : null, m = pusten && p.m ? um(p.m) : null;
+    if (m && o.sync) aus.sync = true;
     for (const [k, f] of Object.entries(GLUT_FIGUR)) if (o[k] != null && (f.teil === 'glut' ? g : m)) aus[f.feld] = o[k] / (f.teiler ?? 100);
     // Die Groesse gehoert zum Bild: Wird es beschnitten und damit groesser gezeigt, waechst alles mit.
     aus.groesse = (o.size ?? 100) / 100 / vy;
@@ -665,7 +670,7 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
    punkte: { gx, gy, ex, ey, mx, my, dx, dy, ... }: Glut mit der Richtung ihres Fadens, Mund
    mit dem Weg bis zu der Stelle, an der der Strahl aufreisst: je weiter, desto kraeftiger gepustet. Ohne gx nur Mund, ohne mx
    nur Glut. Dazu je Figur groesse, glutGroesse, menge, breite, wolke, dauer, zu (0 bis 1, zum Betrachter),
-   rauch, steigen, dicke, licht, quillt. */
+   rauch, steigen, dicke, fuss, licht, quillt, sync. */
 function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1 / 60 } = {}) {
   const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, powerPreference: 'low-power' });
   if (!gl || !gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) return null;
@@ -808,10 +813,15 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
       aus: a > 0 && a < 1 ? weich(0, 0.07, a) * (1 - 0.22 * a) * (1 - weich(0.62, 1, a)) : 0, a
     };
   }
+  const fertig = q => uhrEcht - q.e.beginn >= ZUG + HALTEN + atemDauer(q, q.e) + 1.2;
+  /* Figuren im Takt atmen gemeinsam ein, wenn alle ausgeatmet haben; wie lang und kraeftig, bleibt
+     jeder selbst ueberlassen. */
   function runde(q) {
-    const e = q.e, t = uhrEcht - e.beginn;
-    if (q.mx == null || t < Math.max(abstand * (e.warte ?? 1), ZUG + HALTEN + atemDauer(q, e) + 1.2)) return;
-    e.beginn = uhrEcht; e.runde++; e.warte = zufall(0.75, 1.25); e.kraft = zufall(0.85, 1.1); e.lang = zufall(0.85, 1.15); e.weit = 0;
+    if (q.mx == null) return;
+    const zusammen = q.sync ? punkte.filter(p => p.sync && p.mx != null) : [q], e = zusammen[0].e;
+    if (zusammen[0] !== q || uhrEcht - e.beginn < abstand * (e.warte ?? 1) || !zusammen.every(fertig)) return;
+    const warte = zufall(0.75, 1.25);
+    for (const p of zusammen) Object.assign(p.e, { beginn: uhrEcht, runde: p.e.runde + 1, warte, kraft: zufall(0.85, 1.1), lang: zufall(0.85, 1.15), weit: 0 });
   }
   /* Wie weit gepusteter Rauch nach der Zeit a ist. Bis L (dem zweiten Punkt) haelt der Strahl
      zusammen und sein Tempo, dahinter wird er langsamer, wie er breiter wird, laeuft aber weiter:
@@ -877,7 +887,7 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
   /** Wie lange eine Fahne sichtbar ist. Verweilen reicht von 3 bis 600 s, die Fahne von 2 bis 12 s, den Rest traegt der Dunst. */
   const fahnenZeit = () => 1.8 + 10 * Math.pow(Math.min(1, Math.max(0, Math.log(verweilen / 3) / Math.log(200))), 2.6);
   /** Wie breit die Fahne an der Glut ist und wie schnell sie breiter wird. */
-  const fahnenBreite = q => { const g = q.glutGroesse ?? q.groesse ?? 1, d = Math.sqrt(q.dicke ?? 1); return [Math.max(0.0012, 0.0026 * g * d), 0.026 * Math.pow(g, 0.8) * d * (0.3 + 0.7 * Math.pow(verteilen, 0.8))]; };
+  const fahnenBreite = q => { const g = q.glutGroesse ?? q.groesse ?? 1, d = Math.sqrt(q.dicke ?? 1); return [Math.max(0.0012, 0.0026 * g * d) * (q.fuss ?? 1), 0.026 * Math.pow(g, 0.8) * d * (0.3 + 0.7 * Math.pow(verteilen, 0.8))]; };
   // Das Bild selbst und die Luft, die ringsum groesser ist, als Massstab und Versatz fuer die Flaechen.
   const insBild = () => [2 / seite, 2, -1, -1], inDieLuft = () => [2 / (seite + 2 * RAUM), 2 / (1 + 2 * RAUM), 2 * RAUM / (seite + 2 * RAUM) - 1, 2 * RAUM / (1 + 2 * RAUM) - 1];
   function fahneZeichne(q, ab) {
@@ -903,7 +913,8 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     }
     gl.useProgram(fahne.p);
     gl.uniform4fv(fahne.ort.K, K); gl.uniform1f(fahne.ort.s, seite); gl.uniform4f(fahne.ort.zi, ...(ab ? inDieLuft() : insBild())); gl.uniform3f(fahne.ort.n, ...(ab ? [0, 1, 0] : farbeGlut));
-    const m = Math.pow(q.rauch ?? 1, 0.7) * 0.0029 * Math.pow(q.glutGroesse ?? q.groesse ?? 1, 1.2);
+    // Eine breite Quelle gibt auch mehr Rauch ab, sonst verduennt er sich ueber die Breite bis zur Unsichtbarkeit.
+    const m = Math.pow(q.rauch ?? 1, 0.7) * 0.0029 * Math.pow(q.glutGroesse ?? q.groesse ?? 1, 1.2) * Math.sqrt(q.fuss ?? 1);
     for (const [z, k] of [[0, 1], [37.7, 0.7]]) {
       gl.uniform4f(fahne.ort.w, 0.0008, 0.0034, (e.saat + z) % 100, 2.4);
       const fl = ab ? FL / 2 : FL, fq = ab ? FQ / 2 : FQ;
@@ -1016,7 +1027,7 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
     gl.bindFramebuffer(gl.FRAMEBUFFER, du.vorn.fb); gl.viewport(0, 0, du.vorn.b, du.vorn.h);
     for (const q of punkte) {
-      if (q.gx != null) { fahneZeichne(q, sekunden); vollGlut += 0.0035 * Math.pow(q.rauch ?? 1, 0.7) * Math.pow(q.glutGroesse ?? q.groesse ?? 1, 1.2) * Math.max(0, 1 - vollGlut / VOLL) * sekunden * tempo * tG(q) / flaeche; }
+      if (q.gx != null) { fahneZeichne(q, sekunden); vollGlut += 0.0035 * Math.pow(q.rauch ?? 1, 0.7) * Math.pow(q.glutGroesse ?? q.groesse ?? 1, 1.2) * Math.sqrt(q.fuss ?? 1) * Math.max(0, 1 - vollGlut / VOLL) * sekunden * tempo * tG(q) / flaeche; }
       atemZeichne(q, sekunden);
       if (q.mx != null && q.lage?.aus > 0) vollMund += 0.05 * (q.menge ?? 1) * Math.sqrt(q.groesse ?? 1) * q.lage.aus * Math.max(0, 1 - vollMund / VOLL) * sekunden * tempo * tM(q) / flaeche;
     }
@@ -11041,7 +11052,7 @@ input.DynamicBackgrounds-numField:focus-visible {
         alle = null;
         const alt = lies(), neu = {};
         Data.save(meta.slug, 'emberBefore', alt);
-        for (const [h, v] of Object.entries(alt)) neu[h] = leseGlut({ ...v, o: { ...o, style: v.o?.style, color: v.o?.color, emberColor: v.o?.emberColor, size: v.o?.size, emberSize: v.o?.emberSize, viewer: v.o?.viewer } });
+        for (const [h, v] of Object.entries(alt)) neu[h] = leseGlut({ ...v, o: { ...o, style: v.o?.style, color: v.o?.color, emberColor: v.o?.emberColor, size: v.o?.size, emberSize: v.o?.emberSize, emberBase: v.o?.emberBase, viewer: v.o?.viewer, sync: v.o?.sync } });
         Data.save(meta.slug, 'ember', neu);
         alle = neu;
       },
@@ -11214,7 +11225,7 @@ input.DynamicBackgrounds-numField:focus-visible {
         flaeche.sende({ ...w, werte: { ...w.werte, abstand: 9 } });
         flaeche.sende({ verschiebe: aufBuehne() });
       }
-      const teilVon = k => k === 'style' ? 'mund' : GLUT_FIGUR[k]?.teil;
+      const teilVon = k => k === 'style' || k === 'sync' ? 'mund' : GLUT_FIGUR[k]?.teil;
       const fuerEine = k => o.wahl != null && teilVon(k) === o.wahl.teil;
       const hole = k => (fuerEine(k) ? o.liste[o.wahl.i].o?.[k] : undefined) ?? o.optionen[k];
       /** Mit angewaehltem Teil (Pusten oder Glut einer Figur) gilt ein Wert nur fuer ihn, sonst fuer alle. */
@@ -11272,6 +11283,7 @@ input.DynamicBackgrounds-numField:focus-visible {
           if (teil === 'mund') {
             taster(kopf, 'Blow out', blow, () => stelle('style', 'blow'));
             taster(kopf, 'Drift', !blow, () => stelle('style', 'drift'));
+            if (figuren.filter(p => p.m).length > 1) taster(kopf, 'In sync', !!hole('sync'), () => stelle('sync', !hole('sync')));
           }
           for (const [k, g] of Object.entries(GLUT_FIGUR)) if (g.teil === teil && (!g.blow || blow)) regler(reihen, name + ' ', k, g);
           if (!o.wahl) farben(reihen, name + ' ', teil === 'mund' ? 'color' : 'emberColor');
