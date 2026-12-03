@@ -10188,15 +10188,27 @@ module.exports = meta => {
    Schatten ohne Weichzeichnung, je Richtung in einer Farbe. Zusammen folgen sie dem Umriss aller sichtbaren Karten, auch
    der gedrehten, und zwischen den Karten bleibt nichts zu sehen, weil die Karten die Ringe verdecken. Ein Filter auf den
    Stapeln sah gleich aus, kostete aber im Leerlauf und beim Ueberfahren mehr als die Haelfte der GPU-Zeit. */
-.DynamicBackgrounds-popoutWrap[data-frame] .DynamicBackgrounds-stackRing { display: block; }
+.DynamicBackgrounds-popoutWrap[data-frame] .DynamicBackgrounds-stackRing {
+  display: block;
+  box-shadow: var(--ring-umriss), 0 10px 26px rgba(0, 0, 0, 0.45), var(--ring-glow, 0 0 0 0 transparent);
+}
+/* Die Ringe liegen unter allen Karten. Ein eigener Schatten der Karten wuerde den 2px-Umriss zudecken, deshalb tragen bei
+   gewaehltem Rahmen die Ringe auch den Tiefenschatten und das Leuchten beim Ueberfahren, und die Karten verlieren ihren. */
+.DynamicBackgrounds-popoutWrap[data-frame] .DynamicBackgrounds-stackCard,
+.DynamicBackgrounds-popoutWrap[data-frame] .DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackCard {
+  box-shadow: none;
+}
+.DynamicBackgrounds-popoutWrap[data-frame] .DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackRing {
+  --ring-glow: 0 0 16px 0 color-mix(in srgb, var(--dbm-accent) 30%, transparent);
+}
 .DynamicBackgrounds-popoutWrap[data-frame="golden"] .DynamicBackgrounds-stackRing {
-  box-shadow: -1.5px -1.5px 0 #fff1b3, 1.5px 1.5px 0 #a8741a, 0 0 6px rgba(255, 209, 102, 0.45);
+  --ring-umriss: -2px -2px 0 #fff1b3, 2px 2px 0 #a8741a, 0 0 8px rgba(255, 209, 102, 0.55);
 }
 .DynamicBackgrounds-popoutWrap[data-frame="rainbow"] .DynamicBackgrounds-stackRing {
-  box-shadow: -1.5px -1.5px 0 #5eead4, 1.5px -1.5px 0 #ffd166, 1.5px 1.5px 0 #ff5e7e, -1.5px 1.5px 0 #7c8cff;
+  --ring-umriss: -2px -2px 0 #5eead4, 2px -2px 0 #ffd166, 2px 2px 0 #ff5e7e, -2px 2px 0 #7c8cff;
 }
 .DynamicBackgrounds-popoutWrap[data-frame="neon"] .DynamicBackgrounds-stackRing {
-  box-shadow: -1.5px -1.5px 0 #3cf4ff, 1.5px 1.5px 0 #ff3fd2, -3px -3px 8px rgba(60, 244, 255, 0.5), 3px 3px 8px rgba(255, 63, 210, 0.5);
+  --ring-umriss: -2px -2px 0 #3cf4ff, 2px 2px 0 #ff3fd2, -3px -3px 8px rgba(60, 244, 255, 0.5), 3px 3px 8px rgba(255, 63, 210, 0.5);
 }
 
 /* Glanz: Varianten des Holo-Glanzes, ebenfalls nur beim Ueberfahren und mit derselben Position (--holo-x, --holo-y). */
