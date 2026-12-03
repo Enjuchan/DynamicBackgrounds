@@ -253,7 +253,7 @@ const BEREICHE = {
   ambient:    [['transition', 'ambient'], ['transition', 'ambientSpeed'], ['transition', 'atmosphere'], ['transition', 'atmosphereStrength'], ['transition', 'atmosphereSpeed'], [null, 'atmospherePause']],
   image:      [['adjustment', 'dimming'], ['adjustment', 'blur'], ['adjustment', 'grayscale'], ['adjustment', 'saturate'], ['adjustment', 'contrast'], ['adjustment', 'xPosition'], ['adjustment', 'yPosition'], ['adjustment', 'parallax']],
   // Wie bei Diashow und Uebergang: Der Schalter gehoert nicht zum Reset.
-  ember:      [['ember', 'glow'], ['ember', 'exhale'], ['ember', 'sparks'], ['ember', 'strength'], ['ember', 'interval'], ['ember', 'linger'], ['ember', 'spread'], ['ember', 'speed'], ['ember', 'color'], ['ember', 'custom']],
+  ember:      [['ember', 'glow'], ['ember', 'exhale'], ['ember', 'sparks']],
   hover:      [[null, 'hoverEffect']],
   photo:      [[null, 'photoKey']],
   /* Weder der Schalter privacyHidden noch die Liste der privaten Kategorien
@@ -307,10 +307,11 @@ const GLUT_GRENZEN = {
   spread:   { min: 0, max: 300, standard: 100 },
   speed:    { min: 10, max: 300, standard: 100 }
 };
-/* Was ein Bild fuer sich festlegen kann; fehlt ein Wert, gelten die Einstellungen. Das
+/* Was ein Bild fuer sich festlegen kann; fehlt ein Wert, gilt der Standard aus GLUT_GRENZEN. Das
    Gemeinsame betrifft den Rauch im ganzen Bild, weil er sich dort vermischt. Ohne style quillt
    der Rauch nur aus dem Mund (drift), mit blow wird er ausgepustet. */
 const GLUT_BILD = {
+  strength: { ...GLUT_GRENZEN.strength, name: 'Smoke strength', suffix: ' %' },
   linger:   { ...GLUT_GRENZEN.linger, name: 'Smoke stays', suffix: ' s' },
   spread:   { ...GLUT_GRENZEN.spread, name: 'Smoke spreads', suffix: ' %' },
   interval: { ...GLUT_GRENZEN.interval, name: 'Time between puffs', suffix: ' s' }
@@ -3194,7 +3195,7 @@ module.exports = meta => {
       K('blower', 'Blower', 'Ember and smoke', 'count', [1, 10, 25], 'Images set to Blow out', () => glutDaten.zahlen().blow),
       K('choir', 'Choir', 'Ember and smoke', 'count', [3], 'Three or more figures exhaling in sync in one image', () => glutDaten.zahlen().chor),
       K('crowd', 'Crowd', 'Ember and smoke', 'count', [8], 'Put eight figures into one image', () => glutDaten.zahlen().dichte),
-      K('painter', 'Painter', 'Ember and smoke', 'count', [1], 'Use your own smoke color', () => glutDaten.zahlen().eigen || constants.settings?.ember?.color === 'custom' ? 1 : 0),
+      K('painter', 'Painter', 'Ember and smoke', 'count', [1], 'Use your own smoke color', () => glutDaten.zahlen().eigen ? 1 : 0),
       K('zoomer', 'Zoomer', 'Ember and smoke', 'count', [1], 'Zoom the ember editor to 400 percent or more', s => s.z.zoom),
       K('smoky', 'Smoky', 'Ember and smoke', 'count', [1, 10, 50, 100], 'Images with ember and smoke', () => glutDaten.zahlen().bilder),
       K('haze', 'Haze', 'Ember and smoke', 'hours', [1, 10, 100], 'Hours with an image that has ember and smoke', stunden('dunstSek')),
@@ -8193,30 +8194,12 @@ module.exports = meta => {
           regler('yPosition', 'Position Y'),
           regler('parallax', 'Parallax')
         ]),
-        jsx(SettingsSection, { key: 'ember', id: 'ember', title: 'Ember and smoke', hint: 'Lets the cigarette in an image glow and smoke. Right-click an image in a category and choose "Place ember and smoke" to set the places. The image itself is never changed.', bereich: 'ember', settings }, [
+        jsx(SettingsSection, { key: 'ember', id: 'ember', title: 'Ember and smoke', hint: 'Lets the cigarette in an image glow and smoke. Right-click an image in a category and choose "Place ember and smoke" to set the places. The image itself is never changed. Look and timing are set per image in the ember editor.', bereich: 'ember', settings }, [
           jsx(SwitchRow, { key: 'on', label: 'Show ember and smoke', checked: settings.ember.enabled, onChange: v => setzeEinstellung('ember', 'enabled', v) }),
           jsx(SwitchRow, { key: 'gl', label: 'Ember', note: 'Off: smoke is only exhaled, no ember glows or smokes.', checked: settings.ember.glow, disabled: !settings.ember.enabled, onChange: v => setzeEinstellung('ember', 'glow', v) }),
           jsx(SwitchRow, { key: 'ex', label: 'Exhale', note: 'Off: only the ember glows and smokes, nobody blows out smoke.', checked: settings.ember.exhale, disabled: !settings.ember.enabled, onChange: v => setzeEinstellung('ember', 'exhale', v) }),
           // Funken aus den Erfolgen: gesperrt zeigt der Schalter die Bedingung und laesst sich nicht setzen.
           jsx(SwitchRow, { key: 'sp0', label: 'Sparks', note: funken.status === 'free' ? 'Tiny sparks now and then lift off the ember, more when it is drawn on.' : 'Locked: ' + funken.hinweis, checked: settings.ember.sparks === true && funken.status === 'free', disabled: !settings.ember.enabled || !settings.ember.glow || funken.status !== 'free', onChange: v => setzeEinstellung('ember', 'sparks', v) }),
-          jsx(SliderRow, { key: 'st', label: 'Smoke strength', value: settings.ember.strength, min: GLUT_GRENZEN.strength.min, max: GLUT_GRENZEN.strength.max, suffix: ' %', standard: GLUT_GRENZEN.strength.standard, disabled: !settings.ember.enabled, onCommit: v => setzeEinstellung('ember', 'strength', v) }),
-          jsx(SliderRow, { key: 'in', label: 'Time between puffs', value: settings.ember.interval, min: GLUT_GRENZEN.interval.min, max: GLUT_GRENZEN.interval.max, suffix: ' s', standard: GLUT_GRENZEN.interval.standard, disabled: !settings.ember.enabled || !settings.ember.exhale, onCommit: v => setzeEinstellung('ember', 'interval', v) }),
-          jsx(SliderRow, { key: 'li', label: 'Smoke lingers', value: settings.ember.linger, min: GLUT_GRENZEN.linger.min, max: GLUT_GRENZEN.linger.max, step: 5, suffix: ' s', standard: GLUT_GRENZEN.linger.standard, disabled: !settings.ember.enabled, onCommit: v => setzeEinstellung('ember', 'linger', v) }),
-          jsx(SliderRow, { key: 'sp', label: 'Smoke spreads', value: settings.ember.spread, min: GLUT_GRENZEN.spread.min, max: GLUT_GRENZEN.spread.max, step: 5, suffix: ' %', standard: GLUT_GRENZEN.spread.standard, disabled: !settings.ember.enabled, onCommit: v => setzeEinstellung('ember', 'spread', v) }),
-          jsx(SliderRow, { key: 'sd', label: 'Smoke speed', value: settings.ember.speed, min: GLUT_GRENZEN.speed.min, max: GLUT_GRENZEN.speed.max, step: 5, suffix: ' %', standard: GLUT_GRENZEN.speed.standard, disabled: !settings.ember.enabled, onCommit: v => setzeEinstellung('ember', 'speed', v) }),
-          jsx('div', { key: 'co', className: 'DynamicBackgrounds-row stacked' }, [
-            jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, 'Smoke color'),
-            jsx('div', { key: 'c', className: 'DynamicBackgrounds-filterChips' }, [
-              ...Object.entries(glutFarben).map(([name, text]) => kategorienChip(name, text, settings.ember.color === name, () => setzeEinstellung('ember', 'color', name))),
-              // Freie Rauchfarben aus den Erfolgen sind echte Farbwahlen; der Motor laesst sie wandern.
-              ...freieExtras(belohnungen, 'ember', Object.keys(glutFarben), 'color').map(g => kategorienChip(g.id, g.name, settings.ember.color === g.wert, () => setzeEinstellung('ember', 'color', g.wert))),
-              // Rauchfarben aus den Erfolgen: ausgegraut mit Schloss und Hinweis, bis sie frei und gebaut sind.
-              ...gesperrteExtras(belohnungen, 'ember', Object.keys(glutFarben), 'color').map(g => jsx('button', {
-                key: g.id, type: 'button', disabled: true, title: g.hinweis, className: 'DynamicBackgrounds-filterChip locked'
-              }, [jsx('span', { key: 'n', className: 'DynamicBackgrounds-extraName' }, [symbol(BAR_ICONS.lock, 12, 'l'), g.name]), jsx('small', { key: 'h', className: 'DynamicBackgrounds-extraHint' }, g.hinweis)])),
-              settings.ember.color === 'custom' ? jsx('input', { key: 'pick', type: 'color', className: 'DynamicBackgrounds-colorField', 'aria-label': 'Smoke color', value: settings.ember.custom, onChange: e => setzeEinstellung('ember', 'custom', e.target.value) }) : null
-            ])
-          ]),
           jsx('div', { key: 'weg', className: 'DynamicBackgrounds-row' }, [
             jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, 'Points of all images'),
             kategorienChip('wegKnopf', 'Remove all', false, () => {
@@ -13648,14 +13631,14 @@ input.DynamicBackgrounds-numField:focus-visible {
     const wahl = () => constants.settings?.ember || bereinigeGlut();
     const moeglich = () => wahl().enabled && !prefersReducedMotion() && glutDaten.hatWelche();
     function werte(o = {}) {
-      const e = wahl(), alle = e.color === 'custom' ? e.custom : e.color;
+      const G = GLUT_GRENZEN, alle = 'natural';
       // Eine wandernde Farbe gilt nur, solange sie frei ist; sonst wie natural, ob sie nun in den Einstellungen oder in den Daten des Bildes steht.
       const wandert = f => Object.hasOwn(GLUT_FARBEN_ERFOLG, f);
       const gilt = f => wandert(f) && !erfolge.erlaubt('ember', 'color', f) ? 'natural' : f;
       const ton = (f, natur) => f === 'natural' || wandert(f) ? natur : f === 'white' ? [1, 1, 1] : rauchTon(f === 'accent' ? getComputedStyle(document.documentElement).getPropertyValue('--db-accent-1') : f);
       const fm = gilt(o.color ?? alle), fg = gilt(o.emberColor ?? o.color ?? alle);
-      return { staerke: e.strength / 100, werte: {
-        abstand: o.interval ?? e.interval, verweilen: o.linger ?? e.linger, verteilen: (o.spread ?? e.spread) / 100, tempo: e.speed / 100,
+      return { staerke: (o.strength ?? G.strength.standard) / 100, werte: {
+        abstand: o.interval ?? G.interval.standard, verweilen: o.linger ?? G.linger.standard, verteilen: (o.spread ?? G.spread.standard) / 100, tempo: 1,
         farbe: ton(fm, GLUT_NATUR.mund), farbeGlut: ton(fg, GLUT_NATUR.glut),
         // Der Motor setzt die Farbe dann je Bild aus seiner Uhr; hier steht nur die Art.
         ...(wandert(fm) ? { farbeArt: fm } : {}), ...(wandert(fg) ? { farbeGlutArt: fg } : {})
@@ -13664,7 +13647,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     function setzeWerte() { if (eintrag) flaeche?.sende(werte(eintrag.o)); }
     function punkte() {
       const s = box.style, z = n => parseFloat(s.getPropertyValue(n)) || 0, e = wahl();
-      return glutAufFlaeche(eintrag, (box.clientWidth || 16) / (box.clientHeight || 9), 50 - z('--BgManager-position-x'), 50 - z('--BgManager-position-y'), e.exhale, e.interval, e.glow, glutExtras());
+      return glutAufFlaeche(eintrag, (box.clientWidth || 16) / (box.clientHeight || 9), 50 - z('--BgManager-position-x'), 50 - z('--BgManager-position-y'), e.exhale, GLUT_GRENZEN.interval.standard, e.glow, glutExtras());
     }
     function melde() { flaeche?.sende({ pause: document.visibilityState !== 'visible' || (!eintrag && !ruhe) }); }
     function passeAn() {
@@ -13828,12 +13811,11 @@ input.DynamicBackgrounds-numField:focus-visible {
       function stelle(k, wert) { setze(k, wert); baueOptionen(); wirke(); }
       function waehle(i, teil) { o.wahl = i == null ? null : { i, teil }; zeichne(); baueOptionen(); }
       function baueOptionen() {
-        const e = constants.settings?.ember || bereinigeGlut();
         const taster = (g, name, an, fn) => { const k = el('button', 'emberButton', name); k.type = 'button'; k.setAttribute('aria-pressed', String(an)); k.addEventListener('click', fn, { signal }); g.append(k); };
         const karte = titel => { const k = el('div', 'emberCard'), kopf = el('div', 'emberHead'), reihen = el('div', 'emberRows'); kopf.append(el('span', 'emberTitle', titel)); k.append(kopf, reihen); pult.append(k); return { kopf, reihen }; };
         const regler = (ort, vor, k, g) => {
           const z = el('div', 'emberGroup'), r = el('input', 'emberRange'), zahl = el('span', 'emberValue');
-          r.type = 'range'; r.min = g.min; r.max = g.max; r.step = g.step || 1; r.value = hole(k) ?? (GLUT_BILD[k] ? e[k] : undefined) ?? g.standard; r.setAttribute('aria-label', vor + g.name);
+          r.type = 'range'; r.min = g.min; r.max = g.max; r.step = g.step || 1; r.value = hole(k) ?? g.standard; r.setAttribute('aria-label', vor + g.name);
           zahl.textContent = r.value + g.suffix;
           r.addEventListener('input', () => { setze(k, +r.value); zahl.textContent = r.value + g.suffix; wirke(); }, { signal });
           z.append(el('span', 'emberLabel', g.name), r, zahl);
@@ -13843,8 +13825,9 @@ input.DynamicBackgrounds-numField:focus-visible {
         const farben = (ort, vor, k) => {
           const f = el('div', 'emberGroup wide'), an = o.optionen[k];
           f.append(el('span', 'emberLabel', 'Color'));
-          taster(f, k === 'emberColor' ? 'Like exhale' : 'Settings', !an, () => stelle(k, null));
-          for (const [w, name] of [['natural', 'Natural'], ['white', 'White'], ['accent', 'Image color']]) taster(f, name, an === w, () => stelle(k, w));
+          if (k === 'emberColor') taster(f, 'Like exhale', !an, () => stelle(k, null));
+          // Ohne eigene Farbe gilt Natural.
+          for (const [w, name] of [['natural', 'Natural'], ['white', 'White'], ['accent', 'Image color']]) taster(f, name, an === w || (w === 'natural' && !an && k === 'color'), () => stelle(k, w));
           // Rauchfarben aus den Erfolgen stehen gesperrt dabei, bis sie frei und gebaut sind; ein Fehler dort laesst den Editor unberuehrt.
           try {
             const lohn = erfolge.belohnungen();
@@ -13860,7 +13843,7 @@ input.DynamicBackgrounds-numField:focus-visible {
             b.addEventListener('click', () => stelle(k, hex), { signal }); f.append(b);
           }
           const eigene = el('input', 'colorField'); eigene.type = 'color'; eigene.title = 'Your own color'; eigene.setAttribute('aria-label', vor + 'Your own color');
-          eigene.value = /^#/.test(an || '') ? an : e.custom;
+          eigene.value = /^#/.test(an || '') ? an : '#ff8fc0';
           // Beim Ziehen im Farbwaehler nicht neu bauen, sonst schliesst er sich.
           eigene.addEventListener('input', () => { o.optionen[k] = eigene.value; wirke(); }, { signal });
           eigene.addEventListener('change', () => stelle(k, eigene.value), { signal });
