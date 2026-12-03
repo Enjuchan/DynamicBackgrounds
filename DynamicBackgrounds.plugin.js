@@ -6298,21 +6298,29 @@ module.exports = meta => {
                             const modus = stackAnimating[cat] === true ? 'vor' : stackAnimating[cat] === 'back' ? 'zurueck' : stackAnimating[cat] === 'bump' ? 'bump' : 'ruhe';
                             const reduziert = prefersReducedMotion();
                             const plan = stapelPlan(m, offset, modus === 'vor' && !reduziert);
-                            return plan.map(k => {
+                            const eintraege = plan.map(k => {
                               const p = previews[k.index];
                               if (!p) return null;
                               const zielOpacity = k.visible ? 1 : 0;
-                              const stil = stapelKartenStil(hoverEffekt, k, modus, reduziert);
+                              return { k, p, stil: stapelKartenStil(hoverEffekt, k, modus, reduziert), opacity: k.traveling ? 1 : (preloadCache.current.has(p.id) ? zielOpacity : 0), zielOpacity };
+                            }).filter(Boolean);
+                            /* Rahmenringe des Stapels: je Karte ein leeres Gegenstueck mit derselben Lage und Bewegung, alle vor den
+                               Karten und damit unter ihnen. Ihre versetzten Schatten ergeben zusammen den Umriss um den ganzen Stapel,
+                               ohne dass ein Filter den Stapel jedes Bild neu zeichnen laesst (das war die Bremse). Ohne Rahmen sind sie aus. */
+                            const ringe = eintraege.map(({ p, stil, opacity }) => jsx('div', {
+                              key: 'ring' + p.id,
+                              className: 'DynamicBackgrounds-stackRing',
+                              'aria-hidden': 'true',
+                              style: { ...stil, filter: 'none', zIndex: 0, opacity }
+                            }));
+                            const karten = eintraege.map(({ k, p, stil, opacity, zielOpacity }) => {
                               // Der Rahmen liegt auf der Karte des laufenden Bildes und wandert mit ihr.
                               const istJetzt = hasActive && p.id === currentId;
                               return jsx('div', {
                                 key: p.id,
                                 'data-img-id': p.id,
                                 className: 'DynamicBackgrounds-stackCard' + (k.visible ? '' : ' is-queued') + (k.top ? ' is-top' : '') + (k.traveling ? ' is-travel' : ''),
-                                style: {
-                                  ...stil,
-                                  opacity: k.traveling ? 1 : (preloadCache.current.has(p.id) ? zielOpacity : 0)
-                                },
+                                style: { ...stil, opacity },
                                 children: [
                                   jsx('img', {
                                     key: 'img',
@@ -6333,6 +6341,7 @@ module.exports = meta => {
                                 ]
                               });
                             });
+                            return [...ringe, ...karten];
                           })() }),
                           jsx('span', { key: 'badge', className: 'DynamicBackgrounds-stackBadge' }, String(items.length))]
                         }),
@@ -9610,6 +9619,20 @@ module.exports = meta => {
   position: absolute;
   inset: 0;
 }
+/* Gegenstueck je Karte, das nur den Rahmen aus den Erfolgen traegt (siehe dort); ohne Rahmen aus. */
+.DynamicBackgrounds-stackRing {
+  display: none;
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: 190px;
+  height: 120px;
+  border-radius: 10px;
+  pointer-events: none;
+  will-change: transform;
+  backface-visibility: hidden;
+  transform-style: preserve-3d;
+}
 .DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackFan,
 .DynamicBackgrounds-addTile:hover .DynamicBackgrounds-stackFan {
   transition: transform 140ms var(--dbm-ease-out);
@@ -10161,17 +10184,19 @@ module.exports = meta => {
   box-shadow: -4px -4px 20px 1px rgba(60, 244, 255, 0.75), 4px 4px 20px 1px rgba(255, 63, 210, 0.75), 0 14px 28px rgba(0, 0, 0, 0.55);
 }
 
-/* Rahmen um den ganzen Stapel: Schatten ohne Weichzeichnung, je Richtung versetzt, folgen dem Umriss aller sichtbaren
-   Karten zusammen, also auch den gedrehten. Ein Ring je Karte saehe zwischen den Karten zerschnitten aus. Der Filter
-   liegt nur auf den Stapeln und nur, wenn ein Rahmen gewaehlt ist. */
-.DynamicBackgrounds-popoutWrap[data-frame="golden"] .DynamicBackgrounds-stackCards {
-  filter: drop-shadow(-1.5px -1.5px 0 #fff1b3) drop-shadow(1.5px 1.5px 0 #a8741a) drop-shadow(0 0 6px rgba(255, 209, 102, 0.45));
+/* Rahmen um den ganzen Stapel: Die Ringe (je Karte ein leeres Gegenstueck unter allen Karten, siehe JSX) tragen versetzte
+   Schatten ohne Weichzeichnung, je Richtung in einer Farbe. Zusammen folgen sie dem Umriss aller sichtbaren Karten, auch
+   der gedrehten, und zwischen den Karten bleibt nichts zu sehen, weil die Karten die Ringe verdecken. Ein Filter auf den
+   Stapeln sah gleich aus, kostete aber im Leerlauf und beim Ueberfahren mehr als die Haelfte der GPU-Zeit. */
+.DynamicBackgrounds-popoutWrap[data-frame] .DynamicBackgrounds-stackRing { display: block; }
+.DynamicBackgrounds-popoutWrap[data-frame="golden"] .DynamicBackgrounds-stackRing {
+  box-shadow: -1.5px -1.5px 0 #fff1b3, 1.5px 1.5px 0 #a8741a, 0 0 6px rgba(255, 209, 102, 0.45);
 }
-.DynamicBackgrounds-popoutWrap[data-frame="rainbow"] .DynamicBackgrounds-stackCards {
-  filter: drop-shadow(-1.5px -1.5px 0 #5eead4) drop-shadow(1.5px -1.5px 0 #ffd166) drop-shadow(1.5px 1.5px 0 #ff5e7e) drop-shadow(-1.5px 1.5px 0 #7c8cff);
+.DynamicBackgrounds-popoutWrap[data-frame="rainbow"] .DynamicBackgrounds-stackRing {
+  box-shadow: -1.5px -1.5px 0 #5eead4, 1.5px -1.5px 0 #ffd166, 1.5px 1.5px 0 #ff5e7e, -1.5px 1.5px 0 #7c8cff;
 }
-.DynamicBackgrounds-popoutWrap[data-frame="neon"] .DynamicBackgrounds-stackCards {
-  filter: drop-shadow(-1.5px -1.5px 0 #3cf4ff) drop-shadow(1.5px 1.5px 0 #ff3fd2) drop-shadow(-3px -3px 8px rgba(60, 244, 255, 0.5)) drop-shadow(3px 3px 8px rgba(255, 63, 210, 0.5));
+.DynamicBackgrounds-popoutWrap[data-frame="neon"] .DynamicBackgrounds-stackRing {
+  box-shadow: -1.5px -1.5px 0 #3cf4ff, 1.5px 1.5px 0 #ff3fd2, -3px -3px 8px rgba(60, 244, 255, 0.5), 3px 3px 8px rgba(255, 63, 210, 0.5);
 }
 
 /* Glanz: Varianten des Holo-Glanzes, ebenfalls nur beim Ueberfahren und mit derselben Position (--holo-x, --holo-y). */
