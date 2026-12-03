@@ -14076,7 +14076,6 @@ input.DynamicBackgrounds-numField:focus-visible {
       o.liste = alt ? alt.punkte.map(p => ({ ...p, ...(p.o ? { o: { ...p.o } } : {}) })) : [];
       if (alt) o.akt = null;
       o.optionen = { ...(alt ? alt.o : zuletzt) };
-      if (!alt) { delete o.optionen.size; delete o.optionen.emberSize; }   // die Groesse passt selten zum naechsten Bild
       baueOptionen();
       zeichne();
       try { await bild.decode(); } catch (err) { /* kaputtes Bild: ohne Vorschau */ }
