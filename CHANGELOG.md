@@ -111,9 +111,10 @@ major release.
   viewer. It rises because it is warm, cools down, hangs in the air and slowly
   spreads over the image; only a breath moves it. It clears away when the image
   changes, and nothing is drawn into the image itself. "Next without points" goes
-  on to the next image, "Sliders for all images" copies the look to every image. The settings have a switch each for the ember and for
-  exhaling, smoke strength, time between puffs, how long the smoke lingers, how
-  far it spreads, its speed, a button that removes the points of all images, and the smoke color.
+  on to the next image, "Sliders for all images" copies the look to every image.
+  Look and timing, including smoke strength, are set per image in the editor.
+  The settings only hold the switches for ember and smoke, for the ember, for
+  exhaling and for sparks, and a button that removes the points of all images.
   Ember smoke and exhaled smoke can have different colors; "Natural" makes the
   first bluish and the second slightly warm. As long as no image has points, nothing runs. The points belong to the
   content of the image and are not part of the ZIP export.
