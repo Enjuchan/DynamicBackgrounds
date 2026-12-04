@@ -13,7 +13,7 @@ major release.
 
 ---
 
-## 3.14.0
+## 4.0.0
 
 ### Added
 
@@ -124,36 +124,6 @@ major release.
 - Settings sections Photo mode and Privacy, each with a reset. A reset never
   changes which categories are private or whether they are hidden.
 
-### Changed
-
-- Only the display is filtered while private categories are hidden. Saving,
-  backups, restoring and the ZIP export always work with every image; the
-  export screen says so. Remove all favorites only touches what you can see, and
-  the restore backup question says that images in private categories are
-  replaced too. While private categories are hidden, neither the backup list
-  nor that question shows a total number of images.
-- The transition duration goes up to 10000 ms (3000 ms before).
-- Deleting a private category asks first and says that its images are no longer
-  private afterwards; the mark goes with the category.
-
-### Fixed
-
-- **"View image" opens the media viewer again.** Discord had moved the function
-  behind it, so the menu entry did nothing.
-
-### Notes
-
-- The Photo mode and Privacy keys are stored in `photoKey` and `privacyKey`,
-  the private categories in `privateCategories`, the switch in
-  `privacyHidden` and the automatic mode in `privacyAuto`. Older settings
-  files work unchanged.
-
----
-
-## 3.13.0
-
-### Added
-
 - **Automatic backup outside Discord's storage.** The collection is copied to
   `DynamicBackgrounds-backup` inside the BetterDiscord folder. Each image is
   stored once as a file named after its content, and a state is a small list
@@ -215,6 +185,16 @@ major release.
 
 ### Changed
 
+- Only the display is filtered while private categories are hidden. Saving,
+  backups, restoring and the ZIP export always work with every image; the
+  export screen says so. Remove all favorites only touches what you can see, and
+  the restore backup question says that images in private categories are
+  replaced too. While private categories are hidden, neither the backup list
+  nor that question shows a total number of images.
+- The transition duration goes up to 10000 ms (3000 ms before).
+- Deleting a private category asks first and says that its images are no longer
+  private afterwards; the mark goes with the category.
+
 - **Saving writes only what changed.** Images are written when they are new or
   changed, and deleted only when you delete them. Closing the manager saves
   through the same queue as everything else.
@@ -245,6 +225,9 @@ major release.
   Standard that you create yourself is left alone.
 
 ### Fixed
+
+- **"View image" opens the media viewer again.** Discord had moved the function
+  behind it, so the menu entry did nothing.
 
 - **Switching the image while the settings were open could release the images
   of the open manager.** The code took the missing grid for a closed manager.
@@ -307,6 +290,15 @@ major release.
 
 ### Notes
 
+- This is a major release because stored data is migrated once: every image
+  keeps its ID for good and gets an `order` field, and the settings now have
+  one source. Nothing has to be set up again by hand.
+
+- The Photo mode and Privacy keys are stored in `photoKey` and `privacyKey`,
+  the private categories in `privateCategories`, the switch in
+  `privacyHidden` and the automatic mode in `privacyAuto`. Older settings
+  files work unchanged.
+
 - The settings have one source now. The manager, the slideshow and
   BetterDiscord's settings page read and write the same values, so a change in
   one place shows up in the others at once. BetterDiscord's page stays as it was
@@ -329,6 +321,10 @@ major release.
   through a single function, separate from the hover preview.
 - The new `order` field is added to the stored images automatically. Older
   versions ignore it, so going back keeps all images.
+
+---
+
+## 3.12.1
 
 ### Changed
 

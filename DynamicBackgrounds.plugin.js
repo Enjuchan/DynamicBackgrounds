@@ -2,7 +2,7 @@
  * @name DynamicBackgrounds
  * @author Enju
  * @description Extends Discord themes with background images, slideshow, transitions and ambient effects.
- * @version 3.14.0
+ * @version 4.0.0
  * @source https://github.com/Enjuchan/DynamicBackgrounds/blob/main/DynamicBackgrounds.plugin.js
  * @updateUrl https://raw.githubusercontent.com/Enjuchan/DynamicBackgrounds/main/DynamicBackgrounds.plugin.js
  * @website https://github.com/Enjuchan/DynamicBackgrounds
@@ -3076,7 +3076,7 @@ module.exports = meta => {
      Schnittstelle fuer Popup, Trophaeenseite und Einstellungen: abonniere, karten,
      belohnungen, istFrei, level, titel, zuruecksetzen, schalte, pruefung. */
   // NUR ZUM TESTEN, vor dem Release auf false: schaltet jede Belohnung frei, ohne den gespeicherten Stand zu aendern.
-  const ERFOLGE_ALLES_FREI = true;
+  const ERFOLGE_ALLES_FREI = false;
   const erfolge = function () {
     const SCHLUESSEL = 'achievements';
     const FORMAT = 2;                     // 1 war das Grundgeruest; sein Siegel gilt weiter, die neuen Felder fangen bei null an
