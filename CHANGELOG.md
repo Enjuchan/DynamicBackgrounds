@@ -13,6 +13,16 @@ major release.
 
 ---
 
+## 5.1.0
+
+The last version in this repository. The plugin has moved to
+[Lewdelle/DynamicBackgrounds](https://github.com/Lewdelle/DynamicBackgrounds),
+and this version looks for updates there. All changes since 4.0.0 are listed in
+the [changelog](https://github.com/Lewdelle/DynamicBackgrounds/blob/main/CHANGELOG.md)
+of the new repository.
+
+---
+
 ## 4.0.0
 
 ### Added

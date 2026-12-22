@@ -1,65 +1,40 @@
 /**
  * @name DynamicBackgrounds
- * @author Enju
+ * @author Lewdelle
+ * @authorLink https://github.com/Lewdelle
  * @description Extends Discord themes with background images, slideshow, transitions and ambient effects.
- * @version 4.0.0
- * @source https://github.com/Enjuchan/DynamicBackgrounds/blob/main/DynamicBackgrounds.plugin.js
- * @updateUrl https://raw.githubusercontent.com/Enjuchan/DynamicBackgrounds/main/DynamicBackgrounds.plugin.js
- * @website https://github.com/Enjuchan/DynamicBackgrounds
+ * @version 5.1.0
+ * @source https://github.com/Lewdelle/DynamicBackgrounds/blob/main/DynamicBackgrounds.plugin.js
+ * @updateUrl https://raw.githubusercontent.com/Lewdelle/DynamicBackgrounds/main/DynamicBackgrounds.plugin.js
+ * @website https://github.com/Lewdelle/DynamicBackgrounds
  */
-
-/* Based on BackgroundManager by Naru-kami, MIT licensed:
-   https://github.com/Naru-kami/BackgroundManager-plugin
-
-   This plugin started from that code and still contains parts of it.
-
-   Die CSS-Klassen hiessen bis 3.7.2 BackgroundManager-*, geerbt aus jener
-   Vorlage. Wer sie erneut umbenennt, muss das Theme mitziehen: Lovelace
-   erkennt das laufende Plugin an .DynamicBackgrounds-bgContainer und tritt
-   dann beim Hintergrund zurueck. */
 
 const { React, Webpack, UI, Webpack: { Filters }, Patcher, DOM, ContextMenu, Data } = BdApi;
 
-/** @type {typeof import("react")} */
-const { useState, useEffect, useLayoutEffect, useRef, useCallback, useId, useMemo, createElement: jsx, Fragment } = React;
+const { useState, useEffect, useLayoutEffect, useRef, useCallback, useId, useMemo, memo, createElement: jsx, Fragment } = React;
 
-const DATA_BASE_NAME = 'DynamicBackgrounds';
+const DB_NAME = 'DynamicBackgrounds';
 
-/* ---- Timing des Stapel-Effekts in der Kategorie-Uebersicht ----
-   Der Ablauf ist bewusst GESTAFFELT, damit es wie echtes Durchblaettern
-   wirkt: erst wird die oberste Karte angehoben und nach hinten gefuehrt,
-   und ERST DANN ruecken die anderen nach. Laufen beide gleichzeitig los,
-   ist die zweite Karte schon oben, bevor die erste weg ist - dann sieht es
-   aus, als wuerde sie einfach erscheinen. */
-/* Je Effekt: travel ist die Reise der obersten Karte nach hinten (Keyframes
-   DynamicBackgrounds-cardToBack-<effekt>), shift die Dauer des Nachrueckens der
-   uebrigen, delay die Wartezeit dafuer (die Karte muss angehoben UND hinter dem
-   Stapel sein, der z-index-Wechsel liegt in den Keyframes bei 24 bis 38 Prozent),
-   stagger der zusaetzliche Versatz je Tiefe. Die Sperre gegen erneutes Ausloesen
-   dauert so lange wie die laengste Bewegung (stapelDauer). */
+// Gestaffelt: Starten Reise und Nachrücken gleichzeitig, wirkt die zweite Karte, als würde sie
+// einfach erscheinen.
 const stapelBewegung = {
-  shuffle:   { travel: 800, shift: 480, delay: 300, stagger: 0,  ease: 'var(--dbm-ease-spring)' },
-  fan:       { travel: 720, shift: 420, delay: 240, stagger: 45, ease: 'var(--dbm-ease-out)' },
-  peek:      { travel: 600, shift: 320, delay: 200, stagger: 0,  ease: 'cubic-bezier(0.4, 0, 0.2, 1)' },
-  spotlight: { travel: 900, shift: 460, delay: 420, stagger: 0,  ease: 'var(--dbm-ease-out)' },
-  hop:       { travel: 640, shift: 360, delay: 180, stagger: 60, ease: 'var(--dbm-ease-spring)' },
-  jelly:     { travel: 900, shift: 560, delay: 300, stagger: 40, ease: 'var(--dbm-ease-spring)' }
+  shuffle:   { travel: 800, behind: 0.35, shift: 480, delay: 300, stagger: 0,  ease: 'var(--dbm-ease-spring)' },
+  fan:       { travel: 720, behind: 0.31, shift: 420, delay: 240, stagger: 45, ease: 'var(--dbm-ease-out)' },
+  peek:      { travel: 600, behind: 0.41, shift: 320, delay: 200, stagger: 0,  ease: 'cubic-bezier(0.4, 0, 0.2, 1)' },
+  spotlight: { travel: 900, behind: 0.37, shift: 460, delay: 420, stagger: 0,  ease: 'var(--dbm-ease-out)' },
+  hop:       { travel: 640, behind: 0.23, shift: 360, delay: 180, stagger: 60, ease: 'var(--dbm-ease-spring)' },
+  jelly:     { travel: 900, behind: 0.29, shift: 560, delay: 300, stagger: 40, ease: 'var(--dbm-ease-spring)' }
 };
-const STAPEL_BUMP_MS = 380;   // Reaktion einer Kategorie mit nur einem Bild
+const STAPEL_BUMP_MS = 380;
 const STAPEL = { maxKarten: 3, ueberlapp: 26, versatzX: 11, neigung: 2.6 };
 
-/* Flug beim Oeffnen und Schliessen einer Kategorie: wie viele Kacheln fliegen,
-   Versatz zwischen ihnen und Dauer. Die Kurve ist die federnde des Managers. */
 const FLIGHT_MAX_TILES = 8;
 const FLIGHT_STAGGER_MS = 38;
 const FLIGHT_MS = 640;
 const FLIGHT_EASE = 'cubic-bezier(0.34, 1.56, 0.64, 1)';
 
-/* Wer Bewegung abgewaehlt hat, bekommt weder Flug noch Neigung noch Nachfedern.
-   Bei jedem Aufruf gelesen, damit eine Umstellung sofort gilt. */
 const prefersReducedMotion = () => !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-/* ÜBERGÄNGE - laufen einmal beim Bildwechsel, Dauer aus den Einstellungen. */
 const transitionTypes = {
   fade:     'Fade',
   slide:    'Slide (horizontal)',
@@ -78,8 +53,6 @@ const transitionTypes = {
   ink:      'Ink'
 };
 
-/* DAUEREFFEKTE - liegen permanent auf dem Bild und laufen weiter.
-   Frei mit jedem Übergang kombinierbar. */
 const ambientTypes = {
   none:      'None',
   kenburns:  'Ken Burns',
@@ -92,9 +65,6 @@ const ambientTypes = {
   dream:     'Dream'
 };
 
-/* ATMOSPHAERE - eigene Dauereffekte als Ueberlagerung ueber dem Bild, getrennt
-   von ambient, damit sie sich mit Ken Burns und den anderen verbinden lassen.
-   Die Texturen entstehen im Code, solange sie gebraucht werden (texturen). */
 const atmosphereTypes = {
   none:     'None',
   smoke:    'Smoke',
@@ -106,9 +76,8 @@ const atmosphereTypes = {
   shootingstars: 'Shooting stars',
   rain: 'Rain on glass'
 };
-/* Welche Texturen ein Effekt braucht; die Namen stehen in TEXTUR_BAU. */
 const ATMOSPHERE_TEXTUREN = {
-  smoke: ['rauchBild'],   // nur fuer die Kachel, der Rauch selbst kommt aus rauchMotor
+  smoke: ['rauchBild'],
   glitter: ['glitzerA', 'glitzerB', 'glitzerC', 'glitzerD'],
   snow: ['schneeFern', 'schneeMitte', 'schneeNah'],
   blossoms: ['blatt0', 'blatt1', 'blatt2'],
@@ -124,13 +93,8 @@ const ATMOSPHERE_GRENZEN = {
   speed:    { min: 25, max: 300, standard: 100 }
 };
 const BLUETEN_ANZAHL = 28;
-/* Parallax: Bei Staerke 100 darf das Bild um diesen Anteil der Fenstergroesse wandern. */
 const PARALLAX_MAX = 0.03;
 
-/* HOVER-EFFEKTE der Kategoriestapel im Manager. Jedes Ueberfahren blaettert um
-   ein Bild weiter (rotateStack); ein Effekt bestimmt nur, wie die oberste Karte
-   nach hinten kommt (Keyframes cardToBack-<effekt>) und wie die uebrigen
-   nachruecken (stapelBewegung). */
 const hoverEffects = {
   shuffle:   'Shuffle',
   fan:       'Swing out',
@@ -142,10 +106,6 @@ const hoverEffects = {
 const HOVER_RANDOM = 'random';
 const HOVER_STANDARD = 'shuffle';
 
-/* Der Effekt eines Stapels. Bei "random" wuerfelt jede Kategorie einmal und
-   merkt sich das Ergebnis in der Tabelle; wer sie je Oeffnen des Managers neu
-   anlegt, bekommt je Oeffnen neue Effekte. Ein unbekannter Wert (etwa aus einer
-   spaeteren Version) faellt auf die Voreinstellung zurueck. */
 function hoverEffektFuer(einstellung, kategorie, tabelle, zufall = Math.random) {
   const namen = Object.keys(hoverEffects);
   if (einstellung !== HOVER_RANDOM) return namen.includes(einstellung) ? einstellung : HOVER_STANDARD;
@@ -153,10 +113,6 @@ function hoverEffektFuer(einstellung, kategorie, tabelle, zufall = Math.random) 
   return tabelle.get(kategorie);
 }
 
-/* Wie lange eine Bewegung dauert und damit die Sperre gegen erneutes
-   Ausloesen: vorwaerts bis die Reise der obersten Karte und das gestaffelte
-   Nachruecken fertig sind, rueckwaerts nur das gleichzeitige Nachruecken, bei
-   einem einzigen Bild die kurze Reaktion, bei keinem 0. */
 function stapelDauer(effekt, bilder, rueckwaerts) {
   if (!(bilder >= 1)) return 0;
   if (bilder === 1) return STAPEL_BUMP_MS;
@@ -166,8 +122,6 @@ function stapelDauer(effekt, bilder, rueckwaerts) {
   return Math.max(b.travel, b.delay + (n - 1) * b.stagger + b.shift);
 }
 
-/* Lage einer Karte im Stapel nach Slot (n = sichtbare Karten): Versatz, Hoehe,
-   Drehung, Abdunklung und Tiefe (0 ist die oberste). */
 function stapelLage(geomSlot, n) {
   const tiefe = n - 1 - geomSlot;
   return {
@@ -179,21 +133,6 @@ function stapelLage(geomSlot, n) {
   };
 }
 
-/* SLOT-MODELL: Jedes Bild bekommt einen Slot; der Slot allein bestimmt Lage,
-   Tiefe und Sichtbarkeit. Eine Rotation erhoeht bei jedem Bild den Slot um 1.
-
-     Slot -1  "auf Abruf": unter dem Stapel, unsichtbar
-     Slot 0   unterste sichtbare Karte
-     Slot n-1 oberste sichtbare Karte
-     Slot n   "ausscheidend": rechnerisch ueber dem Stapel, geometrisch aber auf
-              Slot -1. So faehrt die oberste Karte beim Rotieren nach hinten.
-
-   Die Extra-Slots entstehen nur bei genug Bildern, sonst gaebe es doppelte
-   React-keys. Bei hoechstens drei Bildern ist das Fenster die ganze Gruppe: Die
-   oberste Karte wandert dort auf Slot 0 und endet sichtbar. Wandern darf nur
-   waehrend einer laufenden Rotation (rotating) und erst ab zwei Bildern.
-   Ergebnis: je Karte index (Platz in der Gruppe), slot, visible, traveling, top,
-   lage, z. */
 function stapelPlan(m, offset, rotating) {
   const n = Math.min(m, STAPEL.maxKarten);
   if (!(n >= 1)) return [];
@@ -214,9 +153,6 @@ function stapelPlan(m, offset, rotating) {
   return plan;
 }
 
-/* Inline-Style einer Karte aus ihrem Plan-Eintrag. modus: 'vor', 'zurueck',
-   'bump' (ein einziges Bild) oder 'ruhe'. Position, Tiefe und Bewegung stehen
-   inline, weil sie je Karte berechnet werden; die Deckkraft setzt der Aufrufer. */
 function stapelKartenStil(effekt, k, modus, reduziert) {
   const name = stapelBewegung[effekt] ? effekt : 'shuffle';
   const b = stapelBewegung[name];
@@ -226,7 +162,6 @@ function stapelKartenStil(effekt, k, modus, reduziert) {
     transform: `translate3d(calc(-50% + ${l.x}px), ${l.y}px, 0) rotate(${l.rot}deg)`,
     filter: `brightness(${l.dim})`,
     zIndex: k.z,
-    // Keyframe-Koordinaten: Start ist der oberste Slot, Ziel die Ruheposition dieser Karte.
     '--bm-x-from': '0px',
     '--bm-y-from': `${-(STAPEL.maxKarten - 1) * STAPEL.ueberlapp}px`,
     '--bm-x-to': `${l.x}px`,
@@ -234,7 +169,7 @@ function stapelKartenStil(effekt, k, modus, reduziert) {
     '--bm-rot-to': `${l.rot}deg`,
     '--bm-op-end': k.visible ? '1' : '0',
     animation: reduziert ? undefined
-      : k.traveling ? `DynamicBackgrounds-cardToBack-${name} ${b.travel}ms linear forwards`
+      : k.traveling ? `DynamicBackgrounds-cardToBack-${name} ${b.travel}ms linear forwards, DynamicBackgrounds-cardFront 1ms forwards, DynamicBackgrounds-cardBehind 1ms ${Math.round(b.travel * b.behind)}ms forwards`
       : modus === 'bump' && k.top ? `DynamicBackgrounds-cardBump ${STAPEL_BUMP_MS}ms var(--dbm-ease-out)`
       : undefined,
     transition: reduziert || k.traveling ? 'none'
@@ -242,41 +177,32 @@ function stapelKartenStil(effekt, k, modus, reduziert) {
   };
 }
 
-/* Die Bereiche der Einstellungsseite und welche Felder zu jedem gehoeren
-   (Gruppe, Schluessel; Gruppe null heisst oberste Ebene). Das Zuruecksetzen
-   und die Anzeige "veraendert" lesen dieselbe Tabelle. */
-/* Die Schalter fuer Diashow und Uebergang fehlen hier mit Absicht: Ein Reset
-   setzt Werte zurueck und soll nicht nebenbei etwas abschalten. */
+// Die Schalter für Diashow und Übergang fehlen mit Absicht, ein Zurücksetzen soll nichts
+// abschalten.
 const BEREICHE = {
   playback:   [['slideshow', 'interval'], ['slideshow', 'shuffle'], ['slideshow', 'favoritesOnly'], ['slideshow', 'categoryFilters']],
   transition: [['transition', 'duration'], ['transition', 'type']],
   ambient:    [['transition', 'ambient'], ['transition', 'ambientSpeed'], ['transition', 'atmosphere'], ['transition', 'atmosphereStrength'], ['transition', 'atmosphereSpeed'], [null, 'atmospherePause']],
   image:      [['adjustment', 'dimming'], ['adjustment', 'blur'], ['adjustment', 'grayscale'], ['adjustment', 'saturate'], ['adjustment', 'contrast'], ['adjustment', 'xPosition'], ['adjustment', 'yPosition'], ['adjustment', 'parallax']],
-  // Wie bei Diashow und Uebergang: Der Schalter gehoert nicht zum Reset.
   ember:      [['ember', 'glow'], ['ember', 'exhale'], ['ember', 'sparks']],
   hover:      [[null, 'hoverEffect']],
   photo:      [[null, 'photoKey']],
-  /* Weder der Schalter privacyHidden noch die Liste der privaten Kategorien
-     gehoeren dazu: Ein Reset darf nie aendern, was gerade verborgen ist. */
+  // Ein Zurücksetzen darf nie ändern, was gerade verborgen ist.
   privacy:    [[null, 'privacyAuto'], [null, 'privacyKey']],
-  // Der Hauptschalter gehoert nicht dazu: Ein Reset darf Erfolge nicht ein- oder ausschalten.
   achievements: [['achievements', 'popups']]
 };
 
-/* Grenzen und Einheit der Bildregler. Die Einheit haengt an der CSS-Variable. */
 const ANPASSUNGEN = {
-  dimming:   { variable: '--BgManager-dimming',    einheit: '',   min: 0,   max: 1,   nachkomma: 2 },
-  blur:      { variable: '--BgManager-blur',       einheit: 'px', min: 0,   max: 100, nachkomma: 0 },
-  grayscale: { variable: '--BgManager-grayscale',  einheit: '%',  min: 0,   max: 100, nachkomma: 0 },
-  saturate:  { variable: '--BgManager-saturation', einheit: '%',  min: 0,   max: 300, nachkomma: 0 },
-  contrast:  { variable: '--BgManager-contrast',   einheit: '%',  min: 0,   max: 300, nachkomma: 0 },
-  xPosition: { variable: '--BgManager-position-x', einheit: '%',  min: -50, max: 50,  nachkomma: 0 },
-  yPosition: { variable: '--BgManager-position-y', einheit: '%',  min: -50, max: 50,  nachkomma: 0 },
-  // Die Variable ist nur der Platz fuer den Wert; die Wirkung steckt in der Steuerung parallax.
-  parallax:  { variable: '--BgManager-parallax',   einheit: '%',  min: 0,   max: 100, nachkomma: 0 }
+  dimming:   { variable: '--dynbg-dimming',    einheit: '',   min: 0,   max: 1,   nachkomma: 2 },
+  blur:      { variable: '--dynbg-blur',       einheit: 'px', min: 0,   max: 100, nachkomma: 0 },
+  grayscale: { variable: '--dynbg-grayscale',  einheit: '%',  min: 0,   max: 100, nachkomma: 0 },
+  saturate:  { variable: '--dynbg-saturation', einheit: '%',  min: 0,   max: 300, nachkomma: 0 },
+  contrast:  { variable: '--dynbg-contrast',   einheit: '%',  min: 0,   max: 300, nachkomma: 0 },
+  xPosition: { variable: '--dynbg-position-x', einheit: '%',  min: -50, max: 50,  nachkomma: 0 },
+  yPosition: { variable: '--dynbg-position-y', einheit: '%',  min: -50, max: 50,  nachkomma: 0 },
+  parallax:  { variable: '--dynbg-parallax',   einheit: '%',  min: 0,   max: 100, nachkomma: 0 }
 };
 
-/* Wert in die Grenzen des Reglers bringen; null, wenn es keine Zahl ist. */
 function begrenzeAnpassung(schluessel, wert) {
   const a = ANPASSUNGEN[schluessel];
   const n = typeof wert === 'string' && wert.trim() === '' ? NaN : Number(wert);
@@ -284,22 +210,13 @@ function begrenzeAnpassung(schluessel, wert) {
   return Number(Math.min(a.max, Math.max(a.min, n)).toFixed(a.nachkomma));
 }
 
-/* EFFEKTE: reine Logik --------------------------------------------------- */
-
-/* Zahl in die Grenzen bringen; alles, was keine endliche Zahl ist, wird zur Voreinstellung. */
 function begrenzeZahl(wert, min, max, standard) {
   if (typeof wert !== 'number' || !Number.isFinite(wert)) return standard;
   return Math.round(Math.min(max, Math.max(min, wert)));
 }
 
-/* GLUT UND MUND -----------------------------------------------------------
-   Punkte eines Bildes, gesetzt im Editor: { seite, punkte: [{ g, e, m, w, o }], o }. Jeder
-   Punkt ist eine rauchende Figur: g die Glut, e wohin ihr Rauch aufsteigt (fehlt: nach oben),
-   m der Mund, w die Stelle, an der der Strahl aufreisst (Richtung und Kraft), jeweils [x, y] in Anteilen des Bildes
-   von links oben. Ohne m und w raucht nur die Glut, ohne g wird nur gepustet. o am Punkt ist
-   das Aussehen dieser Figur, o am Eintrag gilt fuer alle. seite ist das Seitenverhaeltnis des
-   Bildes. Abgelegt unter dem Hash der Bilddaten: Eine id kann nach dem Loeschen neu vergeben
-   werden, und der Hash ueberlebt ein Wiederherstellen. */
+// Abgelegt unter dem Hash der Bilddaten: Eine id kann neu vergeben werden, der Hash überlebt auch
+// ein Wiederherstellen.
 const GLUT_GRENZEN = {
   strength: { min: 10, max: 100, standard: 80 },
   interval: { min: 8, max: 90, standard: 18 },
@@ -307,9 +224,6 @@ const GLUT_GRENZEN = {
   spread:   { min: 0, max: 300, standard: 100 },
   speed:    { min: 10, max: 300, standard: 100 }
 };
-/* Was ein Bild fuer sich festlegen kann; fehlt ein Wert, gilt der Standard aus GLUT_GRENZEN. Das
-   Gemeinsame betrifft den Rauch im ganzen Bild, weil er sich dort vermischt. Ohne style quillt
-   der Rauch nur aus dem Mund (drift), mit blow wird er ausgepustet. */
 const GLUT_BILD = {
   strength: { ...GLUT_GRENZEN.strength, name: 'Smoke strength', suffix: ' %' },
   linger:   { ...GLUT_GRENZEN.linger, name: 'Smoke stays', suffix: ' s' },
@@ -333,11 +247,8 @@ const GLUT_FIGUR = {
   emberGlow:  { min: 0, max: 250, standard: 100, name: 'Glow', suffix: ' %', feld: 'licht', teil: 'glut' }
 };
 const GLUT_FARBEN = { '#ff6fb5': 'Pink', '#b98cff': 'Lilac', '#6f9dff': 'Blue', '#5fe3e8': 'Turquoise', '#7dffa0': 'Green', '#ffd166': 'Gold', '#ff8a4c': 'Orange', '#ff4d4d': 'Red' };
-/* Rauch der Glut besteht aus sehr feinen Teilchen und streut vor allem blaues Licht; ausgeatmeter
-   ist feuchter und groeber, deshalb weisslich und etwas waermer. */
 const GLUT_NATUR = { mund: [1, 0.975, 0.93], glut: [0.76, 0.86, 1] };
 const glutFarben = { natural: 'Natural', white: 'White', accent: 'Image color', custom: 'Custom' };
-// Wandernde Rauchfarben aus den Erfolgen: als Wert bekannt, ob sie gelten, entscheidet der Kern der Erfolge.
 const GLUT_FARBEN_ERFOLG = { rainbow: 'Rainbow', galaxy: 'Galaxy' };
 function bereinigeGlut(ember) {
   const e = { enabled: ember?.enabled !== false, glow: ember?.glow !== false, exhale: ember?.exhale !== false, sparks: ember?.sparks === true };
@@ -356,7 +267,6 @@ function leseGlutOptionen(o, nurFigur) {
   for (const [k, g] of Object.entries(nurFigur ? GLUT_FIGUR : { ...GLUT_BILD, ...GLUT_FIGUR })) if (Number.isFinite(o?.[k])) aus[k] = Math.min(g.max, Math.max(g.min, o[k]));
   return aus;
 }
-/** Gespeicherte Punkte lesen: Kaputtes faellt weg, null heisst keine. */
 function leseGlut(eintrag) {
   if (!eintrag || !(eintrag.seite > 0.05 && eintrag.seite < 20) || !Array.isArray(eintrag.punkte)) return null;
   const mitO = o => Object.keys(o).length ? { o } : {};
@@ -367,21 +277,15 @@ function leseGlut(eintrag) {
   })).filter(p => p.g || p.m).slice(0, 8);
   return punkte.length ? { seite: eintrag.seite, punkte, ...mitO(leseGlutOptionen(eintrag.o)) } : null;
 }
-/** Vom Bild auf die Flaeche, wie background-size: cover mit Position x und y in Prozent. Ergebnis fuer glutMotor, y von unten;
-    ohne gx nur Mund, ohne mx nur Glut. Was nach den Schaltern nichts mehr zeigt, faellt weg.
-    frei: Welche Extras aus den Erfolgen gelten (ringe, funken); ein Stil rings, der nicht frei ist, wirkt wie Drift,
-    und Funken gibt es nur mit frei.funken. */
 function glutAufFlaeche(eintrag, seite, x = 50, y = 50, pusten = true, takt = 18, glimmen = true, frei = {}) {
   const vx = Math.min(1, seite / eintrag.seite), vy = Math.min(1, eintrag.seite / seite);
   const um = p => [(p[0] - (1 - vx) * x / 100) / vx, (p[1] - (1 - vy) * y / 100) / vy];
-  // Wer im Takt pustet, beginnt mit dem ersten dieser Figuren.
   const imTakt = p => !!p.m && !!{ ...eintrag.o, ...p.o }.sync, erster = eintrag.punkte.findIndex(imTakt);
   return eintrag.punkte.map((p, i) => {
     const o = { ...eintrag.o, ...p.o }, aus = { ab: 1.5 + (imTakt(p) ? erster : i) * (eintrag.o?.interval ?? takt) / eintrag.punkte.length };
     const g = glimmen && p.g ? um(p.g) : null, m = pusten && p.m ? um(p.m) : null;
     if (m && o.sync) aus.sync = true;
     for (const [k, f] of Object.entries(GLUT_FIGUR)) if (o[k] != null && (f.teil === 'glut' ? g : m)) aus[f.feld] = o[k] / (f.teiler ?? 100);
-    // Die Groesse gehoert zum Bild: Wird es beschnitten und damit groesser gezeigt, waechst alles mit.
     aus.groesse = (o.size ?? 100) / 100 / vy;
     aus.glutGroesse = (o.emberSize ?? 100) / 100 / vy;
     if (g) {
@@ -398,7 +302,6 @@ function glutAufFlaeche(eintrag, seite, x = 50, y = 50, pusten = true, takt = 18
     return aus;
   }).filter(q => q.gx != null || q.mx != null);
 }
-/** '#rrggbb' oder 'rgb(...)' als heller Rauchton: zu 70 Prozent gefaerbt, der Rest weiss. Unlesbares ist weiss. */
 function rauchTon(farbe) {
   const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(farbe).trim());
   const z = hex ? hex.slice(1).map(h => parseInt(h, 16)) : (/^rgba?[(]/.test(String(farbe).trim()) ? String(farbe).split('(')[1].split(/[, /]+/).slice(0, 3).map(parseFloat) : null);
@@ -407,8 +310,6 @@ function rauchTon(farbe) {
   return z.map(n => +(0.3 + 0.7 * n / hoch).toFixed(3));
 }
 
-/* Gespeicherte Werte der Effekte bereinigen: Was es nicht gibt oder kaputt ist,
-   faellt auf die Voreinstellung zurueck. Das Original bleibt unveraendert. */
 function bereinigeEffekte(settings) {
   const g = ATMOSPHERE_GRENZEN;
   const t = { ...(settings?.transition || {}) };
@@ -420,14 +321,10 @@ function bereinigeEffekte(settings) {
   return { ...settings, transition: t, adjustment: a, ember: bereinigeGlut(settings?.ember), atmospherePause: settings?.atmospherePause === true };
 }
 
-/* Steht die Atmosphaere? Bei verstecktem Fenster immer, ohne Fokus nur, wenn die Einstellung es will. */
 function atmospherePausiert({ sichtbar, fokus, pauseOhneFokus }) {
   return !sichtbar || (!!pauseOhneFokus && !fokus);
 }
 
-/* Versatz des Bildes aus der Mausposition (nx, ny in -1..1). dx und dy sind Anteile
-   der Containergroesse, skala ist die Vergroesserung, die den Versatz deckt: Der
-   Container waechst je Seite um m, also um genau so viel, wie er hoechstens wandert. */
 function parallaxVersatz(staerke, nx, ny) {
   const s = Math.min(100, Math.max(0, Number.isFinite(staerke) ? staerke : 0));
   const m = (s / 100) * PARALLAX_MAX;
@@ -435,7 +332,6 @@ function parallaxVersatz(staerke, nx, ny) {
   return { dx: kl(nx) * m, dy: kl(ny) * m, skala: 1 + 2 * m };
 }
 
-/* Zufallszahlen mit festem Startwert (mulberry32): gleiche Texturen bei jedem Bauen. */
 function zufall(seed) {
   let a = seed >>> 0;
   return () => {
@@ -448,8 +344,6 @@ function zufall(seed) {
 }
 const glatt = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
-/* Das Herz: die bekannte Parameterkurve, nach Bogenlaenge gleichmaessig in n Punkte
-   geteilt, der Flaechenschwerpunkt im Ursprung, die halbe Breite 1. y waechst nach unten. */
 let herzCache = null;
 function herzPunkte(n = 160) {
   if (herzCache?.length === n) return herzCache;
@@ -486,8 +380,6 @@ function imPolygon(x, y, poly) {
   return innen;
 }
 
-/* Wie gross das Herz (halbe Breite in Pixeln) am Ende sein muss, damit es das ganze
-   Rechteck deckt. Es genuegt, den Rand zu pruefen: Das Herz hat keine Loecher. */
 function herzEndgroesse(breite, hoehe) {
   const poly = herzPunkte();
   const w = Math.max(1, breite) / 2, h = Math.max(1, hoehe) / 2, N = 24, rand = [];
@@ -503,9 +395,6 @@ function herzEndgroesse(breite, hoehe) {
   return Math.ceil(hi * 1.03 + 2);
 }
 
-/* Das Herz als CSS-Beschnitt. Die Punkte stehen als Vielfache der Variable
-   --bm-herz-r (halbe Breite am Ende); "zu" hat dieselbe Punktzahl, alle in der Mitte,
-   damit der Browser dazwischen rechnen kann. */
 function herzBeschnitt() {
   const poly = herzPunkte();
   const zahl = v => String(Math.round(v * 10000) / 10000);
@@ -514,9 +403,6 @@ function herzBeschnitt() {
   return { voll, zu };
 }
 
-/* Die Bluetenblaetter der Atmosphaere: je Blatt Startspalte, Groesse, Dauer, Versatz
-   der Phase, seitliches Pendeln, Drehung und Kippen. Drei Tiefenstufen mit wachsender
-   Groesse und Geschwindigkeit. */
 function bluetenPlan(anzahl, seed) {
   const z = zufall(seed);
   const stufen = [
@@ -537,7 +423,6 @@ function bluetenPlan(anzahl, seed) {
       v: -Math.round(z() * d * 10) / 10,
       sw: Math.round(vorz * zw(st.sw * 0.5, st.sw)),
       rot: Math.round(vorz * zw(360, 900)),
-      // Kippen um die Hochachse: bewusst unter einer halben Drehung, sonst steht das Blatt oft kantig und ist nur ein Strich.
       flip: Math.round(-vorz * zw(60, 150)),
       o: st.o,
       bild: i % 3 === 1 ? (z() < 0.5 ? 1 : 2) : (z() < 0.7 ? 0 : 2)
@@ -545,16 +430,11 @@ function bluetenPlan(anzahl, seed) {
   });
 }
 
-/* Die Einzelteile der Atmosphaeren Fireflies, Hearts, Shooting stars und Rain on glass: je Teil der Stil mit
-   seinen Variablen (Lage, Groesse, Dauer, Phase) und die Klassen seiner Kinder. Dasselbe Saatkorn ergibt
-   dieselbe Verteilung, damit Aufnahmen und Vorschau vergleichbar bleiben. Negative Versaetze (--v...) legen
-   jedes Teil an eine andere Stelle seines Ablaufs, sodass nicht alles gemeinsam beginnt. */
 function atmoElemente(art, seed = 3) {
   const z = zufall(seed);
   const zw = (a, b) => a + z() * (b - a);
   const r1 = v => Math.round(v * 10) / 10;
   if (art === 'fireflies') {
-    // Fern, Mitte, nah: Je naeher, desto groesser, heller und ausladender die Bahn.
     const stufen = [
       { n: 9, s: [40, 56], o: 0.8, ax: 2.2, ay: 3, dm: [26, 34] },
       { n: 8, s: [62, 84], o: 1, ax: 3.4, ay: 4.4, dm: [20, 28] },
@@ -586,17 +466,14 @@ function atmoElemente(art, seed = 3) {
   if (art === 'shootingstars') {
     return Array.from({ length: 5 }, (_, i) => {
       const d = zw(15, 30);
-      // Von links oben nach rechts unten oder umgekehrt; der Winkel ist die Neigung gegen die Waagerechte, gelaufen wird stets entlang der eigenen x-Achse des gedrehten Streifens.
       const neigung = zw(14, 32), links = i % 2 === 1;
       return {
         kinder: [],
-        // Der erste Streifen erscheint kurz nach dem Einschalten, die anderen sind ueber ihren Ablauf verteilt.
         stil: '--x:' + r1(links ? zw(50, 96) : zw(2, 46)) + '%;--y0:' + r1(zw(4, 46)) + '%;--w:' + r1(zw(13, 21)) + 'vw;--len:' + r1(zw(42, 68)) + 'vw;--ang:' + r1(links ? 180 - neigung : neigung) + 'deg;--d:' + r1(d) + 's;--v:' + (i === 0 ? '1.5' : '-' + r1(z() * d)) + 's'
       };
     });
   }
   if (art === 'rain') {
-    // Die Laeufer sitzen als Tropfen auf der Scheibe, laufen irgendwann ein Stueck ab und ziehen eine Spur.
     return Array.from({ length: 8 }, () => {
       const d = zw(20, 36), s = zw(13, 22), y0 = zw(4, 42);
       return {
@@ -608,8 +485,6 @@ function atmoElemente(art, seed = 3) {
   return [];
 }
 
-/* Mehrstufiges Wertrauschen (fbm) in 0..1 auf einem b mal h Raster. zx und zy sind die
-   Zellen der ersten Stufe, jede weitere verdoppelt sie. */
 function rauschfeld(b, h, zx, zy, oktaven, seed, bestand = 0.5) {
   const z = zufall(seed), aus = new Float32Array(b * h);
   let amp = 1, summe = 0;
@@ -631,12 +506,7 @@ function rauschfeld(b, h, zx, zy, oktaven, seed, bestand = 0.5) {
   return aus;
 }
 
-/* Texturen zeichnen. Jede bekommt einen 2D-Kontext und seine Groesse. */
-
-/* AUSGEPUSTETER RAUCH als Stroemung auf der Grafikkarte: ein Geschwindigkeitsfeld,
-   das sich selbst mitnimmt und quellfrei gehalten wird, und darin eine Dichte. Mehrere
-   Muender am Rand atmen abwechselnd aus. Greift auf nichts ausserhalb zu, weil der
-   Quelltext als Ganzes in einen Worker geht. */
+// Darf auf nichts außerhalb zugreifen, weil der Quelltext als Ganzes in einen Worker geht.
 function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 28, takt: TAKT = 1 / 45 } = {}) {
   const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, powerPreference: 'low-power' });
   if (!gl || !gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) return null;
@@ -651,18 +521,16 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
     for (const n of ['a', 'b', 't', 'r', 's', 'd', 'k', 'm', 'v', 'f']) ort[n] = gl.getUniformLocation(p, n);
     return { p, ort };
   };
-  // Geschwindigkeit in Fensterhoehen je Sekunde; s ist das Seitenverhaeltnis, d die Zeit, k eine Staerke.
   const P = {
     trage: programm('void main(){vec2 v=texture(b,u).xy;o=texture(a,u-d*v/vec2(s,1.))*k;}'),
-    // Dichte mit Catmull-Rom statt linear: sonst verschmieren die Schwaden zu Nebel. Fuenf Abtastungen
-    // ohne die Ecken ergeben nicht 1, deshalb durch die Summe S: sonst verliert jeder Schritt Rauch.
+    // Die fünf Gewichte ergeben nicht 1, ohne die Division durch S verliert jeder Schritt Rauch.
     trageDicht: programm('vec4 cr(vec2 q){vec2 x=q/t-.5,f=fract(x),c=floor(x)+.5;vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f),w=w1+w2;vec2 p0=(c-1.)*t,p1=(c+w2/w)*t,p2=(c+2.)*t;float S=w.x*w0.y+w0.x*w.y+w.x*w.y+w3.x*w.y+w.x*w3.y;return (texture(a,vec2(p1.x,p0.y))*w.x*w0.y+texture(a,vec2(p0.x,p1.y))*w0.x*w.y+texture(a,p1)*w.x*w.y+texture(a,vec2(p2.x,p1.y))*w3.x*w.y+texture(a,vec2(p1.x,p2.y))*w.x*w3.y)/S;}void main(){vec2 v=texture(b,u).xy,q=u-d*v/vec2(s,1.);vec2 h=t*.5;vec4 A=texture(a,q-h),B=texture(a,q+h),C=texture(a,q+vec2(h.x,-h.y)),D=texture(a,q+vec2(-h.x,h.y));vec2 w=t*2.2;vec4 M=(texture(a,q+vec2(w.x,0.))+texture(a,q-vec2(w.x,0.))+texture(a,q+vec2(0.,w.y))+texture(a,q-vec2(0.,w.y)))*.25;o=mix(clamp(cr(q),min(min(A,B),min(C,D)),max(max(A,B),max(C,D))),M,1.-exp(-d*.3))*k*step(0.,q.x)*step(q.x,1.)*step(0.,q.y)*step(q.y,1.);}'),
     spritze: programm('uniform vec3 m;uniform vec4 v;void main(){vec2 q=(u-m.xy)*vec2(s,1.);float g=exp(-dot(q,q)/(m.z*m.z));o=texture(a,u)+v*g;}'),
     auftrieb: programm('uniform float f;uniform vec3 m;vec2 g2(vec2 p){float n=sin(dot(p,vec2(127.1,311.7)))*43758.5453;float w=fract(n)*6.2832+m.x*(.6+fract(n*7.3)*1.2);return vec2(cos(w),sin(w));}float N(vec2 p){vec2 i=floor(p),q=fract(p),w=q*q*q*(q*(q*6.-15.)+10.);return mix(mix(dot(g2(i),q),dot(g2(i+vec2(1.,0.)),q-vec2(1.,0.)),w.x),mix(dot(g2(i+vec2(0.,1.)),q-vec2(0.,1.)),dot(g2(i+vec2(1.,1.)),q-vec2(1.,1.)),w.x),w.y);}vec2 K(vec2 p){float e=.04;return vec2(N(p+vec2(0.,e))-N(p-vec2(0.,e)),N(p-vec2(e,0.))-N(p+vec2(e,0.)))/(2.*e);}void main(){vec2 v=texture(a,u).xy;float c=texture(b,u).x;vec2 q=u*vec2(s,1.);vec2 w=K(q*4.)*.55+K(q*9.+3.)*.6+K(q*19.+9.)*.5,W=K(q*1.7+5.);o=vec4(v+(vec2(0.,min(c,1.5)*f)+W*.11+w*smoothstep(0.,.6,c)*k)*d,0.,1.);}'),
     wirbel: programm('void main(){float l=texture(a,u-vec2(t.x,0.)).y,r2=texture(a,u+vec2(t.x,0.)).y,n=texture(a,u+vec2(0.,t.y)).x,m2=texture(a,u-vec2(0.,t.y)).x;o=vec4((r2-l-n+m2)*.5/t.y,0.,0.,1.);}'),
     verstaerke: programm('void main(){float l=abs(texture(b,u-vec2(t.x,0.)).x),r2=abs(texture(b,u+vec2(t.x,0.)).x),n=abs(texture(b,u+vec2(0.,t.y)).x),m2=abs(texture(b,u-vec2(0.,t.y)).x),c=texture(b,u).x;vec2 g=vec2(n-m2,l-r2);g/=length(g)+1e-3;o=vec4(texture(a,u).xy+g*vec2(1.,1.)*c*k*t.y*d,0.,1.);}'),
     divergenz: programm('void main(){float l=texture(a,u-vec2(t.x,0.)).x,r2=texture(a,u+vec2(t.x,0.)).x,m2=texture(a,u-vec2(0.,t.y)).y,n=texture(a,u+vec2(0.,t.y)).y;o=vec4((r2-l+n-m2)*.5/t.y,0.,0.,1.);}'),
-    // Druck ausserhalb ist 0: offene Raender. Mit Waenden im Druck und offenen Raendern in der Stroemung ginge Rauch verloren.
+    // Offene Ränder: Mit Wänden im Druck und offener Strömung ginge Rauch verloren.
     loese: programm('float Q(vec2 q){return texture(a,q).x*step(0.,q.x)*step(q.x,1.)*step(0.,q.y)*step(q.y,1.);}void main(){float l=Q(u-vec2(t.x,0.)),r2=Q(u+vec2(t.x,0.)),m2=Q(u-vec2(0.,t.y)),n=Q(u+vec2(0.,t.y));o=vec4((l+r2+m2+n-texture(b,u).x*t.y*t.y)*.25,0.,0.,1.);}'),
     ziehe: programm('float Q(vec2 q){return texture(b,q).x*step(0.,q.x)*step(q.x,1.)*step(0.,q.y)*step(q.y,1.);}void main(){float l=Q(u-vec2(t.x,0.)),r2=Q(u+vec2(t.x,0.)),m2=Q(u-vec2(0.,t.y)),n=Q(u+vec2(0.,t.y));o=vec4(texture(a,u).xy-vec2(r2-l,n-m2)*.5/t.y,0.,1.);}'),
     zeige: programm('float h(vec2 q){return texture(a,q).x;}void main(){float c=h(u);vec2 e=t*7.;float w=(h(u+vec2(e.x,0.))+h(u-vec2(e.x,0.))+h(u+vec2(0.,e.y))+h(u-vec2(0.,e.y)))*.25;float li=clamp((h(u+vec2(e.x,-e.y)*1.5)-h(u+vec2(-e.x,e.y)*1.5))*.55,-1.,1.);float A=(1.-exp(-pow(c*.7+w*.4+1e-5,.72)*1.75))*k;vec3 F=mix(vec3(.66,.69,.76),vec3(.95,.96,1.),clamp(.5+li*.5+c*.22,0.,1.));float z=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;A=clamp(A+z/255.*step(.002,A),0.,.92);o=vec4(F*A,A);}')
@@ -702,8 +570,6 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
     if (werte.f != null) gl.uniform1f(prog.ort.f, werte.f);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
-  /* Die Muender: Ort, Richtung und Takt des Atmens. dauer ist das Ausatmen, alle der
-     Abstand zum naechsten; die Versaetze sorgen dafuer, dass fast immer einer pustet. */
   const muender = [
     { x: 0.025, y: 0.2, w: 0.5, alle: 19, dauer: 4.2, ab: 0.2, kraft: 1 },
     { x: 0.975, y: 0.26, w: Math.PI - 0.45, alle: 22, dauer: 4.4, ab: 6.5, kraft: 1 },
@@ -726,7 +592,6 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
     zeit += dt;
     male(P.trage, v.hinten, v.vorn, v.vorn, { k: Math.exp(-0.62 * dt) }); v.tausche();
     for (const m of muender) atme(m);
-    // Leichte Zugluft, damit auch alter Rauch weiterzieht.
     male(P.spritze, v.hinten, v.vorn, null, { m: [0.5 + 0.4 * Math.sin(zeit * 0.23), 0.5 + 0.35 * Math.sin(zeit * 0.31 + 1), 0.22], v: [Math.cos(zeit * 0.37) * 0.05 * dt, Math.sin(zeit * 0.29) * 0.04 * dt, 0, 0] }); v.tausche();
     male(P.auftrieb, v.hinten, v.vorn, c.vorn, { f: 0.022, k: 1.25, m: [zeit, 0, 0] }); v.tausche();
     male(P.wirbel, wi, v.vorn);
@@ -745,17 +610,7 @@ function rauchMotor(canvas, { hoehe: DH = 420, gitter: GH = 128, druck: DRUCK = 
   };
 }
 
-/* GLUT UND PUSTEN im Bild. Frischer Rauch sind Schleier: Flaechen, die von der Glut aufsteigen oder
-   aus dem Mund kommen. Verblasst ein Schleier, geht genau das, was er verliert, an genau der Stelle in
-   ein Feld ueber, das die Luft darstellt (du): Dort bleibt der Rauch liegen, wird von der Luft und vom
-   Pusten herumgetragen und duennt mit der Zeit aus. Das Feld ist groesser als das Bild, damit auch
-   Rauch erhalten bleibt, der kurz hinauszieht. Laengen in Hoehen der Flaeche, y von unten. Greift auf
-   nichts ausserhalb zu, weil der Quelltext als Ganzes in einen Worker geht.
-
-   punkte: { gx, gy, ex, ey, mx, my, dx, dy, ... }: Glut mit der Richtung ihres Fadens, Mund
-   mit dem Weg bis zu der Stelle, an der der Strahl aufreisst: je weiter, desto kraeftiger gepustet. Ohne gx nur Mund, ohne mx
-   nur Glut. Dazu je Figur groesse, glutGroesse, menge, breite, wolke, dauer, zu (0 bis 1, zum Betrachter),
-   rauch, steigen, dicke, fuss, licht, quillt, sync. */
+// Darf auf nichts außerhalb zugreifen, weil der Quelltext als Ganzes in einen Worker geht.
 function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1 / 60 } = {}) {
   const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, powerPreference: 'low-power' });
   if (!gl || !gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) return null;
@@ -771,13 +626,6 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     return { p, ort };
   };
   const ortVon = (p, namen) => Object.fromEntries(namen.map(n => [n, gl.getUniformLocation(p, n)]));
-  /* FAHNE: Jede Glut hat ihre eigene Rauchfahne, frei von der Stroemung. In der gemeinsamen Luft
-     zoegen sich zwei Glutpunkte immer zu einer Saeule zusammen, und der Rauch liefe im Kreis. Die
-     Fahne ist eine Flaeche: entlang der Marken (K: Ort und Zeit, zu der der Rauch dort die Glut
-     verliess), quer dazu g von -1 bis 1. Sie schwingt mit dem Alter auseinander und faltet sich
-     ueber sich selbst. Wie hell sie ist, folgt aus ihrer Dehnung: In den Falten
-     liegt viel Rauch hintereinander, dort leuchten die Linien von selbst. */
-  // Um so viel (in Hoehen) ist die Luft ringsum groesser als das Bild; als Text, weil es in den Shadern steht.
   const RAUM = '.3', LUFT = 230;
   const FAHNE = 96, FL = 300, FQ = 64;
   const baueFahne = abgabe => {
@@ -788,11 +636,6 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     return { p, ort: ortVon(p, ['K', 'w', 'h', 'r', 'zi', 'v', 's', 'n', 'u']) };
   };
   const fahnenBild = baueFahne(false), fahnenAbgabe = baueFahne(true);
-  /* RING: Ein Rauchring ist eine Roehre um eine Ellipse, dieselbe Art Schleier wie die Fahnen, nur dass die Breite hier
-     entlang der Kurvennormalen liegt, nicht in einer festen Richtung. Er teilt sich mit den Fahnen die Fragment-Shader:
-     Wie er verblasst und was er an die Luft abgibt, folgt damit derselben Rechnung wie beim uebrigen Rauch. Die Dichte
-     ist je Flaeche gleich, damit der Ring ueberall gleich hell ist.
-     c Mitte, Roehrenbreite und Wabern, e die beiden Halbachsen, q Alter und Phase. */
   const RING_N = 96, RING_Q = 8;
   const baueRing = abgabe => {
     const p = gl.createProgram(), von = abgabe ? fahnenAbgabe : fahnenBild;
@@ -804,8 +647,6 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     return { p, ort: ortVon(p, ['c', 'e', 'q', 'zi', 'n', 'u']) };
   };
   const ringBild = baueRing(false), ringAbgabe = baueRing(true);
-  /* FUNKEN: Je Funke ein Lichtpunkt, gezeichnet als Punktsprite aus einem Uniform-Feld: x (Anteil der Breite), y, Groesse
-     in Pixeln und Helligkeit. Additiv wie das Glimmen. */
   const FUNKEN = 48;
   const funkenProg = (() => {
     const p = gl.createProgram();
@@ -818,22 +659,11 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
   const funkenFeld = new Float32Array(FUNKEN * 4);
   const N = 'vec2 g2(vec2 p){float n=sin(dot(p,vec2(127.1,311.7)))*43758.5453;float w=fract(n)*6.2832+z*(.6+fract(n*7.3)*1.2);return vec2(cos(w),sin(w));}float N(vec2 p){vec2 i=floor(p),q=fract(p),w=q*q*q*(q*(q*6.-15.)+10.);return mix(mix(dot(g2(i),q),dot(g2(i+vec2(1.,0.)),q-vec2(1.,0.)),w.x),mix(dot(g2(i+vec2(0.,1.)),q-vec2(0.,1.)),dot(g2(i+vec2(1.,1.)),q-vec2(1.,1.)),w.x),w.y);}';
   const K = N + 'vec2 K(vec2 p){float e=.05;return vec2(N(p+vec2(0.,e))-N(p-vec2(0.,e)),N(p-vec2(e,0.))-N(p+vec2(e,0.)))/(2.*e);}';
-  /* Der gepustete Strahl als ein zusammenhaengendes Stueck: Jede Stelle weiss, wann der Rauch
-     dort den Mund verlassen hat. Das Muster haengt an dieser Zeit und wandert deshalb mit;
-     verbogen wird es von Wirbeln, die mit dem Strahl groesser werden. Viele einzelne Wolken
-     uebereinander mitteln sich dagegen zu Spruehnebel.
-     m Mund und Weg, v Richtung, Bremszeit und Breite am Mund, n Atemdauer, Dichte und Saat,
-     k Oeffnung, f Zeit seit Beginn, j Wolke, Aufsteigen und Glaette. */
   const STROM = K + 'uniform vec3 n,j;float E(float a){return a<=0.||a>=1.?0.:smoothstep(0.,.07,a)*(1.-.22*a)*(1.-smoothstep(.62,1.,a));}float alter(float x){float q=clamp(x/m.z,0.,1.22);return v.z*q/(1.25-q);}float breit(float x,float t){return v.w+k*max(x,0.)+j.x*t*t/(t*t+1.2);}float S(out float t){vec2 p=(u-m.xy)*vec2(s,1.),Q=vec2(-v.y,v.x);float x=dot(p,v.xy);t=alter(x);float b=breit(x,min(t,4.)),a=smoothstep(.02,.45,x/m.z);p.y-=j.y*min(t,3.)*min(t,3.);vec2 g=p-v.xy*z*.12*m.z;p+=(K(g/(b*2.6+.02)+n.z)*.62+K(g/(b*1.1+.012)+n.z*1.7)*.3+K(g/(b*.45+.008)+n.z*.6)*.12)*b*.5*a;x=dot(p,v.xy);float y=dot(p,Q);t=alter(x);b=breit(x,min(t,4.));float h=y/b;vec2 l=vec2((f-t)*3.4+n.z,h*.9+n.z*.3);l+=vec2(N(l*.9),N(l*.9+7.))*.6*a;float r=.55+N(l*vec2(1.,1.2))*1.0+N(l*vec2(2.1,2.6)+3.)*.55+N(l*vec2(4.2,5.6)+9.)*.28;float c=exp(-h*h*mix(1.9,1.15,a));return E((f-t)/n.x)*c*mix(1.,smoothstep(.02,1.02,r),a*j.z)*pow(v.w/b,.36)*smoothstep(-v.w,v.w*.6,x)*n.y;}';
   const P = {
-    // Geschwindigkeit in xy, in z die Quelle: Dort weitet sich die Luft.
     trage: programm('void main(){vec2 w=texture(b,u).xy;o=vec4(texture(a,u-d*w/vec2(s,1.)).xy*k,0.,1.);}'),
-    /* Atem und Faden: laengs des Wegs wird die Geschwindigkeit vorgegeben, vorn schnell, hinten
-       langsam. Weil sie abnimmt, weicht die Luft zur Seite aus und der Strahl wird von selbst breiter. */
     strahl: programm(K + 'uniform vec3 n;void main(){vec4 w=texture(a,u);vec2 p=(u-m.xy)*vec2(s,1.);float x=dot(p,v.xy),y=dot(p,vec2(-v.y,v.x)),q=clamp(x/m.z,0.,1.),b=v.w+k*max(x,0.);float U=v.z*(1.-.9*pow(q,1.25)),g=smoothstep(-b,b*.3,x)*(1.-smoothstep(f*.75,f+b,x))*(1.-smoothstep(.7,1.12,x/m.z));float h=g*exp(-y*y/(b*b)),j=g*exp(-y*y/(b*b*2.5));vec2 l=p*(1./(v.w*2.+k*m.z*.6+.03)),o2=p*17.;l=K(l+n.z)*.5+K(o2+n.z*.7)*.5;o=vec4(mix(w.xy,v.xy*U,h*(1.-exp(-d*n.x)))+l*j*v.z*q*n.y*d,w.z,1.);}'),
     quelle: programm('void main(){vec4 w=texture(a,u);vec2 p=(u-m.xy)*vec2(s,1.);w.z+=k*exp(-dot(p,p)/(m.z*m.z));o=w;}'),
-    /* Die Luft: x gepusteter Rauch, y Rauch der Glut. Scharf abgetastet, damit seine Schwaden beim Treiben
-       bleiben; ausserhalb des Bildes zieht es sanft zurueck. f ist die Ausbreitung. */
     trageDunst: programm(K + 'vec4 cr(vec2 q){vec2 x=q/t-.5,f=fract(x),c=floor(x)+.5;vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f),w=w1+w2;vec2 p0=(c-1.)*t,p1=(c+w2/w)*t,p2=(c+2.)*t;float S=w.x*w0.y+w0.x*w.y+w.x*w.y+w3.x*w.y+w.x*w3.y;return (texture(a,vec2(p1.x,p0.y))*w.x*w0.y+texture(a,vec2(p0.x,p1.y))*w0.x*w.y+texture(a,p1)*w.x*w.y+texture(a,vec2(p2.x,p1.y))*w3.x*w.y+texture(a,vec2(p1.x,p2.y))*w.x*w3.y)/S;}void main(){vec2 F=vec2(s,1.)+2.*' + RAUM + ',p=u*F-' + RAUM + ',S=p/vec2(s,1.);vec2 w=texture(b,clamp(S,0.,1.)).xy*step(0.,S.x)*step(S.x,1.)*step(0.,S.y)*step(S.y,1.)+(K(p*1.15+3.)*.026+K(p*2.9)*.017+K(p*6.7+8.)*.012+K(p*14.)*.007)*(.25+.75*f)+(max(-p,0.)-max(p-vec2(s,1.),0.))*.16;vec2 q=clamp(u-d*w/F,t*.5,1.-t*.5),h=t*.5;vec4 A=texture(a,q-h),B=texture(a,q+h),C=texture(a,q+vec2(h.x,-h.y)),D=texture(a,q+vec2(-h.x,h.y));vec2 e=t*2.6,g=t*6.;vec4 M=(texture(a,q+vec2(e.x,0.))+texture(a,q-vec2(e.x,0.))+texture(a,q+vec2(0.,e.y))+texture(a,q-vec2(0.,e.y)))*.25;o=mix(clamp(cr(q),min(min(A,B),min(C,D)),max(max(A,B),max(C,D))),mix(M,(texture(a,q+vec2(g.x,g.y))+texture(a,q-vec2(g.x,g.y))+texture(a,q+vec2(g.x,-g.y))+texture(a,q+vec2(-g.x,g.y)))*.25,.35),1.-exp(-d*(.28+.62*f)))*k;}'),
     schiebe: programm('void main(){vec4 w=texture(a,u);vec2 p=(u-m.xy)*vec2(s,1.);w.xy+=v.xy*exp(-dot(p,p)/(m.z*m.z));o=w;}'),
     wirbel: programm('void main(){o=vec4((texture(a,u+vec2(t.x,0.)).y-texture(a,u-vec2(t.x,0.)).y-texture(a,u+vec2(0.,t.y)).x+texture(a,u-vec2(0.,t.y)).x)*.5/t.y,0.,0.,1.);}'),
@@ -843,11 +673,7 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     ziehe: programm('void main(){vec4 w=texture(a,u);o=vec4(w.xy-vec2(texture(b,u+vec2(t.x,0.)).x-texture(b,u-vec2(t.x,0.)).x,texture(b,u+vec2(0.,t.y)).x-texture(b,u-vec2(0.,t.y)).x)*.5/t.y,w.z,1.);}'),
     wand: programm('void main(){vec4 w=texture(a,u);vec2 q=smoothstep(vec2(0.),1.5*t,min(u,1.-u)-t*.5);o=vec4(w.xy*q,w.z,1.);}'),
     glut: programm('void main(){vec2 p=(u-m.xy)*vec2(s,1.);float r=length(p)/m.z,n=fract(sin(dot(floor(p*900.),vec2(12.9,78.2)))*43758.5);float e=exp(-r*r*2.2)*(.75+.35*n),g=exp(-r*1.05)*.34+exp(-r*.22)*.07;o=vec4((vec3(1.,.42,.1)*e+vec3(1.,.2,.04)*g+vec3(1.,.85,.5)*pow(e,4.)*.7)*k,0.);}'),
-    /* Nur ein Wert je Stelle und ein schmaler Schein, sonst sieht man duenne Raender mehrfach. */
     zeige: programm('uniform vec3 n;vec2 R(vec2 q){return (q*vec2(s,1.)+' + RAUM + ')/(vec2(s,1.)+2.*' + RAUM + ');}void main(){vec2 q=R(u),e=t*1.1,l=t*2.5;vec4 T=texture(a,q)*.4+(texture(a,q+e)+texture(a,q-e)+texture(a,q+vec2(e.x,-e.y))+texture(a,q+vec2(-e.x,e.y)))*.15;vec2 L=texture(a,q+vec2(-l.x,l.y)).xy-texture(a,q+vec2(l.x,-l.y)).xy;vec2 i=clamp(L*-.9,-1.,1.);float A=1.-exp(-T.x*1.1),B=1.-exp(-T.y*1.1);vec3 F=mix(vec3(.72,.75,.81),vec3(.97,.98,1.),clamp(.6+i.x*.45+T.x*.2,0.,1.))*m,G=mix(vec3(.72,.75,.81),vec3(.97,.98,1.),clamp(.6+i.y*.45+T.y*.2,0.,1.))*n;float S=1.-(1.-A)*(1.-B);vec3 C=F*A*(1.-B)+G*B;float y=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;S=clamp(S*k+y/255.*step(.002,S),0.,.94);o=vec4(C*k,S);}'),
-    /* Gepusteter Rauch besteht aus Wolken, die sich vom Mund loesen, langsamer und groesser werden;
-       ihr Muster waechst mit. Nur gestroemt, wuerde daraus in zwei Dimensionen ein glattes Band.
-       wolke zeichnet sie, fleck legt dasselbe Muster am Ende in den gestroemten Rauch. */
     strom: programm(STROM + 'uniform vec3 i;void main(){float t,D=S(t);D*=1.-smoothstep(.28,.95,t);float A=1.-exp(-D*2.1);float h=clamp(.55+D*.32,0.,1.);o=vec4(mix(vec3(.6,.63,.71),vec3(.98,.985,1.),h)*i*A,A);}'),
     kopie: programm('void main(){o=texture(a,u);}'),
     ueber: programm('void main(){vec2 e=t*.9;o=texture(a,u)*.28+(texture(a,u+vec2(e.x,0.))+texture(a,u-vec2(e.x,0.))+texture(a,u+vec2(0.,e.y))+texture(a,u-vec2(0.,e.y)))*.12+(texture(a,u+e)+texture(a,u-e)+texture(a,u+vec2(e.x,-e.y))+texture(a,u+vec2(-e.x,e.y)))*.06;}')
@@ -870,19 +696,17 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
   };
   const paar = (b, h, art) => { const x = { vorn: feld(b, h, art), hinten: feld(b, h, art), tausche() { [x.vorn, x.hinten] = [x.hinten, x.vorn]; } }; return x; };
   let v, du, dr, di, wi, wo, akku, glatt, bildDauer = 1 / 60, seite = 0, staerke = 0.8, dt = TAKT;
-  let artMund = null, artGlut = null;   // wandernde Rauchfarbe (rainbow, galaxy) statt fester Farbe
+  let artMund = null, artGlut = null;
   let punkte = [], aktiv = false, uhr = 0, glueh = 0, farbe = [1, 1, 1], farbeGlut = [0.78, 0.87, 1], abstand = 18, verweilen = 120, verteilen = 1, tempo = 1, uhrEcht = 0, vollGlut = 0, vollMund = 0;
   const felder = () => [v?.vorn, v?.hinten, du?.vorn, du?.hinten, dr?.vorn, dr?.hinten, di, wi, wo, akku].filter(Boolean);
   function baue() {
     for (const x of felder()) { gl.deleteTexture(x.tex); gl.deleteFramebuffer(x.fb); }
     const gb = Math.round(GH * seite);
     v = paar(gb, GH, 4); dr = paar(gb, GH, 1); di = feld(gb, GH, 1); wi = feld(gb, GH, 1);
-    // Volle Genauigkeit: Mit halber schnitte jeder Schritt etwas ab, und nach einer Minute waere der Rauch weg.
+    // Volle Genauigkeit: Mit halber wäre der Rauch nach einer Minute weg.
     du = paar(Math.round((seite + 2 * RAUM) * LUFT), Math.round((1 + 2 * RAUM) * LUFT), genau ? 32 : 2);
-    // Fahnen, Strahl und Wolken sind weich, dafuer reicht eine kleinere Flaeche: Es liegt viel uebereinander.
     wo = feld(Math.round(720 * seite), 720, 8);
-    akku = feld(wo.b, wo.h, 4);   // halbe Genauigkeit: In 8 Bit bliebe beim Ausblenden ein Rest stehen
-    // Die Fahnen haben harte Faltkanten, deshalb mit Kantenglaettung gezeichnet und dann uebertragen.
+    akku = feld(wo.b, wo.h, 4);   // Halbe Genauigkeit: In 8 Bit bliebe beim Ausblenden ein Rest stehen.
     if (glatt) { gl.deleteRenderbuffer(glatt.rb); gl.deleteFramebuffer(glatt.fb); }
     glatt = { rb: gl.createRenderbuffer(), fb: gl.createFramebuffer() };
     gl.bindRenderbuffer(gl.RENDERBUFFER, glatt.rb);
@@ -906,30 +730,23 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
   function inLuft(prog, w) { male(prog, v.hinten, v.vorn, null, w); v.tausche(); }
   const weich = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
   const zufall = (a, b) => a + (b - a) * Math.random();
-  // Hoeher schaukelt die Verstaerkung Zacken in Rastergroesse auf, fast so schnell wie die Stroemung selbst.
+  // Höher schaukeln sich Zacken in Rastergröße auf.
   const VERSTAERKEN = 0.6;
-  /* Geatmet wird in echten Sekunden (uhrEcht). Der Rauch jeder Figur hat eigene Uhren, uG fuer die Glut
-     und uM fuer den Mund: tempo, tempoGlut und tempoMund verlangsamen den Rauch, nicht den Menschen. */
   const ZUG = 2.1, HALTEN = 1.1;
-  // Jede Figur hat ihren eigenen Zufall: Sonst flackern und steigen zwei Zigaretten im Gleichtakt.
   function eigen(q) {
     return { saat: zufall(0, 1000), w1: zufall(0.5, 1), w2: zufall(1.3, 2.4), w3: zufall(3, 5.5), tempo: zufall(0.85, 1.15), beginn: uhrEcht + q.ab, uG: uhr, uM: uhr, runde: 0, kraft: 1, lang: 1, weit: 0, marken: [], naechsteMarke: 0, atem: [], funken: [], funkenRest: 0 };
   }
   const atemDauer = (q, e) => (q.dauer ?? 3.2) * e.lang;
-  /** Wo im Atemzug: wie stark gezogen und wie stark gepustet wird (0 bis 1), a ist der Anteil des Pustens. */
   function lage(q) {
     const e = q.e, t = uhrEcht - e.beginn;
     if (q.mx == null || t < 0) return { zug: 0, aus: 0, a: -1 };
     const a = (t - ZUG - HALTEN) / atemDauer(q, e);
     return {
       zug: t < ZUG + 0.7 ? weich(0, ZUG * 0.6, t) * (1 - weich(ZUG * 0.75, ZUG + 0.7, t)) : 0,
-      // Schnell da, lange kraeftig, am Ende geht die Luft aus.
       aus: a > 0 && a < 1 ? weich(0, 0.07, a) * (1 - 0.22 * a) * (1 - weich(0.62, 1, a)) : 0, a
     };
   }
   const fertig = q => uhrEcht - q.e.beginn >= ZUG + HALTEN + atemDauer(q, q.e) + 1.2;
-  /* Figuren im Takt atmen gemeinsam ein, wenn alle ausgeatmet haben; wie lang und kraeftig, bleibt
-     jeder selbst ueberlassen. */
   function runde(q) {
     if (q.mx == null) return;
     const zusammen = q.sync ? punkte.filter(p => p.sync && p.mx != null) : [q], e = zusammen[0].e;
@@ -937,18 +754,10 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     const warte = zufall(0.75, 1.25);
     for (const p of zusammen) Object.assign(p.e, { beginn: uhrEcht, runde: p.e.runde + 1, warte, kraft: zufall(0.85, 1.1), lang: zufall(0.85, 1.15), weit: 0 });
   }
-  /* Wie weit gepusteter Rauch nach der Zeit a ist. Bis L (dem zweiten Punkt) haelt der Strahl
-     zusammen und sein Tempo, dahinter wird er langsamer, wie er breiter wird, laeuft aber weiter:
-     L ist die Kraft, nicht das Ende. */
   const atemTempo = L => 0.32 + 1.5 * L;
   function atemWeg(L, a) { const kern = L / atemTempo(L); return a < kern ? a / kern * L : L * Math.pow(1 + 2 * (a - kern) / kern, 0.42); }
   const tM = q => q.tempoMund ?? 1, tG = q => q.tempoGlut ?? 1;
-  /* RAND: Wer ueber den Rand hinaus kaeme, staut sich davor, laeuft an ihm entlang und rollt ein
-     Stueck zurueck. Die Waende stehen etwas ausserhalb: Dort, wo er sich staut, liegen die Schleier eng
-     und unruhig uebereinander, das soll man nicht sehen. Gerechnet wird ungestoert weiter, umgelenkt erst beim Zeichnen; seit sagt, zu
-     welcher Seite. x und y in Hoehen. */
   function rand(x, y, seit) {
-    // Weicher Knick statt einer Grenze: Faelle mit hartem Uebergang liessen die Schleier zittern.
     const E = -0.28, w = 0.05, sp = d => d > 12 * w ? 0 : d < -12 * w ? -d : w * Math.log1p(Math.exp(-d / w)), zur = o => 0.3 * (1 - Math.exp(-o * 0.8));
     let l = sp(x - E), r = sp(seite - E - x), u = sp(y - E), o = sp(1 - E - y);
     x += l + zur(l) - r - zur(r); y += u + zur(u) - o - zur(o);
@@ -956,28 +765,23 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     l = sp(x - E); r = sp(seite - E - x); u = sp(y - E); o = sp(1 - E - y);
     return [x + l - r, y + u - o];
   }
-  // Wohin die Marken einer Glut am Rand ausweichen, wechselt langsam, damit die Fahne zusammenhaengt.
   const seitAb = (e, t) => Math.sin(t * 0.8 + e.saat) + 0.35 * Math.sin(t * 1.9 + e.saat * 2);
-  /** Luft, die gerade gepustet wird, an einer Stelle: Sie nimmt die Fahnen mit. */
   function wind(x, y) {
     let wx = 0, wy = 0;
     for (const q of punkte) {
-      if (q.mx == null || q.ringe) continue;   // Ringe tragen ihren Schwung selbst und blasen die Luft nicht an
+      if (q.mx == null || q.ringe) continue;
       const l = q.lage, weg = Math.hypot(q.dx, q.dy) || 1e-4, rx = q.dx / weg, ry = q.dy / weg, px = (x - q.mx) * seite, py = y - q.my;
       if (!l || l.aus <= 0.01) continue;
       const a = px * rx + py * ry, n = -px * ry + py * rx, zu = q.quillt ? 0 : q.zu ?? 0, g = q.groesse ?? 1;
       if (a > -0.02 && a < weg * 5) {
         const aus = Math.max(0, a - weg), b = 0.02 * g + 0.05 * Math.max(0, a) + 0.2 * aus, U = (q.quillt ? 0.1 + 0.3 * weg : atemTempo(weg)) * l.aus * tM(q) * (1 - 0.75 * zu) / (1 + 1.6 * aus / weg), s = Math.exp(-n * n / (b * b));
         wx += rx * U * s; wy += ry * U * s;
-        // Neben dem Strahl weicht die Luft zur Seite.
         wx += -ry * n * U * s * 2; wy += rx * n * U * s * 2;
       }
       if (zu > 0) { const d = Math.hypot(px, py) + 0.02, s = 0.5 * zu * l.aus * tM(q) * Math.exp(-d * d / 0.09); wx += px / d * s; wy += py / d * s; }
     }
     return [wx, wy];
   }
-  /* Marken der Fahne: Jede verlaesst die Glut in der Richtung des zweiten Punkts, wird bis dorthin
-     langsamer und steigt dann, weil sie warm ist. Ihr Schlingern gehoert nur dieser Glut. */
   function fahneStroemt(q, l) {
     const e = q.e, g = q.glutGroesse ?? q.groesse ?? 1, weg = Math.hypot(q.ex ?? 0, q.ey ?? 0), steigen = q.steigen ?? 1;
     const rx = weg > 0.004 ? q.ex / weg : 0, ry = weg > 0.004 ? q.ey / weg : 1, U = 0.17 * Math.sqrt(g) * steigen, trag = Math.min(1.6, Math.max(0.12, weg / U));
@@ -998,11 +802,8 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
       m.x += (m.vx * k + m.wx) * dt / seite; m.y += (m.vy * k + m.wy) * dt;
     }
   }
-  /** Wie lange eine Fahne sichtbar ist. Verweilen reicht von 3 bis 600 s, die Fahne von 2 bis 12 s, den Rest traegt der Dunst. */
   const fahnenZeit = () => 1.8 + 10 * Math.pow(Math.min(1, Math.max(0, Math.log(verweilen / 3) / Math.log(200))), 2.6);
-  /** Wie breit die Fahne an der Glut ist und wie schnell sie breiter wird. */
   const fahnenBreite = q => { const g = q.glutGroesse ?? q.groesse ?? 1, d = Math.sqrt(q.dicke ?? 1); return [Math.max(0.0012, 0.0026 * g * d) * (q.fuss ?? 1), 0.026 * Math.pow(g, 0.8) * d * (0.3 + 0.7 * Math.pow(verteilen, 0.8))]; };
-  // Das Bild selbst und die Luft, die ringsum groesser ist, als Massstab und Versatz fuer die Flaechen.
   const insBild = () => [2 / seite, 2, -1, -1], inDieLuft = () => [2 / (seite + 2 * RAUM), 2 / (1 + 2 * RAUM), 2 * RAUM / (seite + 2 * RAUM) - 1, 2 * RAUM / (1 + 2 * RAUM) - 1];
   function fahneZeichne(q, ab) {
     const fahne = ab ? fahnenAbgabe : fahnenBild;
@@ -1011,15 +812,13 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     const K = new Float32Array(FAHNE * 4), b = fahnenBreite(q);
     const weg = Math.hypot(q.ex ?? 0, q.ey ?? 0), rx = weg > 0.004 ? q.ex / weg : 0, ry = weg > 0.004 ? q.ey / weg : 1;
     const breit = a => b[0] * (1 + a * 1.5) + b[1] * a * (0.35 + 0.65 * Math.min(a, 3) / 3), M = e.marken, alt = Math.min(e.uG - M[n - 1].t, fahnenZeit());
-    /* An festen Altern abgetastet, nicht an den Marken: Die ruecken bei jeder neuen um eins weiter, und
-       mit ihnen ruckte die ganze Flaeche. */
+    // An festen Altern abgetastet: An den Marken ruckte die ganze Fläche bei jeder neuen.
     const kopf = { x: q.gx, y: q.gy, t: e.uG }, bei = i => i < 0 ? kopf : M[Math.min(i, n - 1)];
     let i = 0;
     for (let k = 0; k < FAHNE; k++) {
       const t = e.uG - alt * k / (FAHNE - 1);
       while (i < n && M[i].t > t) i++;
       const p0 = bei(i - 2), p1 = bei(i - 1), p2 = bei(i), p3 = bei(i + 1), d = p1.t - p2.t, f = d > 1e-5 ? Math.min(1, Math.max(0, (p1.t - t) / d)) : 0;
-      // Steigungen nach der Zeit: Die Marken liegen nicht gleich weit auseinander.
       const s1 = p0.t - p2.t > 1e-5 ? d / (p0.t - p2.t) : 0, s2 = p1.t - p3.t > 1e-5 ? d / (p1.t - p3.t) : 0, f2 = f * f, f3 = f2 * f;
       const mische = (a, b1, c, e2) => (2 * f3 - 3 * f2 + 1) * b1 + (f3 - 2 * f2 + f) * (c - a) * s1 + (3 * f2 - 2 * f3) * c + (f3 - f2) * (e2 - b1) * s2;
       const [x, y] = rand(mische(p0.x, p1.x, p2.x, p3.x) * seite, mische(p0.y, p1.y, p2.y, p3.y), seitAb(e, t));
@@ -1027,7 +826,6 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     }
     gl.useProgram(fahne.p);
     gl.uniform4fv(fahne.ort.K, K); gl.uniform1f(fahne.ort.s, seite); gl.uniform4f(fahne.ort.zi, ...(ab ? inDieLuft() : insBild())); gl.uniform3f(fahne.ort.n, ...(ab ? [0, 1, 0] : farbeGlut));
-    // Eine breite Quelle gibt auch mehr Rauch ab, sonst verduennt er sich ueber die Breite bis zur Unsichtbarkeit.
     const m = Math.pow(q.rauch ?? 1, 0.7) * 0.0029 * Math.pow(q.glutGroesse ?? q.groesse ?? 1, 1.2) * Math.sqrt(q.fuss ?? 1);
     for (const [z, k] of [[0, 1], [37.7, 0.7]]) {
       gl.uniform4f(fahne.ort.w, 0.0008, 0.0034, (e.saat + z) % 100, 2.4);
@@ -1039,12 +837,8 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
       gl.drawArrays(gl.TRIANGLES, 0, fl * fq * 6);
     }
   }
-  /* ATEM: Gepusteter Rauch ist ein Buendel solcher Flaechen, die zusammen aus dem Mund kommen, sich
-     auffaechern und uebereinander falten. Wo eine Stelle ist, folgt allein daraus, wann sie den Mund
-     verliess: schnell hinaus, gebremst bis zum Ziel, dort quellend und langsam steigend. */
   const ATEM = 11, AL = 130, AQ = 30, Ka = new Float32Array(FAHNE * 4);
   const atemLebt = q => (q.quillt ? 6.5 : q.ringe ? 5.4 : 4.4) * (0.55 + 0.45 * Math.min(2, fahnenZeit() / 5.7));
-  /** Jeder Atemzug lebt fuer sich weiter, bis er verweht ist: Der naechste beginnt oft, bevor es so weit ist. */
   function merkeAtem(q, l) {
     const e = q.e, T = atemDauer(q, e);
     if (l.a > 0 && l.a < 1 && e.atem[0]?.runde !== e.runde) { const f = tempo * tM(q); e.atem.unshift({ runde: e.runde, beginn: e.uM - l.a * T * f, T: T * f, kraft: e.kraft }); }
@@ -1053,9 +847,6 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
   function atemZeichne(q, ab) {
     if (q.mx != null) for (let i = q.e.atem.length - 1; i >= 0; i--) (q.ringe ? ringeZeichne : zugZeichne)(q, q.e.atem[i], ab);
   }
-  /* Rauchringe: Ein Atemzug schickt ein bis drei Ringe nacheinander los. Jeder zieht zum zweiten Punkt, wird dabei weiter
-     und waebert, bis er zum Verblassen in die Luft uebergeht (Abgabe wie bei den Fahnen). Seine Ebene steht quer zur
-     Flugrichtung, im Bild also als flache Ellipse; zum Betrachter wird sie rund und waechst. */
   const zf = x => { const s = Math.sin(x) * 43758.5453; return s - Math.floor(s); };
   function ringeZeichne(q, zug, ab) {
     const prog = ab ? ringAbgabe : ringBild, e = q.e, T = zug.T, zeit = e.uM - zug.beginn, lebt = atemLebt(q);
@@ -1079,7 +870,6 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
       gl.drawArrays(gl.TRIANGLES, 0, RING_N * RING_Q * 6);
     }
   }
-  /* Funken loesen sich von der Glut, steigen ein Stueck, flackern und verloeschen. Alles in echten Sekunden; beim Ziehen am Atemzug kommen mehr. */
   function funkenSchritt(q, l) {
     const e = q.e, g = q.glutGroesse ?? q.groesse ?? 1, ds = dt / tempo;
     if (q.funken) {
@@ -1098,7 +888,6 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     }
     e.funken = e.funken.filter(f => f.a < f.L);
   }
-  /** Alle Funken als Punkte ins Bild, mit der Helligkeit der Glut; ihre Groesse waechst mit der Glutgroesse. */
   function funkenZeichne() {
     let n = 0;
     for (const q of punkte) {
@@ -1132,7 +921,6 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
         const a = von + (bis - von) * i / (FAHNE - 1), t = zeit - a, h = a / lebt;
         const druck = t <= 0 || t >= T ? 0 : weich(0, 0.06, t / T) * (1 - 0.25 * t / T) * (1 - weich(0.6, 1, t / T));
         const s = q.quillt ? L * (1 - Math.exp(-a / brems)) + (0.015 + 0.09 * L) * a : atemWeg(L, a) * (0.62 + 0.38 * druck), f = q.quillt ? Math.min(1, s / L) : weich(0.45, 2.1, s / L), aus = Math.max(0, s - 0.75 * L);
-        // Wirbel, die mit dem Strahl groesser werden. Ihr Muster haengt an der Zeit des Ausatmens und dreht sich kaum: Schwaenge es mit dem Alter, wackelte der Rauch wie Gelee.
         const B = mund + (q.quillt ? 0.16 * s : 0.04 * s + 0.2 * aus) * Math.sqrt(breite) + wolke * (0.015 * g + 0.05 * Math.min(0.6, s)) * h * 2, k = B * (q.quillt ? Math.min(1, f * 1.6) : 0.12 + 0.88 * f);
         const quer = k * (0.75 * Math.sin(t * 2.6 + z + a * 0.16) + 0.5 * Math.sin(t * 5.2 + z * 1.7 - a * 0.2) + 0.2 * Math.sin(t * 9.7 + z * 2.3)), laengs = k * (0.7 * Math.sin(t * 3.3 + z * 1.3 + a * 0.18) + 0.5 * Math.sin(t * 6.1 + z * 0.7 - a * 0.15));
         const w = w0 * (q.quillt ? 0.35 + 0.65 * f : 0.22 + 0.78 * f) + 0.04 * Math.sin(t * 1.7 + e.saat), cw = Math.cos(w), sw = Math.sin(w), tief = 1 / Math.max(0.14, 1 - 0.88 * zu * (1 - Math.pow(1 - h, 1.8)));
@@ -1152,9 +940,6 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
       gl.drawArrays(gl.TRIANGLES, 0, al * aq * 6);
     }
   }
-  /* Drift: Der Rauch quillt langsam als breites Band aus dem Mund und zieht bis zum zweiten
-     Punkt. Gestroemt wie der Faden der Glut, nur breiter und kaum warm; die Falten
-     macht die Stroemung. */
   function quelle(q, l) {
     const e = q.e, g = q.groesse ?? 1, weg = Math.hypot(q.dx, q.dy) || 1e-4, rx = q.dx / weg, ry = q.dy / weg, z = (e.uM + e.saat) * e.tempo;
     const a = Math.min(1, Math.max(0, l.a)), druck = weich(0, 0.12, a) * (1 - weich(0.7, 1, a)), L = Math.max(0.05, weg), w = 0.16 * Math.sin(z * 0.9) * Math.sin(z * 0.37 + 2) + 0.06 * Math.sin(z * 2.1);
@@ -1173,11 +958,9 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     e.weit = Math.min(Lj, e.weit + Math.max(0.03, U / (1 + e.weit / L)) * dt);
     inLuft(P.strahl, { m: [q.mx, q.my, Lj], v: [dx, dy, U, b], k: breite, f: Math.min(e.weit, Lj), z: z * 3, n: [2.2, 6, e.saat + e.beginn % 89] });
     if (zu > 0) {
-      // Zum Betrachter drueckt der Atem vom Mund aus nach allen Seiten.
       inLuft(P.quelle, { m: [q.mx + rx * L * 0.3 / seite, q.my + ry * L * 0.3, 0.05 + 0.12 * L], k: 3.2 * zu * druck });
     }
   }
-  /** Werte des Strahls einer Figur, solange noch Rauch unterwegs ist. */
   function strom(q) {
     const e = q.e, l = lage(q), g = q.groesse ?? 1, T = atemDauer(q, e) * tempo * tM(q), t = l.a * T;
     if (q.mx == null || q.quillt || q.ringe || l.a <= 0 || t > T + 3) return null;
@@ -1190,12 +973,9 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
       j: [(0.025 * g + 0.1 * L) * (q.wolke ?? 1), 0.006 * g, 1]
     };
   }
-  /* ABGABE: Was die Schleier in diesem Bild verlieren, geht in die Luft ueber (siehe oben). Damit das Bild
-     nicht zuwaechst, kommt umso weniger an, je voller die Luft schon ist; voll ist geschaetzt. */
   const VOLL = 0.9;
   let offen = 0;
   function gibAb(dazu) {
-    // Alle paar Bilder auf einmal: Die Flaechen ein zweites Mal zu zeichnen kostet, und man sieht es nicht.
     offen += dazu;
     if (offen < 1 / 25) return;
     const sekunden = offen; offen = 0;
@@ -1244,7 +1024,6 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, glatt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, wo.fb);
       gl.blitFramebuffer(0, 0, wo.b, wo.h, 0, 0, wo.b, wo.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
       for (const w of stroeme) male(P.strom, wo, di, null, { ...w, n: [w.n[0], w.n[1] * 0.6 * staerke * Math.min(1, glueh * 2), w.n[2]], i: farbe });
-      // Ein Hauch Bewegungsunschaerfe: Feine Falten flimmern sonst, wenn sie je Bild um ihre eigene Breite wandern.
       const neu = 1 - Math.exp(-bildDauer * 38);
       gl.blendColor(neu, neu, neu, neu); gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
       male(P.ueber, akku, wo, null);
@@ -1268,9 +1047,7 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     for (const x of felder()) { gl.bindFramebuffer(gl.FRAMEBUFFER, x.fb); gl.clear(gl.COLOR_BUFFER_BIT); }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.clear(gl.COLOR_BUFFER_BIT);
   }
-  /* Wandernde Rauchfarben: Farbe aus Art und echter Zeit, ohne Aenderung an den Shadern, denn die Uniforms nehmen sie je Bild.
-     Rainbow dreht den Farbton in 40 s einmal herum, Galaxy geht in 36 s durch Violett, Tiefblau und Rosa. Der Ton ist wie bei
-     rauchTon zu 70 Prozent gefaerbt; die Formel steht hier, weil der Motor im Worker laeuft und nichts ausserhalb nutzen darf. */
+  // Die Farbformel steht hier, weil der Motor im Worker nichts außerhalb nutzen darf.
   const WANDER = { rainbow: 40, galaxy: 36 };
   const STOPPS = [[139, 92, 246], [48, 82, 235], [255, 111, 181]];
   const hell = z => { const hoch = Math.max(...z, 1); return z.map(n => +(0.3 + 0.7 * n / hoch).toFixed(3)); };
@@ -1287,13 +1064,11 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
     farbeZu,
     groesse(b, h) { canvas.width = b; canvas.height = h; const s = b / h; if (Math.abs(s - seite) > 0.01) { seite = s; baue(); } },
     staerke(x) { staerke = x; },
-    /** Punkte des laufenden Bildes; leer laesst Glut und Rauch vergehen, sofort nimmt beides weg. */
     punkte(liste, sofort) {
       aktiv = liste.length > 0;
       if (aktiv) punkte = liste.map(q => ({ ...q, e: eigen(q) }));
       if (sofort) { glueh = 0; if (!aktiv) punkte = []; if (du) wische(); }
     },
-    /** Dieselben Figuren mit neuen Werten oder an neuer Stelle, ohne den Atem neu zu beginnen. */
     verschiebe(liste) { if (punkte.length === liste.length) punkte = punkte.map((q, i) => ({ ...liste[i], e: q.e })); },
     werte(w) {
       if (w.farbe) { farbe = w.farbe; artMund = Object.hasOwn(WANDER, w.farbeArt) ? w.farbeArt : null; if (artMund) farbe = farbeZu(artMund, uhrEcht); }
@@ -1306,14 +1081,12 @@ function glutMotor(canvas, { gitter: GH = 150, druck: DRUCK = 26, takt: TAKT = 1
   };
 }
 
-/* Treibt den Motor an, im Worker wie im Fenster: Befehle hinein, gezeichnet wird mit
-   hoechstens rund 80 Bildern je Sekunde. Auch dieser Quelltext geht in den Worker. */
+// Auch dieser Quelltext geht in den Worker.
 function rauchLaeufer(motorBau, planen, abbrechen, melde) {
   let motor = null, raf = 0, zuletzt = 0, tempo = 1, pause = true;
   function bild(jetzt) {
     raf = planen(bild);
     if (jetzt - zuletzt < 12) return;
-    // Nach einer Luecke (Pause, verstecktes Fenster) nicht nachholen.
     const dt = Math.min(0.1, (jetzt - zuletzt) / 1000);
     zuletzt = jetzt;
     motor.weiter(dt * tempo);
@@ -1326,7 +1099,6 @@ function rauchLaeufer(motorBau, planen, abbrechen, melde) {
     if (m.canvas) {
       motor = motorBau(m.canvas);
       if (!motor) melde?.('unmoeglich');
-      // Startet der Grafiktreiber neu, ist die Flaeche leer und bleibt es: neu aufbauen lassen.
       m.canvas.addEventListener?.('webglcontextlost', () => { if (motor) melde?.('verloren'); });
     }
     if (m.tempo != null) tempo = m.tempo;
@@ -1345,10 +1117,7 @@ function rauchLaeufer(motorBau, planen, abbrechen, melde) {
 }
 
 
-/* DAS BILD WIRD ZU RAUCH: Eine zerfetzte Front laeuft von unten durchs alte Bild. Was sie
-   erreicht, loest sich als farbiger Rauch, wird von einer Stroemung nach oben getragen und
-   verwirbelt, verliert dabei die Farbe und verweht; dahinter liegt das neue Bild. Greift auf
-   nichts ausserhalb zu, weil der Quelltext als Ganzes in einen Worker geht. */
+// Darf auf nichts außerhalb zugreifen, weil der Quelltext als Ganzes in einen Worker geht.
 function bildRauchMotor(canvas, { hoehe: DH = 560, gitter: GH = 144, druck: DRUCK = 22, takt: TAKT = 1 / 50 } = {}) {
   const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false });
   if (!gl || !gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) return null;
@@ -1357,9 +1126,7 @@ function bildRauchMotor(canvas, { hoehe: DH = 560, gitter: GH = 144, druck: DRUC
     + 'float in1(vec2 p){return step(0.,p.x)*step(p.x,1.)*step(0.,p.y)*step(p.y,1.);}'
     + 'vec2 g2(vec2 p){float n=sin(dot(p,vec2(127.1,311.7)))*43758.5453,w=fract(n)*6.2832+z*(.6+fract(n*7.3)*1.2);return vec2(cos(w),sin(w));}'
     + 'float N(vec2 p){vec2 i=floor(p),r=fract(p),w=r*r*r*(r*(r*6.-15.)+10.);return mix(mix(dot(g2(i),r),dot(g2(i+vec2(1.,0.)),r-vec2(1.,0.)),w.x),mix(dot(g2(i+vec2(0.,1.)),r-vec2(0.,1.)),dot(g2(i+vec2(1.,1.)),r-vec2(1.,1.)),w.x),w.y);}'
-    // Bildstelle wie background-size: cover mit der eingestellten Position; q = Ausschnitt (Breite, Hoehe) und Lage.
     + 'vec4 B(sampler2D m,vec2 p){vec2 w=vec2(p.x,1.-p.y);return vec4(texture(m,w*q.xy+q.zw*(1.-q.xy)).rgb,1.);}'
-    // Wann die Front eine Stelle erreicht (0 bis 1), unten frueh, mit Zungen.
     + 'float T(vec2 p){vec2 r=p*vec2(s,1.);float n=.5+.62*(N(r*2.3+f)+.5*N(r*5.1+f*1.7)+.28*N(r*11.+f*2.3));return p.y*.5+n*.5;}'
     + 'float M(vec2 p,float w){return smoothstep(w-.035,w+.035,T(p));}';
   const shader = (art, text) => { const x = gl.createShader(art); gl.shaderSource(x, text); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
@@ -1373,7 +1140,6 @@ function bildRauchMotor(canvas, { hoehe: DH = 560, gitter: GH = 144, druck: DRUC
   };
   const P = {
     trage: programm('void main(){o=texture(a,u-d*texture(b,u).xy/vec2(s,1.))*k;}'),
-    // k und g: Front jetzt und vorher. Was dazwischen liegt, wird zu Rauch.
     loeseAus: programm('void main(){float r=max(0.,M(u,g)-M(u,k));o=texture(a,u)+vec4(B(b,u).rgb*r*(1.-d),r);}'),
     treibe: programm('vec2 K(vec2 p){float e=.04;return vec2(N(p+vec2(0.,e))-N(p-vec2(0.,e)),N(p-vec2(e,0.))-N(p+vec2(e,0.)))/(2.*e);}void main(){float r=texture(b,u).a,w=smoothstep(0.,.5,r);vec2 p=u*vec2(s,1.);vec2 x=K(p*2.1)*.5+K(p*5.+3.)*.6+K(p*12.+9.)*.75;o=vec4(texture(a,u).xy+(vec2(.12,.62)*w+x*w*1.5)*d,0.,1.);}'),
     wirbel: programm('void main(){o=vec4((texture(a,u+vec2(t.x,0.)).y-texture(a,u-vec2(t.x,0.)).y-texture(a,u+vec2(0.,t.y)).x+texture(a,u-vec2(0.,t.y)).x)*.5/t.y,0.,0.,1.);}'),
@@ -1381,9 +1147,7 @@ function bildRauchMotor(canvas, { hoehe: DH = 560, gitter: GH = 144, druck: DRUC
     divergenz: programm('void main(){o=vec4((texture(a,u+vec2(t.x,0.)).x-texture(a,u-vec2(t.x,0.)).x+texture(a,u+vec2(0.,t.y)).y-texture(a,u-vec2(0.,t.y)).y)*.5/t.y,0.,0.,1.);}'),
     loese: programm('float Q(vec2 p){return texture(a,p).x*in1(p);}void main(){o=vec4((Q(u-vec2(t.x,0.))+Q(u+vec2(t.x,0.))+Q(u-vec2(0.,t.y))+Q(u+vec2(0.,t.y))-texture(b,u).x*t.y*t.y)*.25,0.,0.,1.);}'),
     ziehe: programm('float Q(vec2 p){return texture(b,p).x*in1(p);}void main(){o=vec4(texture(a,u).xy-vec2(Q(u+vec2(t.x,0.))-Q(u-vec2(t.x,0.)),Q(u+vec2(0.,t.y))-Q(u-vec2(0.,t.y)))*.5/t.y,0.,1.);}'),
-    // Rauch mitnehmen; unterwegs verliert er die Farbe (g) und wird duenner (k).
     trageRauch: programm('void main(){vec2 p=u-d*texture(b,u).xy/vec2(s,1.);vec2 w=t*2.6;vec4 x=texture(a,p),y=(texture(a,p+vec2(w.x,0.))+texture(a,p-vec2(w.x,0.))+texture(a,p+vec2(0.,w.y))+texture(a,p-vec2(0.,w.y)))*.25;x=mix(x,y,(1.-exp(-d*7.))*(1.-.6*smoothstep(.3,1.,x.a)))*in1(p);float l=dot(x.rgb,vec3(.3,.59,.11));o=vec4(mix(x.rgb,vec3(l*.2)+x.a*vec3(.81,.815,.825),g),x.a)*k;}'),
-    // k: Front, g: Ausblenden am Ende, d: Abdunklung, nur fuer das Bild: Der Rauch bleibt hell.
     zeige: programm('void main(){float m=M(u,k);vec4 x=texture(b,u);float A=(1.-exp(-x.a*2.5))*g*.96;vec2 e=t*5.;float li=clamp((texture(b,u+vec2(e.x,-e.y)).a-texture(b,u+vec2(-e.x,e.y)).a)*.45,-.5,.5);vec3 R=x.rgb/max(x.a,1e-3)*(1.+li*.5*(1.-m))+smoothstep(.0,.5,1.-m)*smoothstep(0.,.15,x.a)*.05;A*=1.-m;o=vec4(B(a,u).rgb*m*(1.-d)+min(R,vec3(1.))*A,m+A);}')
   };
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
@@ -1429,7 +1193,6 @@ function bildRauchMotor(canvas, { hoehe: DH = 560, gitter: GH = 144, druck: DRUC
     gl.uniform1f(prog.ort.s, seite); gl.uniform1f(prog.ort.d, w.d ?? dt); gl.uniform1f(prog.ort.k, w.k ?? 1); gl.uniform1f(prog.ort.g, w.g ?? 0); gl.uniform1f(prog.ort.f, samen); gl.uniform1f(prog.ort.z, w.z ?? 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
-  // Die Front ist nach zwei Dritteln durch, der Rest gehoert dem Verwehen.
   const front = () => 0.1 + 0.86 * Math.min(1, anteil / 0.64);
   function schritt() {
     zeit += dt;
@@ -1451,7 +1214,6 @@ function bildRauchMotor(canvas, { hoehe: DH = 560, gitter: GH = 144, druck: DRUC
   }
   return {
     groesse(b, h) { canvas.width = b; canvas.height = h; const s = b / h; if (Math.abs(s - seite) > 0.01) { seite = s; baue(); this.halt(); } else if (bild && anteil < 1) zeichne(); },
-    /** Beginnt mit dem alten Bild. x und y: Lage in Prozent wie background-position. */
     beginne({ bild: quelle, dauer: sekunden, dunkel: ab = 0, x = 50, y = 50 }) {
       if (!bild) bild = { tex: textur(), b: 1, h: 1 };
       gl.bindTexture(gl.TEXTURE_2D, bild.tex);
@@ -1463,10 +1225,8 @@ function bildRauchMotor(canvas, { hoehe: DH = 560, gitter: GH = 144, druck: DRUC
       wische();
       zeichne();
     },
-    /** @returns {boolean} ob der Wechsel noch laeuft */
     weiter(sekunden) {
       if (anteil >= 1 || !bild) return false;
-      // Die Stroemung braucht fuer jeden Wechsel gleich viel Weg: 5 Sekunden Rauch, verteilt auf die Dauer.
       const ganz = sekunden / dauer * 5, n = Math.max(1, Math.ceil(ganz / TAKT - 1e-6)), je = sekunden / dauer / n;
       dt = ganz / n;
       for (let i = 0; i < n && anteil < 1; i++) { anteil = Math.min(1, anteil + je); schritt(); }
@@ -1475,14 +1235,13 @@ function bildRauchMotor(canvas, { hoehe: DH = 560, gitter: GH = 144, druck: DRUC
       return true;
     },
     dunkel(d) { dunkel = d; },
-    /** Sofort nichts mehr zeigen und das Bild vergessen. */
     halt() { anteil = 1; if (bild) { gl.deleteTexture(bild.tex); bild = null; } if (c) wische(); },
     ende() { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
   };
 }
 
-/* Treibt bildRauchMotor im Worker an. "bild" geht erst nach zwei Bildern hinaus: Vorher ist
-   die Flaeche noch nicht zu sehen, und das alte Bild darf darunter nicht schon weg sein. */
+// "bild" erst nach zwei Bildern melden: Vorher ist die Fläche unsichtbar, und das alte Bild darf
+// darunter noch nicht weg sein.
 function bildRauchLaeufer(motorBau, planen, abbrechen, melde) {
   let motor = null, raf = 0, zuletzt = 0, nr = 0;
   const stopp = () => { if (raf) abbrechen(raf); raf = 0; };
@@ -1513,7 +1272,6 @@ function bildRauchLaeufer(motorBau, planen, abbrechen, melde) {
   };
 }
 
-/* Kachel-Vorschau: ein Standbild aus demselben Motor, grob gerechnet. */
 function zeichneRauchbild(ctx, b, h) {
   const c = document.createElement('canvas');
   const m = rauchMotor(c, { hoehe: h, gitter: 64, druck: 10, takt: 1 / 30 });
@@ -1524,23 +1282,15 @@ function zeichneRauchbild(ctx, b, h) {
   m.ende();
 }
 
-/* Maske fuer den Rauch-Uebergang: oben ganz deckend, unten ganz durchsichtig, dazwischen
-   eine von Rauschen zerfetzte Kante. Der Uebergang schiebt die Maske am alten Bild
-   vorbei (mask-position), die Kante wandert dadurch von unten nach oben. Im oberen und
-   im unteren Viertel gilt das Rauschen nicht mehr, dort ist die Maske exakt 1 und 0;
-   die Textur ist gut dreieinhalbmal so hoch wie das Fenster, die Kante also breit und fleckig. */
 function zeichneRauchmaske(ctx, b, h) {
-  // Die Textur ist 1:3 und wird in voller Breite gezeigt: Zellen mit gleicher Kantenlaenge brauchen dreimal so viele Zeilen wie Spalten.
   const grob = rauschfeld(b, h, 3, 9, 5, 5, 0.58);
   const fein = rauschfeld(b, h, 9, 27, 3, 9, 0.5);
   const bild = ctx.createImageData(b, h);
   for (let y = 0; y < h; y++) {
     const v = y / h;
-    // Das Rauschen wirkt nur in der Mitte und wird zu den Vierteln hin ausgeblendet, dort bleibt die Maske exakt 1 und 0.
     const w = Math.min(1, Math.max(0, (0.25 - Math.abs(v - 0.5)) / 0.12));
     for (let x = 0; x < b; x++) {
       const i = y * b + x;
-      // Das Rauschen liegt eng um 0,5; gespreizt reisst die Kante auf, sodass schon frueh einzelne Schwaden fehlen und spaet einzelne Reste bleiben.
       const n = Math.min(1, Math.max(0, 0.5 + (0.7 * grob[i] + 0.3 * fein[i] - 0.5) * 3));
       const g = 0.5 + (0.5 - v) * 4 + (n - 0.5) * 2.6 * w;
       bild.data[i * 4 + 3] = Math.round(glatt(0, 1, g) * 255);
@@ -1562,7 +1312,6 @@ function zeichneFunken(ctx, b, h, art, seed) {
   for (let i = 0; i < spez.n; i++) {
     const x = z() * b, y = z() * h, r = spez.r[0] + z() * (spez.r[1] - spez.r[0]);
     const f = farben[Math.floor(z() * farben.length)], a = 0.6 + z() * 0.4;
-    // dunkler Hof: Ohne ihn verschwindet ein heller Funke auf einem hellen Bild
     kreis(x, y, r * 3.4, [[0, 'rgba(40,30,70,0.32)'], [1, 'rgba(40,30,70,0)']]);
     kreis(x, y, r * 2.6, [[0, 'rgba(' + f + ',' + a + ')'], [0.3, 'rgba(' + f + ',' + a * 0.5 + ')'], [1, 'rgba(' + f + ',0)']]);
     if (spez.stern) {
@@ -1578,9 +1327,7 @@ function zeichneFunken(ctx, b, h, art, seed) {
   }
 }
 
-/* Schnee: Flocken in drei Tiefen. Was nahe an der oberen oder unteren Kante liegt,
-   wird auf der Gegenseite noch einmal gezeichnet, damit die Textur beim Schieben
-   nahtlos wiederkehrt. */
+// Ränder auf der Gegenseite wiederholt, damit die Textur beim Schieben nahtlos bleibt.
 function zeichneSchnee(ctx, b, h, art, seed) {
   const z = zufall(seed);
   const spez = { fern: { n: 620, r: [1.0, 1.9], a: 0.75 }, mitte: { n: 260, r: [1.9, 3.4], a: 0.85 }, nah: { n: 55, r: [4.5, 8.5], a: 0.8 } }[art];
@@ -1599,7 +1346,6 @@ function zeichneSchnee(ctx, b, h, art, seed) {
   }
 }
 
-/* Ein Kirschbluetenblatt: eiformig, an der Spitze eingekerbt, mit Farbverlauf und Mittelrippe. */
 function zeichneBlatt(ctx, g, variante) {
   const farben = [['#fff6f8', '#ffc4d6'], ['#ffe4ec', '#ff9db9'], ['#ffd9e5', '#f58cae']][variante] || ['#fff6f8', '#ffc4d6'];
   ctx.clearRect(0, 0, g, g);
@@ -1620,7 +1366,6 @@ function zeichneBlatt(ctx, g, variante) {
   ctx.restore();
 }
 
-/* Ein Leuchtkaefer: kleiner heller Kern in einem warmen Hof, darunter ein schwacher dunkler Saum, damit er sich auch auf hellem Bild abhebt. */
 function zeichneLeuchtkaefer(ctx, g, variante) {
   const f = [['255,226,130', '255,190,64'], ['228,255,140', '170,230,86']][variante] || ['255,226,130', '255,190,64'];
   const kreis = (r, stops) => {
@@ -1634,7 +1379,6 @@ function zeichneLeuchtkaefer(ctx, g, variante) {
   kreis(g * 0.1, [[0, 'rgba(255,255,246,1)'], [0.6, 'rgba(' + f[0] + ',0.92)'], [1, 'rgba(' + f[0] + ',0)']]);
 }
 
-/* Ein Herz mit Farbverlauf, Glanzlicht oben links und einem schwachen dunklen Saum. */
 function zeichneHerz(ctx, g, variante) {
   const f = [['#ffc2d4', '#ff4f86'], ['#ffd9e3', '#ff7aa8'], ['#ffffff', '#ffb2d0']][variante] || ['#ffc2d4', '#ff4f86'];
   const s = g * 0.4;
@@ -1655,14 +1399,12 @@ function zeichneHerz(ctx, g, variante) {
   pfad(); ctx.fillStyle = grad; ctx.fill();
   ctx.shadowColor = 'transparent';
   ctx.lineWidth = g * 0.018; ctx.strokeStyle = 'rgba(255,255,255,0.55)'; pfad(); ctx.stroke();
-  // Glanzlicht auf dem linken Bogen
   const gl = ctx.createRadialGradient(-s * 0.5, -s * 0.52, 0, -s * 0.5, -s * 0.52, s * 0.42);
   gl.addColorStop(0, 'rgba(255,255,255,0.9)'); gl.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.save(); pfad(); ctx.clip(); ctx.fillStyle = gl; ctx.fillRect(-s * 1.2, -s * 1.2, s * 2.4, s * 2.4); ctx.restore();
   ctx.restore();
 }
 
-/* Der Streifen einer Sternschnuppe, Kopf rechts: ein spitz zulaufender Schweif, ein breiter weicher Schein darunter und ein heller Kopf. */
 function zeichneSternschnuppe(ctx, b, h) {
   const m = h / 2, kopf = b * 0.94;
   ctx.clearRect(0, 0, b, h);
@@ -1683,7 +1425,6 @@ function zeichneSternschnuppe(ctx, b, h) {
   ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(kopf, m, h * 0.075, 0, 6.2832); ctx.fill();
 }
 
-/* Ein Wassertropfen auf Glas an (x, y) mit Radius r und Streckung dehn (hoeher als breit): Schatten, fast klarer Koerper mit hellem Rand unten und dunklerem oben, Glanzlicht. Das Bild dahinter wird nicht verzerrt. */
 function zeichneWassertropfen(ctx, x, y, r, dehn = 1) {
   ctx.save(); ctx.translate(x, y); ctx.scale(1, dehn);
   const kreis = (cx, cy, rr, stops) => {
@@ -1693,7 +1434,6 @@ function zeichneWassertropfen(ctx, x, y, r, dehn = 1) {
   };
   kreis(r * 0.1, r * 0.34, r * 1.55, [[0.55, 'rgba(0,0,0,0.26)'], [1, 'rgba(0,0,0,0)']]);
   kreis(0, -r * 0.15, r, [[0, 'rgba(255,255,255,0.03)'], [0.65, 'rgba(255,255,255,0.08)'], [0.92, 'rgba(255,255,255,0.2)'], [1, 'rgba(255,255,255,0.3)']]);
-  // Licht, das der Tropfen unten sammelt
   ctx.save(); ctx.beginPath(); ctx.arc(0, 0, r, 0, 6.2832); ctx.clip();
   kreis(r * 0.05, r * 0.62, r * 0.75, [[0, 'rgba(255,255,255,0.42)'], [1, 'rgba(255,255,255,0)']]);
   ctx.restore();
@@ -1708,7 +1448,6 @@ function zeichneWassertropfen(ctx, x, y, r, dehn = 1) {
   ctx.restore();
 }
 
-/* Die Tropfen der Scheibe als Textur. Gezaehlt wird je Million Pixel, damit die Dichte bei jeder Texturgroesse gleich bleibt. */
 function zeichneRegen(ctx, b, h, art, seed) {
   const z = zufall(seed);
   const spez = { A: { dichte: 430, r: [1.3, 2.8], dehn: [1, 1.12] }, B: { dichte: 58, r: [3.6, 8.2], dehn: [1, 1.34] } }[art];
@@ -1718,15 +1457,8 @@ function zeichneRegen(ctx, b, h, art, seed) {
   }
 }
 
-/* PIXEL DISSOLVE -----------------------------------------------------------------
-   Die Maske des Uebergangs ist eine Bildfolge: PIXEL_BILDER Karten zu je PIXEL_B x PIXEL_H Texeln
-   untereinander. Bild 0 deckt ganz, das letzte ist leer. Das CSS springt in Schritten von Bild zu
-   Bild (steps), es wird also nur PIXEL_BILDER mal neu gemalt und nicht in jedem Takt. Weg ist weg:
-   Jede Stufe teilt nur Bloecke, die noch stehen. Erst fallen grosse Bloecke (4 Texel), dann mittlere
-   (2), am Ende einzelne Texel. */
 const PIXEL_B = 160, PIXEL_H = 90, PIXEL_BILDER = 28;
 
-/** Die Karten der Bildfolge (Uint8Array je Bild, 1 = das Texel steht noch). */
 function pixelFolge(seed = 17) {
   const z = zufall(seed), N = PIXEL_B * PIXEL_H, steht = new Uint8Array(N).fill(1), folge = [Uint8Array.from(steht)];
   const baueReihe = g => {
@@ -1755,18 +1487,12 @@ function zeichnePixelmaske(ctx, b, h) {
   ctx.putImageData(bild, 0, 0);
 }
 
-/** Seitenlaenge eines Texels in Pixeln: Die Karte deckt die Ebene wie cover, die Bloecke bleiben quadratisch. */
 const pixelTexel = (breite, hoehe) => Math.round(Math.max(breite / PIXEL_B, hoehe / PIXEL_H, 1) * 100) / 100;
 
-/* INK ----------------------------------------------------------------------------
-   Das neue Bild steht in sechs weichen, unregelmaessigen Flecken, die aus der Ebene wachsen: Jeder ist
-   eine Maske (tinteA bis C), deren Groesse das CSS ueber eine eingetragene Laengen-Variable laufen
-   laesst. Der Fleck wird um seine Mitte vergroessert, die Mitte liegt in Pixeln fest. */
 const TINTE_FLECKEN = 6;
 const TINTE_TEXTUREN = ['tinteA', 'tinteB', 'tinteC', 'tinteB', 'tinteC', 'tinteA'];
 const TINTE_VERZUG = [0, 0.06, 0.11, 0.17, 0.22, 0.28];
 
-/** Sechs Startorte als Bruchteile der Ebene: je eine Zelle eines 3x2-Gitters, darin zufaellig, in zufaelliger Reihenfolge (wer zuerst beginnt). */
 function tintenPlan(seed = 3) {
   const z = zufall(seed), l = [];
   for (let j = 0; j < 2; j++) for (let i = 0; i < 3; i++) l.push({ x: (i + 0.2 + z() * 0.6) / 3, y: (j + 0.2 + z() * 0.6) / 2 });
@@ -1774,9 +1500,6 @@ function tintenPlan(seed = 3) {
   return l;
 }
 
-/* Ein Tintenfleck: ein welliger Umriss, ein paar spitze Ausleger und einige Tropfen daneben, am Rand
-   weichgezeichnet, innen voll deckend. Der Umriss wird so begrenzt, dass der Fleck mindestens 0,3 der
-   Kantenlaenge um die Mitte deckt (daraus rechnet das CSS die Endgroesse) und nie ueber die Textur hinausragt. */
 function zeichneTinte(ctx, b, h, seed) {
   const z = zufall(seed), m = b / 2, zw = (lo, hi) => lo + z() * (hi - lo), ZWEI_PI = 6.2832;
   const wellen = Array.from({ length: 6 }, (_, i) => ({ k: i + 2, a: 0.1 / (1 + i * 0.5) * zw(0.6, 1.4), p: zw(0, ZWEI_PI) }));
@@ -1791,7 +1514,6 @@ function zeichneTinte(ctx, b, h, seed) {
   ctx.beginPath();
   for (let i = 0; i <= 360; i++) { const w = i / 360 * ZWEI_PI, r = rad(w); i ? ctx.lineTo(m + Math.cos(w) * r, m + Math.sin(w) * r) : ctx.moveTo(m + r, m); }
   ctx.closePath(); ctx.fill();
-  // Ausleger: schmale, leicht gebogene Spitzen, die bis kurz vor den Rand der Textur reichen
   const n = 4 + Math.floor(z() * 3);
   for (let i = 0; i < n; i++) {
     const w = (i + zw(0.1, 0.9)) / n * ZWEI_PI, br = zw(0.1, 0.17), r0 = rad(w) * 0.9, spitze = b * zw(0.43, 0.485), bog = zw(-0.35, 0.35);
@@ -1799,7 +1521,6 @@ function zeichneTinte(ctx, b, h, seed) {
     const [ax, ay] = pt(w - br, r0), [cx, cy] = pt(w + br, r0), [sx, sy] = pt(w + bog * 0.3, spitze), [kx, ky] = pt(w + bog * 0.5 - br * 0.4, (r0 + spitze) / 2), [lx, ly] = pt(w + bog * 0.5 + br * 0.4, (r0 + spitze) / 2);
     ctx.beginPath(); ctx.moveTo(ax, ay); ctx.quadraticCurveTo(kx, ky, sx, sy); ctx.quadraticCurveTo(lx, ly, cx, cy); ctx.closePath(); ctx.fill();
   }
-  // Tropfen, die sich vom Fleck gelost haben
   for (let i = 0, t = 5 + Math.floor(z() * 5); i < t; i++) {
     const w = zw(0, ZWEI_PI), r = Math.min(rad(w) * zw(1.04, 1.18), b * 0.46), tr = b * zw(0.012, 0.03);
     ctx.beginPath(); ctx.arc(m + Math.cos(w) * r, m + Math.sin(w) * r, tr, 0, ZWEI_PI); ctx.fill();
@@ -1807,11 +1528,6 @@ function zeichneTinte(ctx, b, h, seed) {
   ctx.filter = 'none';
 }
 
-/* SHATTER ------------------------------------------------------------------------
-   Das alte Bild springt von einem Einschlag aus in Scherben: Strahlen und Ringe um einen Punkt, jede Zelle
-   (im Kern Dreiecke) auf die Ebene zugeschnitten. Gegeben sind Breite und Hoehe der Ebene; geliefert wird je
-   Scherbe der Umriss in Pixeln der Ebene, sein Rahmen (x, y, w, h), der Drehpunkt (ox, oy) im Rahmen, Weg
-   (dx, dy) und Drehung (dr in Grad) sowie Beginn und Dauer als Bruchteile der Wechseldauer. */
 function schneidePolygon(pts, b, h) {
   let aus = pts;
   const kante = (innen, schnitt) => {
@@ -1850,7 +1566,6 @@ function scherbenPlan(b, h, seed = 9) {
     const pts = schneidePolygon(zelle, b, h);
     if (pts.length < 3 || polygonFlaeche(pts) < 40) continue;
     const sx = pts.reduce((s, p) => s + p[0], 0) / pts.length, sy = pts.reduce((s, p) => s + p[1], 0) / pts.length;
-    // Jede Kante ein Stueck nach aussen, damit benachbarte Scherben ueberlappen und keine Naht das neue Bild durchlaesst
     const gross = pts.map(p => { const d = Math.hypot(p[0] - sx, p[1] - sy) || 1; return [p[0] + (p[0] - sx) / d * 0.8, p[1] + (p[1] - sy) / d * 0.8]; });
     const x0 = Math.floor(Math.min(...gross.map(p => p[0]))), y0 = Math.floor(Math.min(...gross.map(p => p[1])));
     const x1 = Math.ceil(Math.max(...gross.map(p => p[0]))), y1 = Math.ceil(Math.max(...gross.map(p => p[1])));
@@ -1866,8 +1581,6 @@ function scherbenPlan(b, h, seed = 9) {
   return plan;
 }
 
-/* Was jede Textur braucht: Groesse und Zeichenfunktion. m ist das Mass des Fensters
-   (Breite begrenzt, Seitenverhaeltnis wie das Fenster), damit Funken und Flocken rund bleiben. */
 const TEXTUR_BAU = {
   rauchMaske: () => ({ b: 256, h: 768, zeichne: zeichneRauchmaske }),
   pixelMaske: () => ({ b: PIXEL_B, h: PIXEL_H * PIXEL_BILDER, zeichne: zeichnePixelmaske }),
@@ -1879,7 +1592,7 @@ const TEXTUR_BAU = {
   glitzerB: m => ({ b: m.b, h: m.h, zeichne: (c, b, h) => zeichneFunken(c, b, h, 'B', 23) }),
   glitzerC: m => ({ b: m.b, h: m.h, zeichne: (c, b, h) => zeichneFunken(c, b, h, 'C', 37) }),
   glitzerD: m => ({ b: m.b, h: m.h, zeichne: (c, b, h) => zeichneFunken(c, b, h, 'D', 51) }),
-  // Schnee ist 0,6 Fensterhoehen hoch und wird am Stueck verschoben (siehe CSS).
+  // 0,6 Fensterhöhen, passend zum CSS.
   schneeFern: m => ({ b: m.b, h: Math.round(m.h * 0.6), zeichne: (c, b, h) => zeichneSchnee(c, b, h, 'fern', 5) }),
   schneeMitte: m => ({ b: m.b, h: Math.round(m.h * 0.6), zeichne: (c, b, h) => zeichneSchnee(c, b, h, 'mitte', 6) }),
   schneeNah: m => ({ b: m.b, h: Math.round(m.h * 0.6), zeichne: (c, b, h) => zeichneSchnee(c, b, h, 'nah', 7) }),
@@ -1894,7 +1607,7 @@ const TEXTUR_BAU = {
   sternschnuppe: () => ({ b: 512, h: 32, zeichne: zeichneSternschnuppe }),
   regenA: m => ({ b: m.b, h: m.h, zeichne: (c, b, h) => zeichneRegen(c, b, h, 'A', 41) }),
   regenB: m => ({ b: m.b, h: m.h, zeichne: (c, b, h) => zeichneRegen(c, b, h, 'B', 43) }),
-  // Der Tropfen, der ablaeuft: Der Koerper fuellt die halbe Kantenlaenge, der Rest ist Schatten (die Flaeche im CSS ist doppelt so gross wie der Tropfen).
+  // Halbe Kantenlänge, weil die Fläche im CSS doppelt so groß wie der Tropfen ist.
   regenTropfen: () => ({ b: 96, h: 96, zeichne: c => zeichneWassertropfen(c, 48, 48, 24, 1) })
 };
 
@@ -1904,13 +1617,10 @@ function bereichWerte(settings, bereich) {
       : gruppe ? settings?.[gruppe]?.[schluessel] : settings?.[schluessel]);
 }
 
-/* Weicht ein Bereich von der Voreinstellung ab? Steuert den Zuruecksetzen-Knopf. */
 function bereichGeaendert(settings, bereich, standard) {
   return JSON.stringify(bereichWerte(settings, bereich)) !== JSON.stringify(bereichWerte(standard, bereich));
 }
 
-/* Die Einstellungen mit einem Bereich auf Voreinstellung; das Original bleibt
-   unveraendert. */
 function bereichZuruecksetzen(settings, bereich, standard) {
   const neu = { ...settings };
   for (const [gruppe, schluessel] of BEREICHE[bereich]) {
@@ -1918,7 +1628,6 @@ function bereichZuruecksetzen(settings, bereich, standard) {
     else if (gruppe) neu[gruppe] = { ...neu[gruppe], [schluessel]: standard[gruppe][schluessel] };
     else neu[schluessel] = standard[schluessel];
   }
-  // Stuende nach dem Reset dieselbe Taste doppelt, behaelt die zurueckgesetzte Taste ihren alten Wert.
   if (neu.photoKey && neu.photoKey === neu.privacyKey) {
     const k = bereich === 'photo' ? 'photoKey' : 'privacyKey';
     neu[k] = settings[k];
@@ -1926,16 +1635,8 @@ function bereichZuruecksetzen(settings, bereich, standard) {
   return neu;
 }
 
-/* PRIVACY UND TASTEN -------------------------------------------------------
-   Ob private Kategorien verborgen sind, entscheidet genau diese Funktion aus
-   den Einstellungen und dem Zustand des Streamer-Modus; jede Stelle, die ein
-   Bild zeigt oder auflistet, fragt sie (ueber privacy.sperre). Ist der
-   Streamer-Modus nicht lesbar, gilt bei eingeschaltetem automatischen Verbergen
-   verborgen (im Zweifel verbergen); "unsicher" sagt, dass dieser Grund der
-   einzige ist, damit der Nutzer erfaehrt, warum er nichts sieht. Der Schalter
-   wirkt immer. */
-/* Text unter dem Fortschrittsbalken einer Karte. Gerundet wird nach unten, damit nie eine
-   Schwelle angezeigt wird, die noch nicht erreicht ist. */
+// Im Zweifel verbergen: Ist der Streamer-Modus nicht lesbar, gilt bei automatischem Verbergen
+// "verborgen".
 function fortschrittText(k) {
   if (k.verdeckt) return 'Locked';
   if (k.ziel == null) return 'Complete';
@@ -1943,7 +1644,6 @@ function fortschrittText(k) {
   return f(k.wert, k.einheit) + ' / ' + f(k.ziel, k.einheit);
 }
 
-/** Leitet aus den Karten des Kerns ab, was die Trophaeenseite zeigt: Karten je Bereich in Katalogreihenfolge und die Summen. */
 function trophaeenAnsicht(karten) {
   const liste = Array.isArray(karten) ? karten : [];
   const gruppen = [];
@@ -1964,7 +1664,6 @@ function trophaeenAnsicht(karten) {
 const STUFEN_NAMEN = ['Bronze', 'Silver', 'Gold', 'Rainbow'];
 const TROPHAEEN_FILTER = [['all', 'All'], ['unlocked', 'Unlocked'], ['open', 'Open'], ['reward', 'With reward']];
 
-/** Reiter der Trophaeenseite: All, je Bereich einer in Katalogreihenfolge, Secret und Rewards; mit der Zahl der Karten darin. */
 function trophaeenReiter(karten) {
   const liste = Array.isArray(karten) ? karten : [];
   const bereiche = [...new Set(liste.map(k => k.bereich))];
@@ -1976,7 +1675,6 @@ function trophaeenReiter(karten) {
   ];
 }
 
-/** Was die Seite fuer Reiter, Filter und Suche zeigt. Die Suche geht nur ueber den Namen, den karten() fuer verdeckte geheime Karten bereits auf "Secret" setzt: Ihr Hinweis wird nie durchsucht. Unbekannte Reiter und Filter gelten als "all". */
 function trophaeenSeite(karten, { reiter = 'all', filter = 'all', suche = '' } = {}) {
   const liste = Array.isArray(karten) ? karten : [];
   const reiterListe = trophaeenReiter(liste);
@@ -1989,18 +1687,14 @@ function trophaeenSeite(karten, { reiter = 'all', filter = 'all', suche = '' } =
   return { reiter: reiterListe, aktiv, filter: aktivFilter, suche: nadel, gruppen: trophaeenAnsicht(gezeigt).gruppen, anzahl: gezeigt.length };
 }
 
-/** Text am Geschenk-Symbol einer Karte: welche Extras ihre Stufen freischalten. Leer, wenn sie keins hat oder noch verdeckt ist. */
 function lohnText(k) {
   const l = k && !k.verdeckt && Array.isArray(k.belohnungen) ? k.belohnungen : [];
   return l.length ? 'Unlocks ' + l.map(b => b.name + (k.einmalig ? '' : ' (' + STUFEN_NAMEN[b.stufe - 1] + ')')).join(', ') : '';
 }
 
-/** Der Name des gewaehlten Titels, wenn er unter den verfuegbaren steht; sonst null, dann zeigt niemand einen. */
 const gewaehlterTitel = (titel, gewaehlt) => (Array.isArray(titel) ? titel : []).find(t => t.id === gewaehlt)?.name ?? null;
 
-// Die neutralen Werte der Wahlfelder, die den Manager veraendern; fuer sie gibt es kein data-Attribut.
 const MANAGER_NEUTRAL = { frame: 'none', shine: 'none', scheme: 'default' };
-/** Die Extras, die im Manager gerade wirken: gewaehlt und vom Kern erlaubt (frei und gebaut). Alles andere ist undefined, damit kein data-Attribut entsteht und keine Regel greift. */
 function managerExtras(achievements, erlaubt) {
   const aus = {};
   for (const [k, neutral] of Object.entries(MANAGER_NEUTRAL)) {
@@ -2010,7 +1704,6 @@ function managerExtras(achievements, erlaubt) {
   return aus;
 }
 
-/** Kopf der Trophaeenseite aus karten(), level(), belohnungen(), titel() und dem gewaehlten Titel. Die Extras zaehlen ohne die von Anfang an freien. */
 function trophaeenKopf(karten, level, belohnungen, titel, gewaehlt) {
   const a = trophaeenAnsicht(karten), l = level || {}, punkte = l.punkte || 0, von = l.von || 0;
   const extras = (Array.isArray(belohnungen) ? belohnungen : []).filter(b => !b.startfrei);
@@ -2027,10 +1720,8 @@ const BELOHNUNGS_ARTEN = [
   ['popup', 'Pop-up styles'], ['scheme', 'Manager color schemes'], ['frame', 'Tile frames'], ['shine', 'Tile shine'], ['title', 'Titles'],
   ['atmosphere', 'Atmospheres'], ['transition', 'Transitions'], ['ambient', 'Ambient effects'], ['ember', 'Ember and smoke']
 ];
-/** Der Hinweis zu einem Extra, das sich nicht waehlen laesst: die Bedingung, bei freien aber noch nicht gebauten "Coming soon". */
 const extraHinweis = b => b.status === 'free' ? '' : b.status === 'soon' ? 'Coming soon' : b.bedingung;
 
-/** Die Rewards-Liste: alle Extras nach Art, mit Status, Bedingung und der Angabe, ob sie gewaehlt und anwendbar sind. Titel erscheinen einzeln, sobald es welche gibt. */
 function belohnungsGruppen(belohnungen, titel, settings) {
   const liste = Array.isArray(belohnungen) ? belohnungen : [];
   const gewaehlt = b => !!b.feld && settings?.[b.feld[0]]?.[b.feld[1]] === b.wert;
@@ -2047,19 +1738,16 @@ function belohnungsGruppen(belohnungen, titel, settings) {
   }).filter(g => g.eintraege.length);
 }
 
-/** Die Extras einer Art, die in der Auswahl gesperrt oder noch nicht gebaut stehen, ohne die, die es als Eintrag schon gibt (namen). Mit schluessel nur die, die in dieser Einstellung gewaehlt werden. */
 function gesperrteExtras(belohnungen, art, namen, schluessel) {
   return (Array.isArray(belohnungen) ? belohnungen : []).filter(b => b.art === art && b.feld && (!schluessel || b.feld[1] === schluessel) && b.status !== 'free' && !(namen || []).includes(b.wert))
     .map(b => ({ id: b.id, wert: b.wert, name: b.name, status: b.status, hinweis: extraHinweis(b) }));
 }
 
-/** Die Eintraege einer Typliste (Name und Beschriftung), die sich waehlen lassen: ohne die Extras, die gesperrt oder noch nicht gebaut sind. Die stehen ausgegraut daneben (gesperrteExtras). */
 function waehlbareArten(typen, belohnungen, art) {
   const zu = new Set((Array.isArray(belohnungen) ? belohnungen : []).filter(b => b.art === art && b.feld && b.status !== 'free').map(b => b.wert));
   return Object.entries(typen).filter(([name]) => !zu.has(name));
 }
 
-/** Die freien und gebauten Extras einer Art, die in der Auswahl noch keinen eigenen Eintrag haben (namen): Sie werden dort zu waehlbaren Knoepfen. */
 function freieExtras(belohnungen, art, namen, schluessel) {
   return (Array.isArray(belohnungen) ? belohnungen : []).filter(b => b.art === art && b.feld && (!schluessel || b.feld[1] === schluessel) && b.status === 'free' && b.wert != null && !(namen || []).includes(b.wert))
     .map(b => ({ id: b.id, wert: b.wert, name: b.name }));
@@ -2082,9 +1770,6 @@ function mitPrivaterKategorie(settings, kategorie, privat) {
   return { ...settings, privateCategories: privat ? [...ohne, kategorie] : ohne };
 }
 
-/* Die Einstellungen, wie der Manager sie anzeigt: Im verborgenen Zustand
-   ohne private Kategorien, auch nicht in Auswahl und Diashow-Filter. Nur die
-   Anzeige; gespeichert wird immer der echte Stand. */
 function anzeigeEinstellungen(settings, verborgen) {
   if (!verborgen) return settings;
   const privat = k => istPrivateKategorie(settings, k);
@@ -2097,9 +1782,6 @@ function anzeigeEinstellungen(settings, verborgen) {
   };
 }
 
-/* Gespeicherte Werte der Privacy- und Tasten-Einstellungen auf einen gueltigen
-   Stand bringen (alte Staende haben sie nicht, Hand-Edits koennen sie
-   verderben). Ungueltige oder doppelte Tasten fallen auf die Voreinstellung. */
 function bereinigeDatenschutz(s) {
   const liste = Array.isArray(s.privateCategories) ? [...new Set(s.privateCategories.filter(c => typeof c === 'string' && c))] : [];
   let foto = typeof s.photoKey === 'string' ? s.photoKey : TASTEN_STANDARD.photoKey;
@@ -2110,8 +1792,6 @@ function bereinigeDatenschutz(s) {
   return { ...s, privateCategories: liste, privacyHidden: !!s.privacyHidden, privacyAuto: s.privacyAuto !== false, photoKey: foto, privacyKey: privat };
 }
 
-/* Was der Manager an Bildern zeigt, und was ein Export mitnimmt: Der Export
-   kennt kein Verbergen, nur die Auswahl einer Kategorie. */
 function sichtbareBilder(images, settings, verborgen) {
   return verborgen ? images.filter(i => !istPrivateKategorie(settings, i.category)) : images;
 }
@@ -2119,11 +1799,6 @@ function waehleExportBilder(images, kategorie) {
   return kategorie ? images.filter(i => (i.category || FALLBACK_CATEGORY) === kategorie) : images;
 }
 
-/* Die Einstellungen nach dem Loeschen einer Kategorie. Mit der Kategorie
-   verschwindet ihre Markierung, sonst waere ein spaeter gleichnamig angelegter
-   Ordner schon privat. Auswahl und Diashow-Filter verlieren sie ebenfalls,
-   sonst bliebe ein geloeschter Filter haengen und die Diashow haette keine
-   passenden Bilder, ohne dass man den Grund saehe. */
 function kategorieEntfernt(prev, kategorie) {
   return {
     ...prev,
@@ -2134,9 +1809,7 @@ function kategorieEntfernt(prev, kategorie) {
   };
 }
 
-/* Texte des Wiederherstellens. Solange verborgen ist, steht keine Gesamtzahl da, weder
-   an der Sicherung noch in der Rueckfrage: Sie enthielte die privaten Bilder. Dass die
-   ganze Sammlung ersetzt wird, sagt die Rueckfrage immer. */
+// Solange verborgen ist, keine Gesamtzahl zeigen, sie enthielte die privaten Bilder.
 function standBeschriftung(wann, anzahl, verborgen) {
   return verborgen ? wann : wann + ' (' + anzahl + ' image' + (anzahl === 1 ? '' : 's') + ')';
 }
@@ -2151,9 +1824,7 @@ const TASTEN_STANDARD = { photoKey: 'F8', privacyKey: 'F9' };
 const TASTEN_MODIFIKATOREN = ['Ctrl', 'Alt', 'Shift', 'Meta'];
 const TASTEN_RESERVIERT = new Set(['KeyC', 'KeyV', 'KeyX', 'KeyA', 'KeyZ', 'KeyY'].flatMap(c => ['Ctrl+' + c, 'Meta+' + c]));
 
-/* Die Taste eines Ereignisses als Text wie "Ctrl+Shift+KeyP". Gematcht wird
-   ueber code, nicht ueber key: So haengt die Belegung nicht vom Tastaturlayout
-   ab. Null fuer eine reine Modifikatortaste. */
+// code statt key, damit die Belegung nicht vom Tastaturlayout abhängt.
 function tastenKombi(e) {
   if (!e || !e.code || e.code === 'Unidentified') return null;
   if (['Control', 'Shift', 'Alt', 'Meta', 'AltGraph', 'OS'].includes(e.key)) return null;
@@ -2168,12 +1839,8 @@ function tastenKombi(e) {
 
 const istFunktionstaste = code => /^F([1-9]|1\d|2[0-4])$/.test(code || '');
 
-/* Darf diese Belegung gelten? Eine Taste, die beim Tippen vorkommt, wuerde das
-   Tippen stoeren; deshalb nur Funktionstasten oder Kombinationen mit Ctrl,
-   Alt oder Meta (Shift allein taugt nicht, Ctrl mit Alt ist AltGr und tippt auf
-   vielen Layouts Zeichen). Unter macOS tippt auch Alt (Option) allein Zeichen,
-   unter Windows und Linux nicht. Was hier gilt, stoert das Tippen nirgends und
-   wirkt deshalb auch im Textfeld. Leer heisst abgeschaltet. */
+// Nur Tasten, die beim Tippen nicht vorkommen; Ctrl mit Alt ist AltGr, unter macOS tippt auch Alt
+// allein Zeichen.
 const istMacOS = () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(String(navigator.platform || navigator.userAgent || ''));
 function pruefeTaste(kombi, andere, mac = istMacOS()) {
   if (kombi === '' || kombi == null) return { ok: true };
@@ -2195,51 +1862,25 @@ function tastenText(kombi) {
   return String(kombi).split('+').map(t => t.replace(/^Key([A-Z])$/, '$1').replace(/^Digit(\d)$/, '$1')).join('+');
 }
 
-/* Name der Auffang-Kategorie. Sie nimmt Bilder ohne eigene Zuordnung auf und
-   laesst sich nicht loeschen - beim Loeschen anderer Kategorien landen deren
-   Bilder hier, statt verwaist zu werden. */
 const FALLBACK_CATEGORY = 'Uncategorized';
 
-/* Grenzen des ZIP-Imports gegen Dekompressionsbomben: Die Groessenangaben im
-   Zentralverzeichnis stammen aus der Datei selbst, deshalb wird zusaetzlich
-   beim Entpacken gezaehlt. */
+// Gegen Dekompressionsbomben: Die Größen im Zentralverzeichnis können lügen, deshalb wird beim
+// Entpacken mitgezählt.
 const ZIP_MAX_ENTRY_BYTES = 100 * 1024 * 1024;
 const ZIP_MAX_TOTAL_BYTES = 4 * 1024 * 1024 * 1024;
 
-/* Grenzen des Schreibers beim Export: Groessen, Positionen (32 Bit) und die
-   Anzahl der Eintraege (16 Bit) reichen ohne ZIP64 nur bis hierher. Der Puffer
-   deckt Datei- und Verzeichniskopf samt Namen je Eintrag ab. */
 const ZIP_MAX_BYTES = 0xFFFFFFFF;
 const ZIP_MAX_EINTRAEGE = 0xFFFF;
 const ZIP_EINTRAG_PUFFER = 512;
 
-/* Datentyp, mit dem eine Kachel beim Umsortieren ihre id mitgibt. Ein eigener
-   Typ, damit weder Text noch Dateien von aussen als Umsortieren gelten. */
 const KACHEL_ZIEHEN = 'application/x-dynamicbackgrounds-image-id';
 
-/* Bis Version 3.4.3 hiess sie 'Standard'. Der Name steht an jedem Bild in der
-   Datenbank, ein blosses Umbenennen wuerde also eine zweite, leere Kategorie
-   erzeugen und die vorhandenen Bilder verwaist zuruecklassen. */
+// Bis 3.4.3 hieß die Auffang-Kategorie so, der Name steht an jedem Bild in der Datenbank.
 const LEGACY_FALLBACK_CATEGORY = 'Standard';
 
 
-/* Naechste freie id fuer ein neues Bild.
-
-   Die id ist der Schluessel des Bildes (keyPath der IndexedDB) und aendert sich
-   danach nie mehr: Weder Loeschen noch Umsortieren nummeriert um. Die
-   Reihenfolge steht im eigenen Feld `order`. Grund: Wer ein Bild ueber seine
-   id merkt (ausgewaehltes Bild, Vorladen, gemerkte Auswahl, Zaehler fuer
-   spaetere Erfolge), muss nach jeder Aenderung dasselbe Bild meinen. Mit
-   Neunummerieren zeigte eine gemerkte id danach auf ein anderes Bild, und
-   jedes Umnummerieren war ein Schreibvorgang auf der ganzen Sammlung.
-
-   Bewusst die HOECHSTE vorhandene id plus eins, nicht die ANZAHL plus eins:
-   Nach dem Loeschen eines Bildes ist die Anzahl kleiner als die hoechste id,
-   die vergebene id existierte schon, und der put haette den vorhandenen
-   Datensatz ueberschrieben. Ein Bild waere still verschwunden.
-
-   Eine id kehrt nur zurueck, wenn das Bild mit der hoechsten id geloescht war;
-   dann gibt es kein Bild mehr, das sie traegt. */
+// Höchste id plus eins, nicht Anzahl plus eins: Sonst überschreibt der put ein vorhandenes Bild;
+// ids werden nie umnummeriert.
 function naechsteId(liste) {
   let hoechste = 0;
   for (const e of liste || []) {
@@ -2249,8 +1890,6 @@ function naechsteId(liste) {
   return hoechste + 1;
 }
 
-/* Platz in der Reihenfolge: Eintraege ohne `order` (noch nicht migriert)
-   zaehlen mit ihrer id, die bis zur Migration die Reihenfolge war. */
 function reihenfolgeVon(e) {
   return Number.isFinite(e?.order) ? e.order : (e?.id ?? 0);
 }
@@ -2261,7 +1900,6 @@ function naechsteReihenfolge(liste) {
   return hoechste + 1;
 }
 
-/* Alphabetisch, nur die Rueckfall-Kategorie steht immer am Ende. */
 function vergleicheKategorien(a, b) {
   if (a === b) return 0;
   if (a === FALLBACK_CATEGORY) return 1;
@@ -2276,27 +1914,14 @@ function vergleicheNachKategorie(a, b) {
   return k !== 0 ? k : (reihenfolgeVon(a) - reihenfolgeVon(b) || (a.id ?? 0) - (b.id ?? 0));
 }
 
-/* Reihenfolge der Diashow, wenn Shuffle AUS ist: Kategorien alphabetisch,
-   innerhalb einer Kategorie nach `order`, also so, wie die Bilder im Raster
-   stehen. Derselbe Vergleich wie bei allCategories im Manager, damit Anzeige
-   und Ablauf uebereinstimmen. */
-
-/* Kategorien, auf die die Diashow eingeschraenkt ist; leer heisst alle. Liest
-   auch den alten Einzelwert categoryFilter. */
 function diashowKategorien(slideshow) {
   const f = slideshow?.categoryFilters;
   if (Array.isArray(f) && f.length) return f;
   return slideshow?.categoryFilter ? [slideshow.categoryFilter] : [];
 }
 
-/* Die Bilder, aus denen die Diashow waehlt, in ihrer Reihenfolge. Es gibt
-   mehrere Wege, die das Bild weiterschalten (Takt der Diashow, Knopf "Next
-   background", Zaehler im Kopf), und alle fragen hier: Mit je einer eigenen
-   Auswahl wich ein Weg vom anderen ab. Gibt es keine Favoriten, zaehlen alle
-   Bilder. */
 function diashowBilder(images, slideshow, gesperrt) {
   let pool = images || [];
-  // Gesperrte (verborgene private) Bilder fallen zuerst weg: Favoriten und Kategorienfilter wirken nur auf den Rest.
   if (gesperrt) pool = pool.filter(i => !gesperrt(i.category || FALLBACK_CATEGORY));
   if (slideshow?.favoritesOnly) {
     const favs = pool.filter(i => i.favorite);
@@ -2307,32 +1932,20 @@ function diashowBilder(images, slideshow, gesperrt) {
   return pool.slice().sort(vergleicheNachKategorie);
 }
 
-/* Das naechste Bild aus der sortierten Auswahl. Der Index des laufenden Bildes
-   gilt fuer genau diese Liste; ist es nicht darin (andere Kategorie), faengt
-   die Folge vorn an. Bei zwei oder weniger Bildern waere Zufall nur ein
-   Hin und Her, dort laeuft es der Reihe nach. */
 function waehleNaechstes(pool, shuffle, zufall = Math.random) {
-  if (!pool.length) return null;
-  let aktuell = -1;
-  pool.forEach((b, i) => { if (b.selected) aktuell = i; });
-  if (shuffle && pool.length > 2) {
-    let x, versuche = 0;
-    do x = Math.floor(zufall() * pool.length);
-    while (x === aktuell && versuche++ < 25);
-    return pool[x];
-  }
-  return pool[(aktuell + 1) % pool.length];
+  if (pool.length === 0) return null;
+  const current = pool.findIndex((bild) => bild.selected);
+  if (!shuffle) return pool[(current + 1) % pool.length];
+  if (current < 0) return pool[Math.floor(zufall() * pool.length)];
+  if (pool.length === 1) return pool[0];
+  const pick = Math.floor(zufall() * (pool.length - 1));
+  return pool[pick < current ? pick : pick + 1];
 }
 
-/* Schreibseite dazu: Die Einstellungen halten die Auswahl als Liste und, fuer
-   Staende vor der Mehrfachauswahl, zusaetzlich als Einzelwert. */
 function mitKategorienFilter(slideshow, kategorien) {
   return { ...slideshow, categoryFilters: kategorien, categoryFilter: kategorien.length === 1 ? kategorien[0] : null };
 }
 
-/* Dekodiert Bilder vorab, damit sie beim Zeigen sofort da sind. In kleinen
-   Stapeln im Leerlauf, sonst gaebe es Spitzen bei Rechenzeit und Speicher.
-   Gemerkt wird, was fertig ist. Gibt die Funktion zum Abbrechen zurueck. */
 function ladeVor(liste, gemerkt) {
   let abgebrochen = false, idx = 0;
   const einplanen = fn => ('requestIdleCallback' in window ? requestIdleCallback(fn, { timeout: 500 }) : setTimeout(fn, 50));
@@ -2347,7 +1960,7 @@ function ladeVor(liste, gemerkt) {
         img.src = it.src;
         if (img.decode) img.decode().then(fertig, fertig);
         else img.onload = fertig;
-      } catch (e) { /* ein Bild darf das Vorladen der anderen nicht stoppen */ }
+      } catch (e) { }
     }
     if (idx < liste.length) einplanen(lauf);
   };
@@ -2355,28 +1968,34 @@ function ladeVor(liste, gemerkt) {
   return () => { abgebrochen = true; };
 }
 
-/* Obergrenze eines Zahlenfelds schon beim Tippen: Was darueber liegt, wird
-   sofort auf die Grenze gesetzt. Leeres und Unfertiges bleibt stehen, damit
-   sich weitertippen laesst. */
-function begrenzeEingabe(text, max) {
-  if (max == null) return text;
-  const n = Number(text);
-  return text !== '' && Number.isFinite(n) && n > max ? String(max) : text;
-}
-
-/* Dateiname beim Export: Originalname des Bildes, die Endung nach dem
-   tatsaechlichen Bildtyp. Das gespeicherte Bild ist nach dem Optimieren meist
-   WebP, der Originalname endet aber noch auf .png oder .jpg. */
-const BILD_NAMENSENDUNG = /\.(png|jpe?g|jpe|jfif|exif|bmp|dib|rle|gif|avif|webp|svg|ico|heic)$/i;
+const IMAGE_FORMATS = [
+  { mime: 'image/avif', label: 'AVIF', extensions: ['avif'] },
+  { mime: 'image/bmp', label: 'BMP', extensions: ['bmp', 'dib', 'rle'] },
+  { mime: 'image/gif', label: 'GIF', extensions: ['gif'] },
+  { mime: 'image/jpeg', label: 'JPEG', extensions: ['jpg', 'jpeg', 'jpe', 'jif', 'jfif', 'exif', 'pjpeg', 'pjp'] },
+  { mime: 'image/png', label: 'PNG', extensions: ['png'] },
+  { mime: 'image/svg+xml', label: 'SVG', extensions: ['svg'] },
+  { mime: 'image/webp', label: 'WebP', extensions: ['webp'] },
+  { mime: 'image/x-icon', label: 'ICO', extensions: ['ico'] },
+];
+const EXTENSIONS = IMAGE_FORMATS.flatMap((format) => format.extensions);
+const SUPPORTED_NAME = new RegExp(`\\.(?:${EXTENSIONS.join('|')})$`, 'i');
+// HEIC wird nicht angezeigt, gespeicherte Namen sollen die Endung aber nicht doppelt bekommen.
+const STRIPPABLE_EXTENSION = new RegExp(`\\.(?:${[...EXTENSIONS, 'heic'].join('|')})$`, 'i');
+const UPLOAD_FILTERS = [
+  { name: 'All supported images', extensions: [...EXTENSIONS] },
+  ...IMAGE_FORMATS.map(({ label, extensions }) => ({ name: `${label} images`, extensions: [...extensions] })),
+];
+const isSupportedImageName = (name) => SUPPORTED_NAME.test(name);
+const stripImageExtension = (name) => name.replace(STRIPPABLE_EXTENSION, '');
+const formatName = (mime) => IMAGE_FORMATS.find((format) => format.mime === mime)?.label ?? '';
 function exportDateiname(item, endung) {
   const roh = String(item?.origName || item?.image?.name || item?.name || '');
-  const stamm = roh.replace(/[\\/]/g, '_').replace(BILD_NAMENSENDUNG, '').replace(/[:*?"<>|\x00-\x1f]/g, '_').trim();
-  return (stamm || 'background_' + item?.id) + '.' + endung;
+  const stamm = stripImageExtension(roh.replace(/[\\/]/g, '_')).replace(/[:*?"<>|\x00-\x1f]/g, '_').trim().slice(0, 200).trim();
+  const name = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(stamm) ? '_' + stamm : stamm;
+  return (name || 'background_' + item?.id) + '.' + endung;
 }
 
-/* Macht einen Namen im ZIP eindeutig, indem vor der Endung (2), (3) ... steht.
-   Gross- und Kleinschreibung zaehlt nicht, weil Windows beim Entpacken sonst
-   trotzdem ueberschreibt. Traegt den Namen in `benutzt` ein. */
 function eindeutigerName(name, benutzt) {
   const schluessel = n => n.toLowerCase();
   let ergebnis = name;
@@ -2392,11 +2011,6 @@ function eindeutigerName(name, benutzt) {
   return ergebnis;
 }
 
-/* ---- Reine Logik des Speicherns und Sicherns ----
-   Ohne Zugriff auf Discord, damit sie sich mit Testdaten pruefen laesst. */
-
-/* Was in die Datenbank gehoert: alles ausser den fluechtigen Feldern. Objekt-
-   URLs (src und alles mit Unterstrich) gelten nur fuer die laufende Sitzung. */
 function fuerDatenbank(item) {
   const out = {};
   for (const k of Object.keys(item)) {
@@ -2406,18 +2020,14 @@ function fuerDatenbank(item) {
   return out;
 }
 
-/* Blobs gelten als gleich, wenn es dasselbe Objekt ist: Aenderungen an den
-   Bilddaten entstehen nur durch ein neues Blob. */
 function gleicheFelder(a, b) {
   const ka = Object.keys(a);
   if (ka.length !== Object.keys(b).length) return false;
   return ka.every(k => a[k] === b[k]);
 }
 
-/* Differenz zwischen der Liste im Speicher und dem, was in der Datenbank liegt.
-   Geschrieben wird, was neu oder geaendert ist; geloescht wird nur, was der
-   Nutzer ausdruecklich geloescht hat (`geloescht`). Eine Liste, in der ein
-   Bild fehlt, loescht nichts. */
+// Gelöscht wird nur, was ausdrücklich als gelöscht gemerkt ist, ein in der Liste fehlendes Bild
+// bleibt.
 function planeSchreiben(liste, basis, geloescht) {
   const puts = [];
   for (const item of liste || []) {
@@ -2429,22 +2039,11 @@ function planeSchreiben(liste, basis, geloescht) {
   return { puts, loeschIds: [...geloescht] };
 }
 
-/* Felder, deren Aenderung die Sicherung betrifft. Auswahl, Vorschau und Masse
-   gehoeren nicht dazu: Ein Diashow-Wechsel soll nichts sichern. */
 const SICHERUNGS_FELDER = ['image', 'category', 'favorite', 'order', 'origName'];
 function betrifftSicherung(puts, loeschIds) {
   return loeschIds.length > 0 || puts.some(p => !p.alt || SICHERUNGS_FELDER.some(k => p.alt[k] !== p.abbild[k]));
 }
 
-/* Einmalige Umstellungen an den Datensaetzen. Es wird nichts entfernt, nur
-   geaendert; geschrieben wird in einer Transaktion, ein Abbruch laesst also den
-   alten Stand stehen.
-
-   order: Datensaetze ohne Feld bekommen ihre bisherige Reihenfolge, die bis
-   dahin in der id stand.
-   standard: Die Auffang-Kategorie hiess bis 3.4.3 'Standard'. Das laeuft nur
-   einmal (Merker in BdApi.Data), danach ist 'Standard' eine Kategorie des
-   Nutzers. */
 function migriereSammlung(records, { standard = false } = {}) {
   const geaendert = new Set();
   const ohne = records.filter(r => !Number.isFinite(r.order)).sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
@@ -2471,17 +2070,10 @@ function endungFuer(mime) {
 }
 const bildDateiName = e => e.hash + '.' + e.ext;
 
-/* Plan fuer einen neuen Stand der Sicherung.
-   staende: vorhandene Staende, aelteste zuerst; neuerStand kommt dazu.
-   Gibt zurueck, welche Bilddateien zu schreiben sind (nur fehlende), welche
-   Staende wegfallen (ueber `max` hinaus der aelteste) und welche Bilddateien
-   danach kein Stand mehr braucht. */
 function planeSicherung({ neuerStand, staende, vorhandeneBilder, max }) {
   const alle = [...staende, neuerStand];
-  /* Hat der neue Stand weniger als die Haelfte der Bilder des groessten
-     vorhandenen, ist wohl Sammlung verloren gegangen. Dann bleibt der
-     groesste erhalten und der aelteste der uebrigen faellt weg; sonst der
-     aelteste ueberhaupt. Bei gleich vielen Bildern gilt der neuere als groesster. */
+  // Hat der neue Stand weniger als die Hälfte der Bilder, ging wohl etwas verloren, dann bleibt der
+  // größte Stand erhalten.
   const groesster = staende.reduce((g, s) => !g || s.images.length >= g.images.length ? s : g, null);
   const geschuetzt = groesster && neuerStand.images.length * 2 < groesster.images.length ? groesster : null;
   const loescheStaende = staende.filter(s => s !== geschuetzt).slice(0, Math.max(0, alle.length - max)).map(s => s.datei);
@@ -2493,8 +2085,6 @@ function planeSicherung({ neuerStand, staende, vorhandeneBilder, max }) {
   return { behalten: behalten.map(s => s.datei), loescheStaende, schreibeBilder, loescheBilder };
 }
 
-/* Passt der Stand zur Sammlung? Bilder werden nach Platz verglichen, die
-   Kategorienliste ohne Ruecksicht auf ihre Reihenfolge. */
 function standPasst(stand, eintraege, kategorien) {
   if (!stand || !Array.isArray(stand.images) || stand.images.length !== eintraege.length) return false;
   if ([...(stand.categories || [])].sort().join('\n') !== [...kategorien].sort().join('\n')) return false;
@@ -2504,7 +2094,6 @@ function standPasst(stand, eintraege, kategorien) {
   });
 }
 
-/* Ordnet einen Fehler beim Speichern einer Ursache zu und liefert die Meldung. */
 function beschreibeSpeicherfehler(err) {
   const name = err?.name || '';
   const text = String(err?.message || err || 'unknown error');
@@ -2519,11 +2108,8 @@ function beschreibeSpeicherfehler(err) {
   return { art: 'sonst', text: 'Could not save the images: ' + text };
 }
 
-/* Alte gespeicherte Werte auf die neue Aufteilung umbiegen. */
 const legacyTransitionMap = {
-  /* rotateY auf einer vollflaechigen Ebene laeuft in Electron unrund - der
-     Browser muss dafuer jedes Bild neu rastern. Ersatzlos gestrichen,
-     gespeicherte Werte landen auf "Drehen". */
+  // rotateY auf einer vollflächigen Ebene läuft in Electron unrund.
   flip:     { type: 'spin' },
   svgwipe:  { type: 'wipe' },
   cube:     { type: 'spin' },
@@ -2556,50 +2142,70 @@ module.exports = meta => {
   const defaultSettings = {
     enableDrop: false,
     ember: bereinigeGlut(),
-    // Auswahl der Extras: popupStyle, scheme, frame, shine, title; neutral ist der Standard, gesperrte Werte nimmt der Kern zurueck.
-    achievements: { enabled: true, popups: true, popupStyle: 'default', scheme: 'default', frame: 'none', shine: 'none', title: 'none' },
-    transition: { enabled: true, duration: 1000, type: 'fade', ambient: 'none', ambientSpeed: 100, atmosphere: 'none', atmosphereStrength: ATMOSPHERE_GRENZEN.strength.standard, atmosphereSpeed: ATMOSPHERE_GRENZEN.speed.standard },
-    slideshow: { enabled: false, interval: 10000, shuffle: true, favoritesOnly: false, categoryFilter: null, categoryFilters: [] },
-    // Standard AUS: das Plugin bringt seine eigene Hintergrund-Ebene mit (siehe
-    // viewTransition.create). overwriteCSS ist nur ein Kompatibilitaets-Feature fuer
-    // fremde Themes, die ihren Hintergrund ueber eine eigene CSS-Variable setzen.
+    achievements: {
+      enabled: true,
+      popups: true,
+      popupStyle: 'default',
+      scheme: 'default',
+      frame: 'none',
+      shine: 'none',
+      title: 'none'
+    },
+    transition: {
+      enabled: true,
+      duration: 1000,
+      type: 'fade',
+      ambient: 'none',
+      ambientSpeed: 100,
+      atmosphere: 'none',
+      atmosphereStrength: ATMOSPHERE_GRENZEN.strength.standard,
+      atmosphereSpeed: ATMOSPHERE_GRENZEN.speed.standard
+    },
+    slideshow: {
+      enabled: false,
+      interval: 10000,
+      shuffle: true,
+      favoritesOnly: false,
+      categoryFilter: null,
+      categoryFilters: []
+    },
+    // Nur für fremde Themes mit eigener Hintergrundvariable.
     overwriteCSS: false,
     adjustment: {
       xPosition: 0,
       yPosition: 0,
-      /* Nicht 0: Seit die Flaechen immer durchsichtig sind, liegt der Text
-         direkt auf dem Bild. Ohne Abdunklung ist er auf hellen Motiven kaum zu
-         lesen, und der erste Eindruck nach dem Einschalten waere "unbrauchbar".
-         0.3 ist dunkel genug zum Lesen und hell genug, dass das Motiv wirkt. */
       dimming: 0.3,
       blur: 0,
       grayscale: 0,
       saturate: 100,
       contrast: 100,
-      // Staerke der Mausfolge in Prozent; 0 ist aus
       parallax: 0
     },
-    // Atmosphaere steht ohne Fokus still (Fenster versteckt: immer)
-    // Aus: Discord steht oft sichtbar daneben, und eine Atmosphaere, die dann stillsteht, wirkt kaputt.
     atmospherePause: false,
     addContextMenu: true,
-    // Bewegung der Kategoriestapel beim Ueberfahren: ein Schluessel aus hoverEffects oder HOVER_RANDOM
     hoverEffect: HOVER_STANDARD,
     categories: [FALLBACK_CATEGORY],
     selectedCategory: null,
-    // Privacy Switch: Kategorien, die verborgen werden koennen; privacyHidden ist der Schalter, privacyAuto das Verbergen im Streamer-Modus
     privateCategories: [],
     privacyHidden: false,
     privacyAuto: true,
-    // Tasten (siehe tastenKombi); leer schaltet die Taste ab
     photoKey: TASTEN_STANDARD.photoKey,
     privacyKey: TASTEN_STANDARD.privacyKey
+  };
+
+  function mergeSettings(stored) {
+    const asObject = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    const defaults = structuredClone(defaultSettings);
+    const saved = asObject(stored);
+    const merged = { ...defaults, ...saved };
+    for (const group of ['transition', 'slideshow', 'adjustment', 'achievements']) {
+      merged[group] = { ...defaults[group], ...asObject(saved[group]) };
+    }
+    return merged;
   }
 
-  /** @type { {settings: typeof defaultSettings, [key: string]: unknown} } */
-  const constants = {};
+  const runtime = {};
 
-  // ObjectURL helpers to centralize create/revoke and avoid leaks
   function ensureObjectURL(item) {
     try {
       if (!item) return null;
@@ -2608,11 +2214,10 @@ module.exports = meta => {
       if (item.image) {
         const url = URL.createObjectURL(item.image);
         item._bgObjectURL = url;
-        // also mirror to src for older codepaths
         item.src = url;
         return url;
       }
-    } catch (e) { /* ignore */ }
+    } catch (e) { }
     return null;
   }
 
@@ -2646,15 +2251,11 @@ module.exports = meta => {
         target._thumbObjectURL = null;
       }
       if (target.src && (!target.image || target.src !== target.image)) target.src = null;
-    } catch (e) { /* ignore */ }
+    } catch (e) { }
   }
 
-  /* Der Zwischenspeicher der Diashow ist eine Kopie der Sammlung vom letzten
-     Speichern. Direkt nach dem Oeffnen des Managers stammt er noch vom
-     Schliessen und hat fuer nicht gewaehlte Bilder kein src, der Manager gilt
-     aber schon als offen und die Diashow erzeugt dann keine Quelle. Der Takt
-     holt sie hier nach; die URL gehoert der Diashow (_slideURL) und wird beim
-     naechsten Wechsel wieder freigegeben. */
+  // Direkt nach dem Öffnen des Managers hat der Zwischenspeicher für nicht gewählte Bilder noch kein
+  // src.
   function ensureSlideSrc(item) {
     if (!item.src && item.image) {
       item._slideURL = URL.createObjectURL(item.image);
@@ -2669,21 +2270,7 @@ module.exports = meta => {
     item._slideURL = null;
   }
 
-  /* VORSCHAUBILDER ---------------------------------------------------------
-
-     Das Raster zeigt Bilder auf rund 240px Breite, gespeichert sind sie aber in
-     voller Aufloesung. Entscheidend ist dabei nicht die Dateigroesse, sondern
-     die Pixelzahl: Dekodiert kostet ein Bild Breite * Hoehe * 4 Bytes, egal wie
-     gut es komprimiert ist. Gemessen an einer echten Sammlung: 2688x1536 sind
-     600 KB als Datei und 15,8 MB im Speicher, Faktor 26.
-
-     Weil die Kategorien als aufgefaecherte Stapel mit je fuenf Karten
-     nebeneinander liegen, ist praktisch die ganze Sammlung gleichzeitig gemalt.
-     Bei 34 Bildern waren das rund 537 MB.
-
-     Deshalb liegt neben dem Original eine kleine Fassung unter .thumb. Das
-     Original wird NICHT angetastet und weiterhin als Hintergrund benutzt - die
-     Vorschau ist ausschliesslich fuer die Rasteransicht da. */
+  // Dekodiert kostet ein Bild Breite * Höhe * 4 Bytes, deshalb zeigt das Raster Vorschauen.
   const THUMB_WIDTH = 480;
 
   function ensureThumbURL(item) {
@@ -2695,43 +2282,20 @@ module.exports = meta => {
         item._thumbObjectURL = url;
         return url;
       }
-    } catch (e) { /* ignore */ }
-    /* Noch keine Vorschau vorhanden - bis backfillThumbs durch ist, wird das
-       Original gezeigt. Lieber kurz teuer als ein leeres Raster. */
+    } catch (e) { }
     return item?.src || ensureObjectURL(item);
   }
-  /**
-   * @typedef {Object} ImageItem
-   * @property {Blob} image - The image blob.
-   * @property {boolean} selected - The selected Image for the background.
-   * @property {boolean} favorite - Whether the image is marked as favorite.
-   * @property {string} category - The category/folder of the image.
-   * @property {string} src - The objectURL for the image
-   * @property {number} id - The ID of the image. Fixed for the lifetime of the image.
-   * @property {number} order - Position in the collection; id never encodes the order.
-   * @property {width} width - The width of the image.
-   * @property {height} height - The height of the image.
-  */
 
-  /* Die eine Quelle der Einstellungen: constants.settings. Manager, Diashow
-     und BetterDiscords Einstellungsseite lesen und schreiben alle hier. Frueher
-     hielt jede Komponente ueber useSettings eine eigene Kopie im React-Zustand,
-     und eine Aenderung in einer Kopie fehlte in den anderen, bis sie neu
-     gezeichnet wurden. Geschrieben wird sofort und gespeichert wird bei jeder
-     Aenderung; die Zuhoerer sind die Komponenten, die sich neu zeichnen. */
   const settingsStore = function () {
     const hoerer = new Set();
-    /** @param {object|function(object): object} neu Der neue Stand oder eine Funktion vom alten zum neuen */
     function setze(neu) {
-      const alt = constants.settings;
+      const alt = runtime.settings;
       const stand = neu instanceof Function ? neu(alt) : neu;
       if (stand === alt) return alt;
       Data.save(meta.slug, 'settings', stand);
-      constants.settings = stand;
+      runtime.settings = stand;
       erfolge.einstellung(alt, stand);
-      // Die Kategorienliste gehoert zur Sammlung und damit in die Sicherung.
       if ((alt?.categories || []).join('\n') !== (stand?.categories || []).join('\n')) sicherung.planen();
-      // Ein fehlerhafter Zuhoerer soll die anderen nicht um die Meldung bringen.
       hoerer.forEach(fn => { try { fn(stand); } catch (err) { console.error(err); } });
       return stand;
     }
@@ -2739,30 +2303,19 @@ module.exports = meta => {
     return { setze, abonniere };
   }();
 
-  // Hooks
-  /** @returns {[typeof defaultSettings, (neu: object|function(object): object) => void]} */
   function useSettings() {
-    const [settings, setSettings] = useState(constants.settings);
+    const [, setRevision] = useState(0);
     useEffect(() => {
-      // Zwischen Zeichnen und Anmelden kann sich etwas geaendert haben.
-      setSettings(constants.settings);
-      return settingsStore.abonniere(setSettings);
+      const redraw = () => setRevision(revision => revision + 1);
+      const unsubscribe = settingsStore.abonniere(redraw);
+      redraw();
+      return unsubscribe;
     }, []);
-    return [settings, settingsStore.setze];
+    return [runtime.settings, settingsStore.setze];
   }
 
-  /* Setzt eine Einstellung und wendet sie an. Jede Oberflaeche, die etwas an
-     den Einstellungen aendert (Manager, BetterDiscords Seite), geht hier
-     durch, damit das Anwenden an einer Stelle steht: CSS-Variablen der
-     Hintergrundebene, Takt der Diashow, Kontextmenue.
-
-     Achievement-Vorbereitung: Der Moment "Effekt gewaehlt" liegt in dieser
-     Funktion, denn es gibt keinen zweiten Weg, einen Effekt zu setzen. Er
-     betrifft ('transition', 'type') fuer den Uebergang, ('transition',
-     'ambient') fuer den Dauereffekt und (null, 'hoverEffect') fuer den
-     Hover-Effekt; wert ist der Name des Effekts. */
+  // Jede Änderung an den Einstellungen läuft hier durch, damit das Anwenden an einer Stelle bleibt.
   function setzeEinstellung(gruppe, schluessel, wert) {
-    // Ein gesperrtes oder noch nicht gebautes Extra laesst sich auf keinem Weg setzen; die Oberflaechen zeigen es nur ausgegraut.
     if (!erfolge.erlaubt(gruppe, schluessel, wert)) return;
     settingsStore.setze(prev => gruppe
       ? { ...prev, [gruppe]: { ...prev[gruppe], [schluessel]: wert } }
@@ -2771,36 +2324,31 @@ module.exports = meta => {
     erfolge.art(gruppe, schluessel, wert);
   }
 
-  /** Geladene Einstellungen, in denen ein Extra, das es nicht gibt oder noch nicht gebaut ist, auf den neutralen Wert faellt. Ein Fehler laesst sie unveraendert, denn das Laden darf daran nicht scheitern. */
   function bereinigeExtras(settings) {
-    try { return erfolge.bereinigeGeladene(settings); } catch (err) { console.error('%c[DynamicBackgrounds] %cAchievement extras could not be checked:', "color:#DBDCA6;font-weight:bold", "", err); return settings; }
+    try { return erfolge.bereinigeGeladene(settings); } catch (err) { console.error('[DynamicBackgrounds] Achievement extras could not be checked:', err); return settings; }
   }
 
-  /** Die Kategorien, aus denen die Diashow waehlt; leer heisst alle. */
   function setzeKategorienFilter(kategorien) {
     settingsStore.setze(prev => ({ ...prev, slideshow: mitKategorienFilter(prev.slideshow, kategorien) }));
     wirkeEin('slideshow', 'categoryFilters');
   }
 
-  /** Einen ganzen Bereich der Einstellungsseite auf die Voreinstellung zuruecksetzen. */
   function setzeBereichZurueck(bereich) {
     settingsStore.setze(prev => bereichZuruecksetzen(prev, bereich, defaultSettings));
     for (const [gruppe, schluessel] of BEREICHE[bereich]) wirkeEin(gruppe, schluessel);
   }
 
-  /* Liest den gespeicherten Wert und bringt ihn dorthin, wo er wirkt. Gelesen
-     wird aus constants.settings, das nach setze schon den neuen Stand traegt. */
   function wirkeEin(gruppe, schluessel) {
-    const s = constants.settings;
-    const box = viewTransition.bgContainer();
+    const s = runtime.settings;
+    const box = backgroundLayer.bgContainer();
     if (gruppe === 'transition') {
       if (schluessel === 'enabled' || schluessel === 'duration') {
-        box?.style.setProperty('--BgManager-transition-duration', (s.transition.enabled ? s.transition.duration ?? 0 : 0) + 'ms');
-        if (schluessel === 'enabled') viewTransition.bereiteRauchVor();
+        backgroundStage.applyDuration();
+        if (schluessel === 'enabled') backgroundLayer.bereiteRauchVor();
       } else if (schluessel === 'type') {
         box?.setAttribute('data-transition', s.transition.type || 'fade');
         uebergangsTextur.anwenden();
-        viewTransition.bereiteRauchVor();
+        backgroundLayer.bereiteRauchVor();
       } else if (schluessel === 'ambient') {
         box?.setAttribute('data-ambient', s.transition.ambient || 'none');
       } else if (schluessel === 'ambientSpeed') {
@@ -2809,31 +2357,27 @@ module.exports = meta => {
         atmosphaere.anwenden();
       }
     } else if (gruppe === 'slideshow') {
-      if (schluessel === 'enabled') s.slideshow.enabled ? slideShowManager.start() : slideShowManager.stop();
-      // Intervall und Auswahl wirken erst mit neuem Takt; ohne laufende Diashow bleibt sie aus.
-      else if ((schluessel === 'interval' || schluessel === 'categoryFilters') && s.slideshow.enabled) slideShowManager.start();
+      if (schluessel === 'enabled') s.slideshow.enabled ? slideshowClock.start() : slideshowClock.stop();
+      else if ((schluessel === 'interval' || schluessel === 'categoryFilters') && s.slideshow.enabled) slideshowClock.start();
     } else if (gruppe === 'ember') {
       glut.erneuere(schluessel !== 'enabled' && schluessel !== 'glow' && schluessel !== 'exhale' && schluessel !== 'sparks');
     } else if (gruppe === 'adjustment') {
       zeigeAnpassung(schluessel, s.adjustment[schluessel]);
     } else if (schluessel === 'overwriteCSS') {
-      s.overwriteCSS ? (themeObserver.start(), viewTransition.setProperty()) : themeObserver.stop();
+      s.overwriteCSS ? (themeOverride.start(), themeOverride.refresh()) : themeOverride.stop();
     } else if (schluessel === 'addContextMenu') {
-      s.addContextMenu ? contextMenuPatcher.patch() : contextMenuPatcher.unpatch();
+      s.addContextMenu ? imageMenu.enable() : imageMenu.disable();
     } else if (schluessel === 'atmospherePause') {
       atmosphaere.anwenden();
     }
-    // hoverEffect wirkt ueber die Einstellung selbst, die Stapel lesen sie beim Zeichnen.
   }
 
-  /* Bildregler sofort zeigen. Beim Ziehen eines Reglers wird nur gezeigt und
-     erst beim Loslassen gespeichert; deshalb steht das hier getrennt von
-     wirkeEin. data-adjusting nimmt kurz den Uebergang vom Filter, falls ein
-     Uebergangseffekt selbst ueber filter laeuft (Blur-Uebergang). */
+  // data-adjusting nimmt kurz den Übergang vom Filter, falls ein Übergangseffekt selbst über filter
+  // läuft.
   let anpassenTimer = null;
   function zeigeAnpassung(schluessel, wert) {
     const a = ANPASSUNGEN[schluessel];
-    const box = viewTransition.bgContainer();
+    const box = backgroundLayer.bgContainer();
     if (!a || !box) return;
     if (schluessel === 'parallax') return parallax.setze(wert);
     box.setAttribute('data-adjusting', '');
@@ -2841,131 +2385,92 @@ module.exports = meta => {
     anpassenTimer = setTimeout(() => box.removeAttribute('data-adjusting'), 250);
     box.style.setProperty(a.variable, wert + a.einheit);
     if (schluessel === 'xPosition' || schluessel === 'yPosition') glut.passeAn();
-    viewTransition.setFxFlags();
+    backgroundLayer.setFxFlags();
   }
 
-  /* Zaehlt, wie oft openDB den Speicher der Bilder neu anlegen musste. Existiert
-     die Datenbank nicht (oldVersion 0) oder fehlt ihr der Store, ist sie
-     geleert worden; wer mit Bildern gerechnet hat, vergleicht den Zaehler. */
+  const OEFFNEN_ZEITLIMIT_MS = 15000;
   let neuAngelegtZaehler = 0;
 
-  /* Wie lange openDB auf die Datenbank wartet, bevor es aufgibt. */
-  const OEFFNEN_ZEITLIMIT_MS = 15000;
-
-  /**
-   * Utility function to open an IndexedDB database.
-   * @param {string} storeName - The name of the object store.
-   * @returns {Promise<IDBDatabase>} A promise that resolves to the database instance.
-   */
   function openDB(storeName) {
     return new Promise((resolve, reject) => {
-      let beendet = false, blockiert = false;
-      // Eine Verbindung, die erst nach dem Ende ankommt, wird sofort geschlossen; offen bliebe sie und blockierte jeden spaeteren Umbau.
-      const liefere = db => { if (beendet) return void db.close(); beendet = true; clearTimeout(timer); resolve(db); };
-      const scheitere = err => { if (beendet) return; beendet = true; clearTimeout(timer); reject(err); };
+      let blocked = false;
+      let expired = false;
       const timer = setTimeout(() => {
-        let err;
-        if (blockiert) {
-          err = new Error(`The database "${DATA_BASE_NAME}" is blocked: another connection to it is still open.`);
-          err.name = 'BlockedError';
-        } else {
-          err = new Error(`The database "${DATA_BASE_NAME}" did not open within ${OEFFNEN_ZEITLIMIT_MS / 1000} seconds. Restart Discord and try again.`);
-          err.name = 'TimeoutError';
-        }
-        scheitere(err);
+        expired = true;
+        const error = new Error(blocked
+          ? 'The image database is blocked by another connection. Restart Discord and try again.'
+          : 'The image database did not respond in time. Restart Discord and try again.');
+        error.name = blocked ? 'BlockedError' : 'TimeoutError';
+        reject(error);
       }, OEFFNEN_ZEITLIMIT_MS);
+      const fail = error => {
+        clearTimeout(timer);
+        reject(error);
+      };
 
-      // Erst oeffnen und pruefen; fehlt der Store, mit erhoehter Version nachlegen.
-      const probe = indexedDB.open(DATA_BASE_NAME);
-
-      probe.onupgradeneeded = event => {
-        /** @type {IDBDatabase} */
-        const db = event.target.result;
-        if (!db.objectStoreNames.contains(storeName)) {
-          db.createObjectStore(storeName, { keyPath: 'id', autoIncrement: true });
-          neuAngelegtZaehler++;
+      const attempt = version => {
+        try {
+          const request = version ? indexedDB.open(DB_NAME, version) : indexedDB.open(DB_NAME);
+          let created = false;
+          request.onupgradeneeded = () => {
+            const db = request.result;
+            if (db.objectStoreNames.contains(storeName)) return;
+            db.createObjectStore(storeName, { keyPath: 'id', autoIncrement: true });
+            created = true;
+          };
+          request.onblocked = () => { blocked = true; };
+          request.onerror = () => fail(request.error);
+          request.onsuccess = () => {
+            const db = request.result;
+            if (created) neuAngelegtZaehler++;
+            if (expired) {
+              db.close();
+              return;
+            }
+            if (!db.objectStoreNames.contains(storeName)) {
+              db.close();
+              attempt(db.version + 1);
+              return;
+            }
+            db.onversionchange = () => db.close();
+            clearTimeout(timer);
+            resolve(db);
+          };
+        } catch (error) {
+          fail(error);
         }
       };
-
-      probe.onsuccess = event => {
-        /** @type {IDBDatabase} */
-        const db = event.target.result;
-        if (db.objectStoreNames.contains(storeName)) return liefere(db);
-        if (beendet) return db.close();
-
-        // Store fehlt -> Version hochziehen und nachtraeglich anlegen.
-        const nextVersion = db.version + 1;
-        db.close();
-        const upgrade = indexedDB.open(DATA_BASE_NAME, nextVersion);
-        upgrade.onupgradeneeded = e => {
-          const upgraded = e.target.result;
-          if (!upgraded.objectStoreNames.contains(storeName)) {
-            upgraded.createObjectStore(storeName, { keyPath: 'id', autoIncrement: true });
-            neuAngelegtZaehler++;
-          }
-        };
-        upgrade.onsuccess = e => liefere(e.target.result);
-        upgrade.onerror = e => scheitere(e.target.error);
-        // Blockiert heisst nicht endgueltig: Die andere Verbindung kann sich noch schliessen. Das Zeitlimit entscheidet.
-        upgrade.onblocked = () => { blockiert = true; };
-      };
-
-      probe.onerror = event => scheitere(event.target.error);
+      attempt();
     });
-  };
+  }
 
-  /**
-   * Utility function to get all items from the store.
-   * @param {IDBDatabase} db - The database instance.
-   * @param {string} storeName - The name of the object store.
-   * @returns {Promise<ImageItem[]>} A promise that resolves to an array of items.
-   */
   function getAllItems(db, storeName) {
     return new Promise((resolve, reject) => {
-      const store = db.transaction([storeName], 'readonly').objectStore(storeName);
-      const request = store.getAll();
-
-      request.onsuccess = () => {
-        resolve(request.result);
-      };
-
-      request.onerror = (event) => {
-        reject(event.target.error);
-      };
+      const transaction = db.transaction(storeName, 'readonly');
+      const request = transaction.objectStore(storeName).getAll();
+      transaction.oncomplete = () => resolve(request.result);
+      transaction.onabort = () => reject(transaction.error || request.error);
     });
-  };
+  }
 
-  /**
-   * Schreibt Datensaetze in einer Transaktion: puts werden gesetzt, loeschIds
-   * ausdruecklich geloescht. Die Transaktion endet immer mit complete oder
-   * abort, das Versprechen damit auch; ein Abbruch (Speicher voll, Fehler an
-   * einem Datensatz) nimmt die ganze Transaktion zurueck.
-   * @param {IDBDatabase} db
-   * @param {string} storeName
-   * @param {object[]} puts
-   * @param {number[]} loeschIds
-   * @returns {Promise<void>}
-   */
   function schreibeInTransaktion(db, storeName, puts, loeschIds) {
     return new Promise((resolve, reject) => {
       let tx;
       try {
         tx = db.transaction([storeName], 'readwrite');
         tx.oncomplete = () => resolve();
-        // Ein Fehler an einem Request fuehrt ohne preventDefault zum Abbruch; hier kommt er mit dem Grund an.
+        // Ohne preventDefault führt ein Request-Fehler zum Abbruch, der Grund kommt dann hier an.
         tx.onabort = () => reject(tx.error || new DOMException('The transaction was aborted.', 'AbortError'));
         const store = tx.objectStore(storeName);
         puts.forEach(rec => store.put(rec));
         loeschIds.forEach(id => store.delete(id));
       } catch (err) {
-        try { tx?.abort(); } catch (e) { /* schon beendet */ }
+        try { tx?.abort(); } catch (e) { }
         reject(err);
       }
     });
   }
 
-  /* Meldungen mit Ratenbegrenzung: Dieselbe Ursache soll nicht bei jedem
-     Speichern erneut aufpoppen. */
   const letzteMeldung = new Map();
   function meldeEinmal(art, text, typ = 'error', timeout) {
     const jetzt = Date.now();
@@ -2974,125 +2479,72 @@ module.exports = meta => {
     UI.showToast(text, timeout ? { type: typ, timeout } : { type: typ });
   }
 
-  /* DER OFFENE MANAGER -----------------------------------------------------
-     Solange der Manager offen ist, ist sein React-Zustand die Quelle fuer die
-     Sammlung. Wer sie von aussen aendern will (Diashow, Kontextmenue), geht
-     ueber sammlungAendern und damit durch diesen Zustand; geschrieben wird
-     danach aus dem Zustand. Ist der Manager zu, ist der Zwischenspeicher
-     constants._cachedImages die Quelle. */
-  let offenerManager = null;   // { setImages, istGeladen } oder null
-  let pluginLaeuft = false;    // false nach stop(): ein spaeter schliessender Manager baut den Zwischenspeicher nicht neu auf
+  let offenerManager = null;
+  let pluginLaeuft = false;
 
-  /* Zwischenspeicher aus dem Zustand des Managers nachziehen. Die Quelle der
-     Diashow (_slideURL) gehoert dem Zwischenspeicher und bleibt erhalten. */
+  // Eine abgelöste Quelle kann noch als Hintergrund stehen, deshalb wird sie erst beim Abschalten
+  // widerrufen.
+  const abgeloesteQuellen = new Set();
   function cacheAktualisieren(items) {
-    const alt = new Map((constants._cachedImages || []).map(e => [e.id, e]));
-    constants._cachedImages = items.map(e => ({ ...e, _slideURL: alt.get(e.id)?._slideURL ?? null }));
+    const alt = new Map((runtime._cachedImages || []).map(e => [e.id, e]));
+    runtime._cachedImages = items.map(e => ({ ...e, _slideURL: alt.get(e.id)?._slideURL ?? null }));
+    const weiter = new Set(runtime._cachedImages.map(e => e._bgObjectURL));
+    alt.forEach(e => { if (e._bgObjectURL && !weiter.has(e._bgObjectURL)) abgeloesteQuellen.add(e._bgObjectURL); });
   }
 
-  /* Das laufende Bild hat gewechselt (Diashow). Der Zwischenspeicher ist schon
-     angepasst; bei offenem Manager bekommt auch dessen Zustand die neue Auswahl,
-     damit Anzeige und Liste nicht auseinanderlaufen. Geschrieben werden danach
-     nur die zwei Datensaetze, deren Auswahl sich aendert, und das Speichern
-     betrifft die Sicherung nicht. */
-  function merkeAuswahl(id) {
-    if (!offenerManager) return void speicher.schreiben(() => constants._cachedImages);
-    if (!offenerManager.istGeladen()) return;
-    offenerManager.setImages(prev => {
-      prev.forEach(e => { e.selected = e.id === id; });
-      return [...prev];
-    });
-  }
+  const wechsleBild = (id, optionen = {}) => {
+    const images = runtime._cachedImages;
+    const target = images?.find((bild) => bild.id === id);
+    if (!target) return false;
+    const category = target.category || FALLBACK_CATEGORY;
+    if (privacy.sperre(category)) return false;
 
-  /* DER BILDWECHSEL --------------------------------------------------------
-     Ein echter Wechsel des Hintergrunds, egal ob durch den Takt der Diashow,
-     den Knopf "Next background" oder einen Klick auf ein Bild, laeuft durch
-     genau diese Funktion. Die Live-Vorschau beim Ueberfahren gehoert nicht
-     dazu: Sie zeigt nur (viewTransition.previewImage) und aendert weder Auswahl
-     noch Speicher. Wer spaeter auf einen Wechsel reagieren will, haengt sich
-     hier ein.
+    const managerOpen = offenerManager !== null;
+    for (const bild of images) {
+      bild.selected = bild === target;
+      if (bild === target) continue;
+      releaseSlideSrc(bild);
+      if (!managerOpen) clearObjectURL(bild);
+    }
 
-     Gewechselt wird ueber den Zwischenspeicher, der bei offenem Manager dem
-     Zustand folgt; die Auswahl geht danach ueber merkeAuswahl in den Zustand
-     oder in die Datenbank. Ist der Manager zu, haelt nur das laufende Bild
-     eine Quelle. @returns {boolean} ob das Bild gefunden und gezeigt wurde */
-  function wechsleBild(id, optionen = {}) {
-    const eintraege = Array.isArray(constants._cachedImages) ? constants._cachedImages : [];
-    const ziel = eintraege.find(e => e.id === id);
-    if (!ziel) return false;
-    // Gezeigt wird hier und in setImage; ein verborgenes privates Bild kommt an keiner der beiden Stellen durch.
-    const kategorie = ziel.category || FALLBACK_CATEGORY;
-    if (privacy.sperre(kategorie)) return false;
-    // Nicht am Raster im DOM ablesen: Auf der Einstellungsseite fehlt es, der Manager ist trotzdem offen und braucht seine Quellen.
-    const mounted = !!offenerManager;
-    eintraege.forEach(e => {
-      releaseSlideSrc(e);
-      if (!mounted) {
-        clearObjectURL(e);
-        e.src = null;
-      }
-      e.selected = false;
-    });
-    ziel.selected = true;
-    !mounted && setObjectURL(ziel, ziel.image);
-    viewTransition.setImage(ensureSlideSrc(ziel), kategorie, optionen);
-    // Ein Klick waehrend der Vorschau uebernimmt das gezeigte Bild und beendet die Vorschau.
-    viewTransition.commitPreview?.();
+    if (!managerOpen && !target.src && target.image) setObjectURL(target, target.image);
+    backgroundLayer.setImage(ensureSlideSrc(target), category, optionen);
+    backgroundLayer.commitPreview?.();
     merkeAuswahl(id);
     erfolge.wechsel();
     return true;
-  }
+  };
 
-  /** Einziger Weg, die Sammlung von aussen zu aendern. @returns {boolean} ob die Aenderung angenommen wurde */
   function sammlungAendern(aendere) {
     if (offenerManager) {
       if (!offenerManager.istGeladen()) return false;
       offenerManager.setImages(aendere);
       return true;
     }
-    if (!speicher.istGeladen() || !Array.isArray(constants._cachedImages)) return false;
-    constants._cachedImages = aendere(constants._cachedImages);
-    speicher.schreiben(() => constants._cachedImages);
+    if (!speicher.istGeladen() || !Array.isArray(runtime._cachedImages)) return false;
+    runtime._cachedImages = aendere(runtime._cachedImages);
+    speicher.schreiben(() => runtime._cachedImages);
     return true;
   }
 
-  /* ERFOLGE -----------------------------------------------------------------
-     Karten mit Stufen. Abgeleitete Zaehler (Bilder, Kategorien, Figuren) werden
-     bei Bedarf aus dem Bestand gezaehlt und nie gespeichert, damit sie sich ueber
-     die Datei nicht faelschen lassen. Gespeichert wird der Rest in BdApi.Data
-     unter 'achievements', gebuendelt und mit einer Pruefsumme (HMAC-SHA256) darueber.
-     Das Siegel erkennt Aenderungen an der Datei; wer den Plugin-Code aendert,
-     umgeht es, und das Geheimnis steht im Klartext im Code.
-
-     Ausgeschaltet gibt es keinen Takt und keinen Zaehler und kein Schreiben; die
-     Haken tun dann nichts. Gelesen wird der zuletzt gespeicherte Stand trotzdem,
-     einmal beim Start und nur mit geprueftem Siegel, damit freigeschaltete Extras
-     nutzbar bleiben (gelesen). Die Haken fangen jeden Fehler selbst ab, damit der
-     Kern die Diashow, das Speichern der Bilder und den Start nie stoert.
-
-     Belohnungen und Pokal-Level werden bei jeder Abfrage aus den erreichten Stufen
-     im Stand abgeleitet. Es gibt keine eigene Liste freigeschalteter Dinge.
-
-     Schnittstelle fuer Popup, Trophaeenseite und Einstellungen: abonniere, karten,
-     belohnungen, istFrei, level, titel, zuruecksetzen, schalte, pruefung. */
-  // NUR ZUM TESTEN, vor dem Release auf false: schaltet jede Belohnung frei, ohne den gespeicherten Stand zu aendern.
+  // Das Siegel erkennt nur Änderungen an der Datei, das Geheimnis steht im Klartext im Code.
+  // ERFOLGE_ALLES_FREI ist nur zum Testen und muss vor dem Release false sein.
   const ERFOLGE_ALLES_FREI = false;
   const erfolge = function () {
     const SCHLUESSEL = 'achievements';
-    const FORMAT = 2;                     // 1 war das Grundgeruest; sein Siegel gilt weiter, die neuen Felder fangen bei null an
+    const FORMAT = 2;                     // Das Siegel von Format 1 gilt weiter.
     const GEHEIMNIS = 'DynamicBackgrounds.achievements.v1.7f3c0b9e5a21';
     const TAKT_MS = 60000;
-    const TAKT_MAX_MS = 70000;            // ein Takt zaehlt hoechstens die echte Zeit, gekappt knapp ueber dem Takt
+    const TAKT_MAX_MS = 70000;
     const SCHREIBEN_MS = 30000;
-    const WECHSEL_MIN_MS = 900;           // die Diashow wechselt fruehestens nach 1000 ms
+    const WECHSEL_MIN_MS = 900;
     const GLEICHES_BILD_H = 24;
     const FENSTER_MS = 60000;
     const STUFEN = ['bronze', 'silver', 'gold', 'rainbow'];
     const STUFE_TEXT = { bronze: 'Bronze', silver: 'Silver', gold: 'Gold', rainbow: 'Rainbow' };
     const PUNKTE = [1, 2, 3, 5], PUNKTE_EINMALIG = 3;
     const schwelle = n => 5 * n * (n + 1) / 2;
-    /* Die Arten, die Anteile und Artenkarten zaehlen, stehen fest: Ein neuer Effekt soll den Anteil
-       bestehender Karten nicht nachtraeglich senken und bekommt keine Karte von selbst. */
+    // Feste Listen: Ein neuer Effekt soll den Anteil bestehender Karten nicht nachträglich senken.
     const FEST = {
       transition: ['fade', 'slide', 'slideup', 'zoom', 'zoomout', 'blur', 'spin', 'curtain', 'wipe', 'iris', 'heart', 'smoke'],
       ambient: ['kenburns', 'drift', 'pulse', 'grain', 'scanlines', 'glitch'],
@@ -3101,13 +2553,12 @@ module.exports = meta => {
     };
     const ART_ZU_GRUPPE = { type: 'transition', ambient: 'ambient', atmosphere: 'atmosphere' };
     const anteil = g => s => s.arten[g].length * 100 / FEST[g].length;
-    const bilder = () => Array.isArray(constants._cachedImages) ? constants._cachedImages.length : 0;
-    const kategorien = () => Array.isArray(constants.settings?.categories) ? constants.settings.categories.length : 0;
-    const liste = () => Array.isArray(constants._cachedImages) ? constants._cachedImages : [];
+    const bilder = () => Array.isArray(runtime._cachedImages) ? runtime._cachedImages.length : 0;
+    const kategorien = () => Array.isArray(runtime.settings?.categories) ? runtime.settings.categories.length : 0;
+    const liste = () => Array.isArray(runtime._cachedImages) ? runtime._cachedImages : [];
     const proKategorie = () => { const m = new Map(); for (const e of liste()) { const c = e.category || FALLBACK_CATEGORY; m.set(c, (m.get(c) || 0) + 1); } return [...m.values()]; };
     const stunden = feld => s => s.z[feld] / 3600;
 
-    /* Ereigniszaehler und ihr Mindestabstand in ms: Was schneller kommt, als ein Mensch es tun kann, zaehlt nicht. */
     const EREIGNIS_MIN = {
       besuch: 2000, einstellungen: 1000, pokal: 1000, viewer: 1000, chat: 1000, paste: 500, drop: 150, zip: 100,
       geloescht: 300, umsortiert: 500, verschoben: 500, weiter: 300, zoom: 1000, streamer: 5000, halten: 500,
@@ -3119,9 +2570,6 @@ module.exports = meta => {
       ...Object.keys(EREIGNIS_MIN), ...FLAGGEN,
       ...FEST.transition.map(a => 'ta_' + a), ...FEST.ambient.map(a => 'am_' + a), ...FEST.atmosphere.map(a => 'at_' + a)];
 
-    /* wert in der Einheit der Anzeige, schwellen in derselben Einheit; einmalige Karten haben eine Schwelle.
-       Der Anteil wird als Prozent gerechnet: ganzzahlig durch ganzzahlig ist an den Schwellen exakt.
-       Die Reihenfolge ist die der Seite: je Bereich erst die offenen, dann die geheimen Karten. */
     const K = (id, name, bereich, einheit, schwellen, text, wert, extra) => ({ id, name, bereich, einheit, schwellen, text, wert, ...extra });
     const GEHEIM = hinweis => ({ geheim: true, hinweis });
     const ARTEN_KARTEN = {
@@ -3130,7 +2578,6 @@ module.exports = meta => {
       atmosphere: FEST.atmosphere.map(a => K('fan-atmosphere-' + a, atmosphereTypes[a] + ' watcher', 'Motion and atmosphere', 'hours', [1, 10, 50, 200], 'Hours with the ' + atmosphereTypes[a] + ' atmosphere', stunden('at_' + a)))
     };
     const KATALOG = [
-      // Collection
       K('collector', 'Collector', 'Collection', 'count', [10, 50, 250, 1000], 'Images in your collection', () => bilder()),
       K('curator', 'Curator', 'Collection', 'count', [3, 10, 25, 50], 'Categories in your collection', () => kategorien()),
       K('favorites', 'Favorite finder', 'Collection', 'count', [1, 10, 50, 200], 'Images marked as favorite', () => liste().filter(e => e.favorite).length),
@@ -3144,7 +2591,6 @@ module.exports = meta => {
       K('tidy', 'Tidy', 'Collection', 'count', [10, 50, 200], 'Images deleted', s => s.z.geloescht),
       K('arranger', 'Arranger', 'Collection', 'count', [10, 100, 500], 'Images moved to a new place in the order', s => s.z.umsortiert),
       K('mover', 'Mover', 'Collection', 'count', [10, 100, 500], 'Images moved to another category', s => s.z.verschoben),
-      // Slideshow
       K('slideshow', 'Slideshow', 'Slideshow', 'count', [100, 1000, 10000, 50000], 'Background changes', s => s.z.wechsel),
       K('longrun', 'Long run', 'Slideshow', 'hours', [10, 100, 500, 2000], 'Hours of slideshow with Discord in view', stunden('laufSek')),
       K('shuffler', 'Shuffler', 'Slideshow', 'count', [500, 5000, 25000], 'Background changes with Shuffle on', s => s.z.zufall),
@@ -3153,19 +2599,17 @@ module.exports = meta => {
       K('skipper', 'Skipper', 'Slideshow', 'count', [10, 100, 1000], 'Times you used "Next background"', s => s.z.weiter),
       K('sprinter', 'Sprinter', 'Slideshow', 'count', [1], 'Set the slideshow interval to its minimum', s => s.z.sprint),
       K('snail', 'Snail', 'Slideshow', 'hours', [24], 'Hours of slideshow at the longest interval', stunden('geduldSek')),
-      K('tour', 'World tour', 'Slideshow', 'percent', [25, 50, 75, 100], 'Share of your categories that showed an image', s => { const n = kategorien(); return n ? s.kat.filter(c => constants.settings.categories.includes(c)).length * 100 / n : 0; }),
+      K('tour', 'World tour', 'Slideshow', 'percent', [25, 50, 75, 100], 'Share of your categories that showed an image', s => { const n = kategorien(); return n ? s.kat.filter(c => runtime.settings.categories.includes(c)).length * 100 / n : 0; }),
       K('steadfast', 'Steadfast', 'Slideshow', 'hours', [GLEICHES_BILD_H], 'Keep one image on screen for 24 hours', s => s.bildSek / 3600, GEHEIM('Some views are worth keeping for a whole day.')),
       K('nightowl', 'Night owl', 'Slideshow', 'count', [1], 'Change the background between 3 and 4 in the morning', s => s.z.nacht, GEHEIM('Some pictures only change while the world sleeps.')),
       K('binge', 'Binge', 'Slideshow', 'count', [1000], 'Change the background 1000 times in one day', s => s.tage.wMax, GEHEIM('A very long day for a single slideshow.')),
       K('answer', 'The answer', 'Slideshow', 'count', [1], 'Set the slideshow interval to 42 seconds', s => s.z.antwort, GEHEIM('The answer to everything, measured in seconds.')),
-      // Transitions
       K('transitions', 'Transitions', 'Transitions', 'percent', [25, 50, 75, 100], 'Share of transition types you have tried', anteil('transition')),
       ...ARTEN_KARTEN.transition,
       K('slowmo', 'Slow motion', 'Transitions', 'count', [1], 'Set the transition duration to its maximum', s => s.z.traege),
       K('snappy', 'Snappy', 'Transitions', 'count', [1], 'Set the transition duration to zero', s => s.z.flink),
       K('sweetheart', 'Sweetheart', 'Transitions', 'count', [1], 'Change the background with the Heart transition on February 14', s => s.z.herz, GEHEIM('Love is in the air, but only for one day a year.')),
       K('indecisive', 'Indecisive', 'Transitions', 'count', [1], 'Change the transition type ten times within a minute', s => s.z.unentschlossen, GEHEIM('So many looks, so little time.')),
-      // Motion and atmosphere
       K('motion', 'Motion', 'Motion and atmosphere', 'percent', [25, 50, 75, 100], 'Share of ambient effects you have tried', anteil('ambient')),
       K('atmospheres', 'Atmospheres', 'Motion and atmosphere', 'percent', [25, 50, 75, 100], 'Share of atmospheres you have tried', anteil('atmosphere')),
       ...ARTEN_KARTEN.ambient,
@@ -3176,7 +2620,6 @@ module.exports = meta => {
       K('layered', 'Layered', 'Motion and atmosphere', 'count', [1], 'Run an atmosphere, an ambient effect and Parallax together', s => s.z.schichten),
       K('spooky', 'Spooky', 'Motion and atmosphere', 'count', [1], 'Run the Smoke atmosphere on October 31', s => s.z.gruselig, GEHEIM('Something stirs on the last night of the tenth month.')),
       K('cozy', 'Cozy', 'Motion and atmosphere', 'count', [1], 'Run the Snow atmosphere in December', s => s.z.gemuetlich, GEHEIM('When the year turns cold, let something fall.')),
-      // Look
       K('noir', 'Noir', 'Look', 'hours', [1], 'Run full grayscale for an hour', stunden('noirSek')),
       K('vivid', 'Vivid', 'Look', 'count', [1], 'Set saturation to its maximum', s => s.z.satt),
       K('dreamy', 'Dreamy', 'Look', 'count', [1], 'Set the blur to 50 or more', s => s.z.traum),
@@ -3184,12 +2627,10 @@ module.exports = meta => {
       K('tinkerer', 'Tinkerer', 'Look', 'count', [10, 100, 500], 'Times you moved an image slider', s => s.z.regler),
       K('framer', 'Framer', 'Look', 'count', [10, 100], 'Times you moved the image position', s => s.z.rahmen),
       K('hovers', 'Hover hero', 'Look', 'percent', [25, 50, 75, 100], 'Share of hover effects you have tried', anteil('hover')),
-      // Photo mode
       K('photographer', 'Photographer', 'Photo mode', 'count', [1, 10, 50, 200], 'Times you entered Photo Mode', s => s.z.foto),
       K('holder', 'Holder', 'Photo mode', 'count', [10, 100], 'Times you entered Photo Mode with the hold key', s => s.z.halten),
       K('exposure', 'Long exposure', 'Photo mode', 'count', [1], 'Stay in Photo Mode for five minutes in a row', s => s.z.belichtet),
       K('scenic', 'Scenic', 'Photo mode', 'count', [1], 'Enter Photo Mode while an atmosphere runs', s => s.z.szenisch),
-      // Ember and smoke
       K('smoke', 'Smoke signals', 'Ember and smoke', 'count', [1, 10, 50, 200], 'Ember and smoke figures placed across your images', () => glutDaten.figuren()),
       K('exhaler', 'Exhaler', 'Ember and smoke', 'count', [1, 10, 50], 'Exhaling mouths placed across your images', () => glutDaten.zahlen().mund),
       K('blower', 'Blower', 'Ember and smoke', 'count', [1, 10, 25], 'Images set to Blow out', () => glutDaten.zahlen().blow),
@@ -3200,7 +2641,6 @@ module.exports = meta => {
       K('smoky', 'Smoky', 'Ember and smoke', 'count', [1, 10, 50, 100], 'Images with ember and smoke', () => glutDaten.zahlen().bilder),
       K('haze', 'Haze', 'Ember and smoke', 'hours', [1, 10, 100], 'Hours with an image that has ember and smoke', stunden('dunstSek')),
       K('smokeshow', 'Smoke show', 'Ember and smoke', 'count', [1], 'Smoke transition, Smoke atmosphere and an image with ember at once', s => s.z.rauchshow, GEHEIM('Three kinds of smoke in one picture.')),
-      // Privacy and safety
       K('private', 'Private', 'Privacy and safety', 'count', [1], 'Make a category private', s => s.z.privat),
       K('hider', 'Hider', 'Privacy and safety', 'count', [10, 100], 'Times you used the Privacy Switch', s => s.z.verbergen),
       K('streamer', 'Streamer', 'Privacy and safety', 'count', [1], 'Have private categories hidden automatically by Streamer Mode', s => s.z.streamer),
@@ -3210,13 +2650,11 @@ module.exports = meta => {
       K('backups', 'Backup keeper', 'Privacy and safety', 'count', [10, 100, 500], 'Automatic backups made', s => s.z.auto),
       K('keys', 'Key binder', 'Privacy and safety', 'count', [1], 'Set your own key for Photo Mode or the Privacy Switch', s => s.z.tasten),
       K('peekaboo', 'Peekaboo', 'Privacy and safety', 'count', [1], 'Use the Privacy Switch 20 times within a minute', s => s.z.guckguck, GEHEIM('Now you see it, now you do not.')),
-      // Manager
       K('visitor', 'Visitor', 'Manager', 'count', [10, 100, 1000], 'Times you opened the manager', s => s.z.besuch),
       K('settings', 'Settings explorer', 'Manager', 'count', [1], 'Visit the settings page', s => s.z.einstellungen),
       K('viewer', 'Viewer', 'Manager', 'count', [1], 'Open an image in Discord\'s image viewer', s => s.z.viewer),
       K('trophyhunter', 'Trophy hunter', 'Manager', 'count', [1], 'Open the trophy page', s => s.z.pokal),
       K('konami', 'Old school', 'Manager', 'count', [1], 'Enter the Konami code in the manager', s => s.z.konami, GEHEIM('An old arcade cheat, a manager that listens.')),
-      // Time
       K('regular', 'Regular', 'Time', 'count', [7, 30, 100, 365], 'Days you used the plugin, not in a row', s => s.tage.n),
       K('streak', 'Streak', 'Time', 'count', [3, 7, 30, 100], 'Days in a row you used the plugin', s => s.tage.beste),
       K('anniversary', 'Anniversary', 'Time', 'count', [1], 'Use the plugin for a year', s => s.tage.erster && tagVon(Date.now()) >= (Number(s.tage.erster.slice(0, 4)) + 1) + s.tage.erster.slice(4) ? 1 : 0),
@@ -3227,22 +2665,17 @@ module.exports = meta => {
       K('festive', 'Festive', 'Time', 'count', [1], 'Use the plugin between December 24 and 26', s => s.z.fest, GEHEIM('Three days in winter, and you still stopped by.')),
       K('friday13', 'Friday the 13th', 'Time', 'count', [1], 'Use the plugin on a Friday the 13th', s => s.z.freitag, GEHEIM('Superstition has a weekday and a number.')),
       K('leap', 'Leap', 'Time', 'count', [1], 'Use the plugin on February 29', s => s.z.schalt, GEHEIM('It waits for a day that rarely comes.')),
-      // Meta
-      /* Mit allen Karten sind 719 Punkte moeglich, also hoechstens Level 16; die Schwellen liegen darunter. */
       K('level', 'Trophy level', 'Meta', 'count', [3, 6, 10, 14], 'Your trophy level', s => levelVon(s)),
       K('platinum', 'Platinum', 'Meta', 'count', [1], 'Reach Gold on every visible card', s => platin(s) ? 1 : 0)
     ];
     const KARTE = Object.fromEntries(KATALOG.map(k => [k.id, k]));
     const stufeName = (k, s) => k.schwellen.length === 1 ? 'gold' : STUFEN[s - 1];
-    // Ab dieser Stufe zaehlt eine Karte als Gold: einmalige sind es mit der einen, die anderen mit der dritten.
     const goldStufe = k => k.schwellen.length === 1 ? 1 : 3;
     const kartenPunkte = (k, st) => k.schwellen.length === 1 ? (st ? PUNKTE_EINMALIG : 0) : PUNKTE.slice(0, st).reduce((a, b) => a + b, 0);
     const punkteVon = s => KATALOG.reduce((n, k) => n + kartenPunkte(k, s.stufen[k.id]?.s || 0), 0);
     function levelVon(s) { const p = punkteVon(s); let n = 0; while (schwelle(n + 1) <= p) n++; return n; }
     function platin(s) { return KATALOG.every(k => k.geheim || k.id === 'platinum' || (s.stufen[k.id]?.s || 0) >= Math.min(3, k.schwellen.length)); }
 
-    /* Belohnungen: Bedingung ist eine Karte mit Mindeststufe oder ein Pokal-Level. feld ist die Einstellung, in der
-       das Extra gewaehlt wird (null: noch keine), standard der neutrale Wert, auf den sie zurueckfaellt. */
     const B = (id, art, name, wert, bedingung, feld, standard) => ({ id, art, name, wert, ...bedingung, feld, standard });
     const BELOHNUNGEN = [
       B('atmosphere-fireflies', 'atmosphere', 'Fireflies', 'fireflies', { karte: 'nightowl', stufe: 1 }, ['transition', 'atmosphere'], 'none'),
@@ -3264,7 +2697,6 @@ module.exports = meta => {
       B('scheme-neon', 'scheme', 'Neon', 'neon', { level: 15 }, ['achievements', 'scheme'], 'default'),
       B('title', 'title', 'Titles', null, { titel: true }, ['achievements', 'title'], 'none'),
       B('ember-sparks', 'ember', 'Sparks', true, { karte: 'smoke', stufe: 2 }, ['ember', 'sparks'], false),
-      // Der Stil gehoert zu jedem Bild (Glutdaten), nicht zu den Einstellungen: Er laesst sich nur im Editor waehlen.
       B('ember-rings', 'ember', 'Smoke rings', 'rings', { karte: 'blower', stufe: 3, proBild: true }, ['ember', 'style'], 'drift'),
       B('ember-rainbow', 'ember', 'Rainbow smoke', 'rainbow', { level: 9 }, ['ember', 'color'], 'natural'),
       B('ember-galaxy', 'ember', 'Galaxy smoke', 'galaxy', { karte: 'smokeshow', stufe: 1 }, ['ember', 'color'], 'natural'),
@@ -3273,11 +2705,7 @@ module.exports = meta => {
       B('popup-retro', 'popup', 'Retro', 'retro', { karte: 'konami', stufe: 1 }, ['achievements', 'popupStyle'], 'default'),
       B('popup-minimal', 'popup', 'Minimal', 'minimal', { frei: true }, ['achievements', 'popupStyle'], 'default')
     ];
-    /* Extras, die es als waehlbaren Wert schon gibt und die wirken: Popup, Schema, Rahmen, Glanz, Titel, Atmosphaeren,
-       Uebergaenge, Dauereffekte und alle Extras der Glut. Ein Extra, dessen Effekt noch nicht gebaut ist, fehlt hier:
-       Es ist dann "Coming soon" und laesst sich auch frei nicht setzen. */
     const GEBAUT = new Set(BELOHNUNGEN.filter(b => ['popup', 'scheme', 'frame', 'shine', 'title', 'atmosphere', 'transition', 'ambient', 'ember'].includes(b.art)).map(b => b.id));
-    // Jede Einstellung, in der ein Extra gewaehlt wird, einmal mit ihrem neutralen Wert.
     const FELDER = [...new Map(BELOHNUNGEN.filter(b => b.feld).map(b => [b.feld.join('.'), { gruppe: b.feld[0], schluessel: b.feld[1], standard: b.standard }])).values()];
 
     let stand = null, gelesen = null, startet = false, epoche = 0, bereit = false;
@@ -3286,10 +2714,8 @@ module.exports = meta => {
     let managerOffen = false, konamiAc = null, konamiPos = 0;
     const letzte = {}, fenster = { verbergen: [], typ: [] };
     const hoerer = new Set();
-    // Oberflaechen, die sich bei jeder Aenderung des Stands neu lesen (auch Zuruecksetzen und Ein-/Ausschalten, die keine Stufe melden).
     const lauscher = new Set();
     const geaendert = () => lauscher.forEach(fn => { try { fn(); } catch (err) { console.error(err); } });
-    /* Die Quelle aller Ableitungen: der laufende Stand, ausgeschaltet der zuletzt gelesene. */
     const rohStand = () => stand || gelesen;
 
     const nullen = () => Object.fromEntries(ZAEHLER.map(n => [n, 0]));
@@ -3300,7 +2726,6 @@ module.exports = meta => {
       tage: { n: 0, zuletzt: '', serie: 0, beste: 0, erster: '', sa: '', so: '', wTag: '', wN: 0, wMax: 0 },
       mon: [], kat: [], bildSek: 0, stufen: {}
     });
-    /** Liest einen geprueften Stand streng nach dem Aufbau von frisch(); was nicht passt, wird zu null oder faellt weg. Das Grundgeruest (Format 1) gilt weiter. */
     function bereinige(r) {
       if (!r || typeof r !== 'object' || (r.v !== 1 && r.v !== FORMAT) || typeof r.iid !== 'string' || !/^[0-9a-f]{32}$/.test(r.iid)) return null;
       const zahl = x => Number.isFinite(x) && x >= 0 ? x : 0;
@@ -3318,7 +2743,6 @@ module.exports = meta => {
       return s;
     }
 
-    // Gleiche Schluesselreihenfolge, egal wie der Speicher das Objekt zurueckgibt.
     const stabil = v => JSON.stringify(v, (k, w) => w && typeof w === 'object' && !Array.isArray(w)
       ? Object.fromEntries(Object.entries(w).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : w);
     async function signiere(inhalt) {
@@ -3333,13 +2757,13 @@ module.exports = meta => {
       schmutzig = true;
       if (!schreibTimer) schreibTimer = setTimeout(() => { schreibTimer = null; schreibe(); }, SCHREIBEN_MS);
     }
-    /** Der Stand wird sofort abgelichtet; signiert und geschrieben wird der Reihe nach, damit ein spaeterer Stand nie von einem frueheren ueberholt wird. */
+    // Sofort ablichten, der Reihe nach schreiben, damit kein früherer Stand einen späteren überholt.
     function schreibe() {
       if (!stand) return kette;
       clearTimeout(schreibTimer); schreibTimer = null; schmutzig = false;
       const inhalt = JSON.parse(stabil(stand));
       kette = kette.then(async () => Data.save(meta.slug, SCHLUESSEL, { ...inhalt, sum: await signiere(inhalt) }))
-        .catch(err => console.error('%c[DynamicBackgrounds] %cAchievements could not be saved:', "color:#DBDCA6;font-weight:bold", "", err));
+        .catch(err => console.error('[DynamicBackgrounds] Achievements could not be saved:', err));
       return kette;
     }
 
@@ -3347,9 +2771,7 @@ module.exports = meta => {
     const tagVon = ms => { const d = new Date(ms); return d.getFullYear() + '-' + zweistellig(d.getMonth() + 1) + '-' + zweistellig(d.getDate()); };
     // Mittags gerechnet, damit eine Zeitumstellung den Tag nicht verschiebt.
     const tagPlus = (t, n) => { const [y, m, d] = t.split('-').map(Number); return tagVon(new Date(y, m - 1, d + n, 12).getTime()); };
-    // Ein Zaehler, der einmal etwas erlebt hat, bleibt auf eins.
     const setze = feld => { if (stand && !stand.z[feld]) { stand.z[feld] = 1; markiere(); } };
-    /** Zaehlt ein Ereignis, wenn seit dem letzten gezaehlten der Mindestabstand vergangen ist. @returns {boolean} ob es gezaehlt wurde */
     function zaehleEreignis(name) {
       const jetzt = Date.now(), abstand = jetzt - (letzte[name] ?? -Infinity);
       if (abstand < 0) { letzte[name] = jetzt; return false; }
@@ -3359,7 +2781,6 @@ module.exports = meta => {
       markiere();
       return true;
     }
-    // Wie oft innerhalb einer Minute: nur gezaehlte Ereignisse kommen hierher, und eine zurueckgestellte Uhr leert die Liste.
     function haeuftSich(l, jetzt, anzahl) {
       if (l.length && jetzt < l[l.length - 1]) l.length = 0;
       l.push(jetzt);
@@ -3367,7 +2788,6 @@ module.exports = meta => {
       return l.length >= anzahl;
     }
 
-    // Nur ein Tag nach dem letzten gezaehlten zaehlt; eine zurueckgestellte Uhr bringt nichts doppelt.
     function zaehleTag(jetzt) {
       const t = tagVon(jetzt), g = stand.tage;
       if (!(t > g.zuletzt)) return;
@@ -3382,7 +2802,6 @@ module.exports = meta => {
     }
 
     const kurz = b => ({ id: b.id, art: b.art, name: b.name });
-    /** Die Belohnungen, die genau der Schritt von Stufe alt auf Stufe neu bei dieser Karte frei macht, samt dem Titel bei Gold. */
     function freigeschaltet(k, alt, neu) {
       const r = BELOHNUNGEN.filter(b => b.karte === k.id && b.stufe > alt && b.stufe <= neu).map(kurz);
       if (alt < goldStufe(k) && neu >= goldStufe(k)) r.push({ id: 'title-' + k.id, art: 'title', name: 'Title: ' + k.name });
@@ -3392,7 +2811,6 @@ module.exports = meta => {
     function melde(l, sammel) {
       hoerer.forEach(fn => { try { fn(l, { sammel }); } catch (err) { console.error(err); } });
     }
-    /** Vergleicht jede Karte mit der gespeicherten Stufe und merkt neu erreichte. Die Karte "level" haengt an den Punkten aller Karten, deshalb wird wiederholt, bis nichts mehr wechselt. @returns {object[]} die neu erreichten Stufen, ein Level-Aufstieg mit dem Kennzeichen level */
     function pruefe({ sammel = false, still = false } = {}) {
       if (!stand) return [];
       const jetzt = Date.now(), vorher = {}, levelVor = levelVon(stand);
@@ -3411,17 +2829,16 @@ module.exports = meta => {
       return neu;
     }
 
-    const diashowLaeuft = () => slideShowManager.getTiming()?.running === true;
+    const diashowLaeuft = () => slideshowClock.getTiming()?.running === true;
     const bildGezeigt = () => liste().some(e => e.selected);
     const sichtbar = () => document.visibilityState === 'visible';
-    // Die Atmosphaere, die gerade wirklich laeuft: eingestellt, Discord sichtbar und nicht durch die Pause ohne Fokus angehalten.
     function laufendeAtmosphaere() {
-      const s = constants.settings || {}, a = s.transition?.atmosphere;
+      const s = runtime.settings || {}, a = s.transition?.atmosphere;
       if (!Object.hasOwn(atmosphereTypes, a) || a === 'none') return null;
       return atmospherePausiert({ sichtbar: sichtbar(), fokus: document.hasFocus(), pauseOhneFokus: s.atmospherePause === true }) ? null : a;
     }
     function zeitzaehler(sek) {
-      const z = stand.z, s = constants.settings || {}, t = s.transition || {};
+      const z = stand.z, s = runtime.settings || {}, t = s.transition || {};
       if (bildGezeigt()) stand.bildSek += sek;
       if (!sichtbar()) return;
       if (diashowLaeuft()) { z.laufSek += sek; if ((s.slideshow?.interval ?? 0) >= 600000) z.geduldSek += sek; }
@@ -3432,15 +2849,13 @@ module.exports = meta => {
       if (s.adjustment?.grayscale >= 100) z.noirSek += sek;
       if (glut.stand().laeuft) z.dunstSek += sek;
     }
-    // Zustaende, die zugleich gelten muessen oder an ein Datum gebunden sind.
     function bedingungen(jetzt) {
-      const s = constants.settings || {}, t = s.transition || {}, a = laufendeAtmosphaere(), d = new Date(jetzt);
+      const s = runtime.settings || {}, t = s.transition || {}, a = laufendeAtmosphaere(), d = new Date(jetzt);
       if (a === 'smoke' && d.getMonth() === 9 && d.getDate() === 31) setze('gruselig');
       if (a === 'snow' && d.getMonth() === 11) setze('gemuetlich');
       if (a && Object.hasOwn(ambientTypes, t.ambient) && t.ambient !== 'none' && s.adjustment?.parallax > 0) setze('schichten');
       if (a === 'smoke' && t.type === 'smoke' && glut.stand().laeuft) setze('rauchshow');
     }
-    // Fuenf Minuten am Stueck im Photo Mode: Der Eintritt merkt die Zeit, der Takt prueft, ob der Modus noch laeuft.
     function belichtung(jetzt) {
       if (fotoSeit == null) return;
       if (!fotoModus.art()) fotoSeit = null;
@@ -3451,7 +2866,6 @@ module.exports = meta => {
       if (!stand) return;
       const jetzt = Date.now(), vergangen = jetzt - letzterTakt;
       letzterTakt = jetzt;
-      // Rueckwaerts oder stehend: nichts zaehlt, der Bezugspunkt ist schon neu gesetzt.
       if (vergangen > 0) { zeitzaehler(Math.min(vergangen, TAKT_MAX_MS) / 1000); markiere(); }
       zaehleTag(jetzt);
       belichtung(jetzt);
@@ -3460,9 +2874,8 @@ module.exports = meta => {
     }
 
     const sicher = (name, fn) => (...args) => {
-      try { return fn(...args); } catch (err) { console.error('%c[DynamicBackgrounds] %cAchievements (' + name + ') failed:', "color:#DBDCA6;font-weight:bold", "", err); }
+      try { return fn(...args); } catch (err) { console.error('[DynamicBackgrounds] Achievements (' + name + ') failed:', err); }
     };
-    // Echter Bildwechsel (wechsleBild). Das Bild ist ein anderes, also beginnt die Dauer fuer steadfast von vorn.
     const wechsel = sicher('change', () => {
       if (!stand) return;
       stand.bildSek = 0;
@@ -3470,7 +2883,7 @@ module.exports = meta => {
       if (abstand < 0) letzterWechsel = jetzt;
       else if (abstand >= WECHSEL_MIN_MS) {
         letzterWechsel = jetzt;
-        const z = stand.z, s = constants.settings || {}, t = s.transition || {}, d = new Date(jetzt), tg = tagVon(jetzt);
+        const z = stand.z, s = runtime.settings || {}, t = s.transition || {}, d = new Date(jetzt), tg = tagVon(jetzt);
         z.wechsel++;
         if (d.getHours() === 3) z.nacht++;
         if (d.getHours() === 5 || d.getHours() === 6) setze('frueh');
@@ -3496,7 +2909,6 @@ module.exports = meta => {
       if (laufendeAtmosphaere()) setze('szenisch');
       markiere(); pruefe();
     });
-    // art: export, import, restore oder auto; ohne Angabe zaehlt nur die Sicherung selbst.
     const sicherung = sicher('backup', art => {
       if (!stand) return;
       stand.z.sicher++;
@@ -3510,20 +2922,17 @@ module.exports = meta => {
       markiere();
       pruefe();
     });
-    /** Ereignisse der Oberflaeche (besuch, einstellungen, pokal, viewer, chat, paste, drop, zip, geloescht, umsortiert, verschoben, weiter, zoom, streamer). */
     const ereignis = sicher('event', name => {
       if (!stand || !Object.hasOwn(EREIGNIS_MIN, name)) return;
       zaehleEreignis(name);
       pruefe();
     });
-    // Ein Bild wurde angenommen; herkunft sagt, ueber welchen Weg (drop, paste, chat, zip), sonst zaehlt nur der Bestand.
     const hinzugefuegt = sicher('added', herkunft => {
       if (!stand) return;
       if (Object.hasOwn(EREIGNIS_MIN, herkunft)) zaehleEreignis(herkunft);
       pruefe();
     });
     const REGLER = ['dimming', 'blur', 'grayscale', 'saturate', 'contrast', 'parallax'];
-    /** Jede Aenderung der Einstellungen (settingsStore.setze), mit dem alten und dem neuen Stand. */
     const einstellung = sicher('settings', (alt, neu) => {
       if (!stand || !alt || !neu) return;
       const jetzt = Date.now(), a = alt.adjustment || {}, n = neu.adjustment || {};
@@ -3547,7 +2956,6 @@ module.exports = meta => {
       pruefe();
     });
 
-    /* Konami-Code: Der Zuhoerer lebt nur, solange der Manager offen ist und die Achievements an sind. */
     const KONAMI = ['ArrowUp', 'ArrowUp', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'b', 'a'];
     const beiTaste = sicher('key', e => {
       if (!stand || e.repeat) return;
@@ -3582,26 +2990,22 @@ module.exports = meta => {
           if (sum === await signiere(inhalt)) { neu = bereinige(inhalt); alt = !!neu && inhalt.v !== FORMAT; }
         }
         if (nr !== epoche) return;
-        // Ausgeschaltet wird nur gelesen: kein Zaehlen, kein Schreiben, kein Takt, und ein ungueltiger Stand bleibt ohne Meldung.
-        if (!constants.settings?.achievements?.enabled) { gelesen = neu; bereit = true; nachZuruecksetzen(); geaendert(); return; }
+        if (!runtime.settings?.achievements?.enabled) { gelesen = neu; bereit = true; nachZuruecksetzen(); geaendert(); return; }
         const verworfen = !erster && !neu;
         gelesen = null;
         stand = neu || frisch();
         letzterTakt = Date.now(); letzterWechsel = -Infinity; vergiss();
         if (verworfen) UI.showToast('Achievement progress was changed outside the plugin and has been reset.', { type: 'warning' });
         zaehleTag(letzterTakt);
-        // Nach einem Verwerfen stimmen die abgeleiteten Karten still wieder; gesammelt gemeldet wird nur der erste Start und der Wechsel vom Grundgeruest.
         pruefe({ sammel: erster || alt, still: verworfen });
         if (erster || verworfen || alt) schreibe();
         taktTimer = setInterval(taktSicher, TAKT_MS);
         pflegeKonami();
-        // Erst jetzt ist entschieden, was frei ist: Eine geladene Wahl, die nicht (mehr) frei ist, faellt zurueck.
         bereit = true; nachZuruecksetzen(); geaendert();
       } finally {
         startet = false;
       }
     }
-    /** Haelt Takt und Schreiben an, schreibt den Stand und gibt ihn frei; die Abonnenten bleiben. Der Stand bleibt als gelesener fuer die Belohnungen. */
     function beende() {
       epoche++;
       clearInterval(taktTimer); taktTimer = null;
@@ -3614,10 +3018,8 @@ module.exports = meta => {
     }
     function stoppe() { beende(); gelesen = null; bereit = false; managerOffen = false; hoerer.clear(); lauscher.clear(); }
 
-    // Fuer Stellen im Manager: sofort melden statt auf den Takt zu warten, ohne dass ein Fehler dort etwas stoert.
     const pruefung = sicher('check', () => { pruefe(); });
 
-    /* Belohnungen */
     const frei = (b, s) => {
       if (b.frei || ERFOLGE_ALLES_FREI) return true;
       if (!s) return false;
@@ -3633,10 +3035,9 @@ module.exports = meta => {
       return k.schwellen.length === 1 ? 'Complete "' + k.name + '"' : STUFE_TEXT[STUFEN[b.stufe - 1]] + ' in "' + k.name + '"';
     }
     const titelListe = s => ERFOLGE_ALLES_FREI ? KATALOG.map(k => ({ id: k.id, name: k.name })) : s ? KATALOG.filter(k => (s.stufen[k.id]?.s || 0) >= goldStufe(k)).map(k => ({ id: k.id, name: k.name })) : [];
-    /* "locked": Bedingung nicht erfuellt; "soon": frei, aber der Effekt ist noch nicht gebaut; "free": waehlbar. */
     const statusVon = (b, r) => !frei(b, r) ? 'locked' : GEBAUT.has(b.id) ? 'free' : 'soon';
-    /** Darf dieser Wert in dieser Einstellung stehen? Nur gesperrte oder noch nicht gebaute Extras und unbekannte Werte der eigenen Auswahl sind es nicht; alles andere ist nicht Sache der Erfolge.
-        nachsichtig: Solange der Stand noch nicht gelesen ist (beim Laden der Einstellungen), bleibt ein gebautes Extra stehen, damit eine freie Wahl den Start nicht verliert; geprueft wird nach dem Lesen. */
+    // nachsichtig: Vor dem Lesen des Stands bleibt ein gebautes Extra stehen, damit die Wahl den Start
+    // überlebt.
     function pruefeWert(gruppe, schluessel, wert, nachsichtig) {
       const bs = BELOHNUNGEN.filter(b => b.feld && b.feld[0] === gruppe && b.feld[1] === schluessel);
       if (!bs.length || wert === bs[0].standard) return true;
@@ -3646,9 +3047,7 @@ module.exports = meta => {
       if (!b) return gruppe !== 'achievements';
       return GEBAUT.has(b.id) && (offen || statusVon(b, r) === 'free');
     }
-    // Ein Fehler beim Pruefen sperrt den Wert, statt ihn durchzulassen.
     const erlaubt = (gruppe, schluessel, wert) => { try { return pruefeWert(gruppe, schluessel, wert, false); } catch (err) { console.error(err); return false; } };
-    /** Die geladenen Einstellungen mit dem neutralen Wert dort, wo ein Extra nicht gebaut oder unbekannt ist. Liest keinen Stand und wartet auf nichts. */
     function bereinigeGeladene(s) {
       const r = { ...s };
       for (const f of FELDER) {
@@ -3658,31 +3057,26 @@ module.exports = meta => {
       }
       return r;
     }
-    /** Gewaehlte Einstellungen, die nun auf ein gesperrtes oder nicht gebautes Extra zeigen, mit dem neutralen Wert, auf den sie gehoeren. */
     function gesperrteWahl() {
-      const s = constants.settings || {}, aus = [];
+      const s = runtime.settings || {}, aus = [];
       for (const f of FELDER) {
         const wert = s[f.gruppe]?.[f.schluessel];
         if (wert !== undefined && !pruefeWert(f.gruppe, f.schluessel, wert, false)) aus.push({ gruppe: f.gruppe, schluessel: f.schluessel, standard: f.standard, wert });
       }
       return aus;
     }
-    // Nach dem Zuruecksetzen: Was gewaehlt ist und nun gesperrt, faellt auf den neutralen Wert zurueck, ueber den Weg, der es auch anwendet.
     const nachZuruecksetzen = sicher('afterReset', () => { for (const w of gesperrteWahl()) setzeEinstellung(w.gruppe, w.schluessel, w.standard); });
 
     return {
       starte, beende, stoppe, pruefe, pruefung, takt: taktSicher, wechsel, foto, sicherung, art, ereignis, hinzugefuegt, einstellung, managerAuf, managerZu, nachZuruecksetzen,
       laeuft: () => !!stand,
-      /** Ein-/Ausschalten zur Laufzeit: Einstellung setzen, dann Takt und Zustand starten oder beenden. */
       schalte(an) {
         settingsStore.setze(prev => ({ ...prev, achievements: { ...prev.achievements, enabled: !!an } }));
         if (an) return starte();
         beende();
         return Promise.resolve();
       },
-      /** fn(liste, { sammel }): liste sind die neu erreichten Stufen {id, name, bereich, stufe, stufeName, belohnungen}; ein Level-Aufstieg hat das Kennzeichen level (die neue Zahl); sammel ist wahr bei der einen Meldung des ersten Starts. */
       abonniere(fn) { hoerer.add(fn); return () => hoerer.delete(fn); },
-      /** Alle Karten; geheime sind bis zum Erreichen ohne Namen, Text und Fortschritt und zeigen nur ihren Hinweis. */
       karten() {
         if (!stand) return [];
         return KATALOG.map(k => {
@@ -3698,7 +3092,6 @@ module.exports = meta => {
           };
         });
       },
-      /** Alle Belohnungen mit Status (locked, soon, free); bei geheimer Quelle steht bis zur Freischaltung nur "Secret achievement". feld und standard nennen die Einstellung, in der das Extra gewaehlt wird (null: noch keine). */
       belohnungen() {
         const r = rohStand();
         return BELOHNUNGEN.map(b => {
@@ -3707,22 +3100,16 @@ module.exports = meta => {
         });
       },
       istFrei: id => { const b = BELOHNUNGEN.find(x => x.id === id); return !!b && frei(b, rohStand()); },
-      /** Darf dieser Wert gesetzt werden? Auch fuer Werte, die nichts mit Erfolgen zu tun haben: dann immer ja. */
       erlaubt,
       bereinigeGeladene,
-      /** Die Ids der Extras, deren Wert es schon gibt; ein Extra kommt dazu, sobald es gebaut ist. */
       gebaut: GEBAUT,
-      /** fn() bei jeder Aenderung, die eine Oberflaeche neu lesen muss: neue Stufe, Zuruecksetzen, Ein- und Ausschalten, Start. */
       beiAenderung(fn) { lauscher.add(fn); return () => lauscher.delete(fn); },
-      /** Level, Punkte, Punkte bis zum naechsten Level; von und bis sind die Punkte, zwischen denen das Level liegt. */
       level() {
         const r = rohStand(), p = r ? punkteVon(r) : 0, n = r ? levelVon(r) : 0;
         return { level: n, punkte: p, bisNaechstes: schwelle(n + 1) - p, von: schwelle(n), bis: schwelle(n + 1) };
       },
-      /** Verfuegbare Titel: jede Karte auf Gold oder hoeher liefert ihren Namen. */
       titel: () => titelListe(rohStand()),
       gesperrteWahl,
-      /** Leert den Stand; die abgeleiteten Karten stimmen sofort wieder, ohne Meldung. Gewaehlte Extras, die nun gesperrt sind, fallen zurueck. Ausgeschaltet geschieht nichts. */
       zuruecksetzen() {
         if (!stand) return;
         stand = frisch();
@@ -3736,12 +3123,6 @@ module.exports = meta => {
     };
   }();
 
-  /* PRIVACY SWITCH ---------------------------------------------------------
-     Der Zustand "verborgen" wird nie gemerkt, sondern bei jeder Frage neu aus
-     Einstellungen und Streamer-Modus entschieden (entscheideVerbergen). Wer ein
-     Bild zeigt oder eine Kategorie auflistet, fragt sperre(). Aendert sich das
-     Ergebnis (oder die Liste der privaten Kategorien), gleicht pruefe() die
-     Anzeige ab und meldet es den Oberflaechen. */
   const privacy = function () {
     let store = null, verbunden = null, letzterVersuch = 0, signatur = null, epoche = 0;
     let unsicherGemeldet = false, aufgehoben = null, poll = null, meldeTimer = null;
@@ -3755,7 +3136,7 @@ module.exports = meta => {
       letzterVersuch = Date.now();
       try { store = Webpack.getStore?.('StreamerModeStore') || null; } catch (err) { store = null; }
       if (store && !verbunden) {
-        try { store.addChangeListener(beiStreamer); verbunden = store; } catch (err) { /* ohne Zuhoerer faengt das Abfragen alle zwei Sekunden den Wechsel */ }
+        try { store.addChangeListener(beiStreamer); verbunden = store; } catch (err) { }
       }
       return store;
     }
@@ -3764,25 +3145,19 @@ module.exports = meta => {
       try {
         const roh = typeof s?.enabled === 'function' ? s.enabled() : s?.enabled;
         if (typeof roh === 'boolean') return { lesbar: true, an: roh };
-      } catch (err) { /* gilt als nicht lesbar */ }
+      } catch (err) { }
       return { lesbar: false, an: false };
     }
     function zustand() {
-      const s = constants.settings || {};
+      const s = runtime.settings || {};
       const st = streamer();
       return entscheideVerbergen({ schalter: s.privacyHidden, auto: s.privacyAuto, streamerAn: st.an, streamerLesbar: st.lesbar });
     }
     const verborgen = () => zustand().verborgen;
-    /* Darf ein Bild dieser Kategorie jetzt nicht gezeigt oder aufgelistet werden?
-       Die Einstellungen stehen in constants, bevor start() irgendetwas zeigt
-       (Object.assign vor create und setImage); ein Zeigen ohne sie gibt es nicht. */
-    const sperre = kategorie => verborgen() && istPrivateKategorie(constants.settings, kategorie);
+    const sperre = kategorie => verborgen() && istPrivateKategorie(runtime.settings, kategorie);
 
-    /* Ein Lesefehler gleich nach dem Start ist normal (der Store laedt spaeter);
-       gemeldet wird erst, wenn er ein paar Sekunden anhaelt und es private
-       Kategorien gibt. Bis dahin ist schon verborgen. */
     function meldeUnsicher(z) {
-      const liste = constants.settings?.privateCategories;
+      const liste = runtime.settings?.privateCategories;
       if (!z.unsicher || unsicherGemeldet || !Array.isArray(liste) || !liste.length) {
         if (!z.unsicher) { clearTimeout(meldeTimer); meldeTimer = null; }
         return;
@@ -3792,20 +3167,18 @@ module.exports = meta => {
         meldeTimer = null;
         if (!pluginLaeuft || unsicherGemeldet || !zustand().unsicher) return;
         unsicherGemeldet = true;
-        console.warn('%c[DynamicBackgrounds] %cThe state of Streamer Mode cannot be read; private categories are hidden to be safe.', "color:#DBDCA6;font-weight:bold", "");
+        console.warn('[DynamicBackgrounds] The state of Streamer Mode cannot be read; private categories are hidden to be safe.');
         UI.showToast('Streamer Mode could not be read, so private categories are hidden to be safe. You can turn off "Hide automatically in Streamer Mode" in the settings.', { type: 'warning', timeout: 15000 });
       }, UNSICHER_MELDUNG_MS);
     }
     function signaturJetzt() {
       const z = zustand();
-      const liste = constants.settings?.privateCategories;
+      const liste = runtime.settings?.privateCategories;
       return { z, sig: (z.verborgen ? '1' : '0') + '|' + (Array.isArray(liste) ? liste.join('\n') : '') };
     }
-    /* Die Abfrage alle zwei Sekunden ist das Netz unter dem Zuhoerer: Er kann
-       fehlen oder nach einem Discord-Update still werden. Sie laeuft, solange
-       automatisch verborgen wird, und liest nur den Wert. */
+    // Netz unter dem Zuhörer, der nach einem Discord-Update still werden kann.
     function pollAbgleichen() {
-      const noetig = constants.settings?.privacyAuto !== false;
+      const noetig = runtime.settings?.privacyAuto !== false;
       if (noetig && !poll) poll = setInterval(pruefe, 2000);
       else if (!noetig && poll) { clearInterval(poll); poll = null; }
     }
@@ -3817,8 +3190,7 @@ module.exports = meta => {
       if (sig === signatur) return;
       const warVerborgen = signatur?.[0] === '1';
       signatur = sig;
-      // Verborgen, ohne dass der Schalter oder ein Lesefehler es war: also der Streamer Mode.
-      if (z.verborgen && !warVerborgen && !z.unsicher && !constants.settings?.privacyHidden && constants.settings?.privateCategories?.length) erfolge.ereignis('streamer');
+      if (z.verborgen && !warVerborgen && !z.unsicher && !runtime.settings?.privacyHidden && runtime.settings?.privateCategories?.length) erfolge.ereignis('streamer');
       epoche++;
       try { anzeigeAbgleichen(); } catch (err) { console.error(err); }
       hoerer.forEach(fn => { try { fn(); } catch (err) { console.error(err); } });
@@ -3836,7 +3208,7 @@ module.exports = meta => {
       aufgehoben?.(); aufgehoben = null;
       clearInterval(poll); poll = null;
       clearTimeout(meldeTimer); meldeTimer = null;
-      try { verbunden?.removeChangeListener(beiStreamer); } catch (err) { /* schon weg */ }
+      try { verbunden?.removeChangeListener(beiStreamer); } catch (err) { }
       verbunden = null; store = null; letzterVersuch = 0; signatur = null;
       hoerer.clear();
     }
@@ -3844,63 +3216,45 @@ module.exports = meta => {
     return { start, stop, pruefe, verborgen, sperre, abonniere, epoche: () => epoche, zustand, streamerAn: () => streamer().an };
   }();
 
-  /** Oberflaechen zeichnen sich neu, wenn sich das Verbergen aendert. */
   function usePrivacy() {
     const [, setN] = useState(0);
     useEffect(() => privacy.abonniere(() => setN(n => n + 1)), []);
     return { verborgen: privacy.verborgen(), epoche: privacy.epoche() };
   }
 
-  /* Bringt die Anzeige mit dem Zustand in Einklang, nachdem sich das Verbergen
-     oder die Liste der privaten Kategorien geaendert hat: Was gezeigt wird und
-     nun gesperrt ist, verschwindet sofort aus beiden Ebenen; ist das gewaehlte
-     Bild gesperrt, tritt ein nicht privates an seine Stelle (nach den Regeln der
-     Diashow, sonst irgendeins), und gibt es keins, bleibt der Hintergrund leer.
-     Nach dem Aufheben kehrt das gewaehlte Bild zurueck, wenn nichts gezeigt wird. */
   function anzeigeAbgleichen() {
     if (!pluginLaeuft) return;
-    const gezeigt = viewTransition.gezeigteKategorie();
-    if (gezeigt != null && privacy.sperre(gezeigt)) viewTransition.leere();
-    viewTransition.saeubere();
-    // Der Zwischenspeicher der Akzentfarben kennt die Herkunft seiner Eintraege nicht; verborgen wird er geleert.
+    const gezeigt = backgroundLayer.gezeigteKategorie();
+    if (gezeigt != null && privacy.sperre(gezeigt)) backgroundLayer.leere();
+    backgroundLayer.saeubere();
     emberEditor.pruefe();
     if (privacy.verborgen()) { glut.saeubere(); accentVerwerfungen++; accentCache.clear(); quellenNetz.durchsuche(); }
     else quellenNetz.gibAlleFrei();
-    const liste = Array.isArray(constants._cachedImages) ? constants._cachedImages : [];
+    const liste = Array.isArray(runtime._cachedImages) ? runtime._cachedImages : [];
     const gewaehlt = liste.find(e => e.selected);
     if (!gewaehlt) return;
     if (privacy.sperre(gewaehlt.category || FALLBACK_CATEGORY)) {
-      const slideshow = constants.settings.slideshow;
+      const slideshow = runtime.settings.slideshow;
       let pool = diashowBilder(liste, slideshow, privacy.sperre);
       if (!pool.length) pool = diashowBilder(liste, {}, privacy.sperre);
       const ersatz = waehleNaechstes(pool, slideshow.shuffle);
       if (ersatz) wechsleBild(ersatz.id, { sofort: true });
       return;
     }
-    if (!viewTransition.zeigtBild()) wechsleBild(gewaehlt.id);
+    if (!backgroundLayer.zeigtBild()) wechsleBild(gewaehlt.id);
   }
 
-  /* NETZ GEGEN UNBEKANNTE ANZEIGEORTE ---------------------------------------
-     Private Bilder tauchen ausser in Bildebenen und Manager auch dort auf, wo
-     Discord sie zeigt (der Medien-Viewer des Managers) oder wo kuenftig etwas
-     entsteht. Beim Verbergen wird deshalb das ganze Dokument einmal nach img,
-     video, source und Inline-Hintergruenden durchsucht, deren Adresse zu einem
-     privaten Bild gehoert (Original, Vorschau, Diashow-Quelle). Die Adresse
-     wird nur aus dem Element genommen: Weder die Objekt-URLs noch der Zustand
-     der Oberflaeche werden angetastet, und der alte Wert wird gemerkt, damit
-     das Aufheben ihn zurueckgibt, falls das Element dann noch lebt. Die Ebenen
-     des Hintergrunds gehoeren viewTransition und bleiben hier aussen vor. */
   const quellenNetz = function () {
-    const gemerkt = new Map();   // Element -> { attrs, bg, anzeige, adressen }
+    const gemerkt = new Map();
     const urlsAus = text => [...String(text || '').matchAll(/url\(\s*(["']?)(.*?)\1\s*\)/g)].map(m => m[2]);
 
     function privateAdressen() {
       const adressen = new Set();
-      const listen = [constants._cachedImages, offenerManager?.bilder?.()];
+      const listen = [runtime._cachedImages, offenerManager?.bilder?.()];
       for (const liste of listen) {
         if (!Array.isArray(liste)) continue;
         for (const e of liste) {
-          if (!e || !istPrivateKategorie(constants.settings, e.category)) continue;
+          if (!e || !istPrivateKategorie(runtime.settings, e.category)) continue;
           for (const k of ['src', '_bgObjectURL', '_slideURL', '_thumbObjectURL']) if (typeof e[k] === 'string' && e[k]) adressen.add(e[k]);
         }
       }
@@ -3909,9 +3263,9 @@ module.exports = meta => {
     function gibFrei(el, e) {
       if (!el.isConnected) return;
       for (const [name, wert] of Object.entries(e.attrs || {})) {
-        try { if (!el.getAttribute(name)) el.setAttribute(name, wert); } catch (err) { /* Element ist weg */ }
+        try { if (!el.getAttribute(name)) el.setAttribute(name, wert); } catch (err) { }
       }
-      if (e.attrs && el.matches?.('video, source')) { try { (el.matches('source') ? el.parentElement : el)?.load?.(); } catch (err) { /* ohne Wiedergabe */ } }
+      if (e.attrs && el.matches?.('video, source')) { try { (el.matches('source') ? el.parentElement : el)?.load?.(); } catch (err) { } }
       if (e.bg != null && !el.style.backgroundImage) el.style.backgroundImage = e.bg;
       if (e.anzeige != null) el.style.display = e.anzeige;
     }
@@ -3920,19 +3274,15 @@ module.exports = meta => {
       for (const [el, e] of gemerkt) gibFrei(el, e);
       gemerkt.clear();
     }
-    /* Genau den Medien-Viewer schliessen, nach seinem Schluessel: Andere Dialoge
-       bleiben offen. Fehlt Discords Funktion, bleibt die Ebene, die ihn haelt,
-       unsichtbar (nur Anzeige, Aufheben zeigt sie wieder). */
+    // Fehlt Discords Funktion, wird die Ebene nur unsichtbar gemacht.
     const VIEWER_SCHLUESSEL = 'Media Viewer Modal';
     function schliesseViewer(el) {
-      try { Webpack.getModule(Filters.byStrings('onCloseCallback', '.find(', '.filter(', '.setState('), { searchExports: true })?.(VIEWER_SCHLUESSEL); } catch (err) { /* nicht gefunden */ }
-      /* Das Schliessen blendet aus. Das Bild ist schon leer, deshalb wird gewartet:
-         Eine gleich versteckte Ebene bliebe es auch fuer spaetere Dialoge. */
+      try { Webpack.getModule(Filters.byStrings('onCloseCallback', '.find(', '.filter(', '.setState('), { searchExports: true })?.(VIEWER_SCHLUESSEL); } catch (err) { }
+      // Verzögert: Eine sofort versteckte Ebene bliebe auch für spätere Dialoge versteckt.
       setTimeout(() => { if (privacy.verborgen() && el.isConnected) versteckeEbene(el); }, 900);
     }
     function versteckeEbene(el) {
-      const klasse = constants.layerContainerClass?.layerContainer;
-      // Discord hat mehrere solche Behaelter, deshalb vom Element aus gesucht.
+      const klasse = runtime.layerContainerClass?.layerContainer;
       let ebene = el;
       while (ebene && !(klasse && ebene.parentElement?.classList?.contains(klasse))) ebene = ebene.parentElement;
       if (!ebene) return;
@@ -3942,8 +3292,7 @@ module.exports = meta => {
       ebene.style.display = 'none';
       gemerkt.set(ebene, e);
     }
-    /* Eine Grossansicht, die beim Verbergen gerade erst laedt, erscheint danach.
-       Deshalb sucht das Netz je Verbergen noch ein paar Mal nach. */
+    // Eine Großansicht, die beim Verbergen noch lädt, erscheint erst danach.
     let nachsuche = null;
     function beendeNachsuche() {
       nachsuche?.forEach(clearTimeout);
@@ -3952,7 +3301,6 @@ module.exports = meta => {
     function durchsuche() {
       nachsuche ??= [400, 1200, 3000, 6000].map(ms => setTimeout(durchsuche, ms));
       const privat = privateAdressen();
-      // Was nicht mehr privat ist oder nicht mehr lebt, geht zurueck beziehungsweise vergessen.
       for (const [el, e] of gemerkt) {
         if (!el.isConnected) { gemerkt.delete(el); continue; }
         if (![...e.adressen].some(a => privat.has(a))) { gibFrei(el, e); gemerkt.delete(el); }
@@ -3972,7 +3320,7 @@ module.exports = meta => {
             el.removeAttribute(name);
             treffer = true;
           }
-          if (treffer && el.matches('video, source')) { try { (el.matches('source') ? el.parentElement : el)?.load?.(); } catch (err) { /* ohne Wiedergabe */ } }
+          if (treffer && el.matches('video, source')) { try { (el.matches('source') ? el.parentElement : el)?.load?.(); } catch (err) { } }
         }
         const bg = el.style?.backgroundImage;
         if (bg) {
@@ -3993,26 +3341,15 @@ module.exports = meta => {
     return { durchsuche, gibAlleFrei, anzahl: () => gemerkt.size };
   }();
 
-  /* PHOTO MODE -------------------------------------------------------------
-     Nur das Bild sehen. Ohne Klassennamen von Discord: Die Vorfahrenkette der
-     Bildebene bekommt ein Attribut, und eine CSS-Regel mit Kind-Kombinator
-     blendet alle Geschwister dieser Kette aus; neu auftauchende Elemente sind
-     damit erfasst. Im Ruhezustand ist nirgends ein Attribut gesetzt.
-     Zwei Arten: "halten" (Taste gedrueckt halten) und "rasten" (Knopf im Kopf
-     des Managers, endet mit der naechsten Taste oder dem naechsten Klick; der
-     beendende Klick oder Tastendruck wird verschluckt). */
+  // Ohne Klassennamen von Discord: Die Vorfahren der Bildebene bekommen ein Attribut, CSS blendet
+  // alle Geschwister aus.
   const fotoModus = function () {
     let art = null, markiert = [], rasten = null, nachlauf = null;
     const hoerer = new Set();
     const melde = () => hoerer.forEach(fn => { try { fn(art); } catch (err) { console.error(err); } });
 
-    /* Die Ereignisse, die zum beendenden Klick oder Tastendruck gehoeren, wuerden
-       sonst auf das Element darunter wirken; sie werden verschluckt, bis das
-       Ende dieses Drucks durch ist (endeTypen, mit kurzem Nachlauf, weil auf einen
-       Klick noch ein Kontextmenue-Ereignis folgen kann). Wie lange der Druck dauert,
-       ist offen; ein Zeitlimit gibt es erst ab dem Loslassen (loslassTypen), falls
-       danach kein Klick mehr kommt (etwa weil der Zeiger weggezogen wurde). Verliert
-       das Fenster den Fokus, kommt das Loslassen nie an, dann ist es zu Ende. */
+    // Auf einen Klick kann noch ein Kontextmenü-Ereignis folgen; verliert das Fenster den Fokus, kommt
+    // das Loslassen nie an.
     function verschluckeNachfolger(typen, endeTypen, loslassTypen = []) {
       nachlauf?.abort();
       const ac = new AbortController();
@@ -4047,7 +3384,7 @@ module.exports = meta => {
         if (neueArt === 'rasten' && art === 'halten') { art = 'rasten'; raste(); melde(); }
         return true;
       }
-      const ebene = viewTransition.bgContainer()?.parentElement;
+      const ebene = backgroundLayer.bgContainer()?.parentElement;
       if (!ebene) return false;
       art = neueArt;
       erfolge.foto(neueArt);
@@ -4069,13 +3406,12 @@ module.exports = meta => {
       markiert = [];
       melde();
     }
-    /** Taste waehrend des Rastens: beendet den Modus und wird verschluckt. @returns {boolean} ob das Ereignis hier erledigt ist */
     function verarbeiteTaste(e) {
       if (art !== 'rasten') return false;
       const kombi = tastenKombi(e);
       if (!kombi || e.repeat) return true;
-      // Die Taste zum Verbergen darf nie verschluckt werden: Sie beendet den Modus und wirkt trotzdem.
-      if (kombi === constants.settings?.privacyKey) { beende(); return false; }
+      // Die Taste zum Verbergen darf nie verschluckt werden.
+      if (kombi === runtime.settings?.privacyKey) { beende(); return false; }
       e.preventDefault();
       e.stopImmediatePropagation();
       beende();
@@ -4091,12 +3427,6 @@ module.exports = meta => {
     return { beginne, beende, verarbeiteTaste, stoppe, abonniere, art: () => art };
   }();
 
-  /* TASTEN -------------------------------------------------------------------
-     Zwei Tasten, beide nur bei Fokus auf Discord: Photo Mode (halten) und
-     Privacy Switch (umschalten). Im Textfeld wirken sie auch, weil das Chatfeld
-     fast immer den Fokus hat; pruefeTaste laesst nur Tasten zu, die dort nichts tippen. Die Zeile der
-     Einstellungsseite meldet ueber waehleZeile, welche Zeile gerade eine neue
-     Taste aufnimmt (hoechstens eine); dann bleibt dieser Zuhoerer still. */
   const tasten = function () {
     let ac = null, zeile = null;
     const zeilenHoerer = new Set();
@@ -4110,7 +3440,7 @@ module.exports = meta => {
       if (fotoModus.verarbeiteTaste(e)) return;
       const kombi = tastenKombi(e);
       if (!kombi) return;
-      const s = constants.settings || {};
+      const s = runtime.settings || {};
       const foto = !!s.photoKey && kombi === s.photoKey;
       const umschalten = !foto && !!s.privacyKey && kombi === s.privacyKey;
       if (!foto && !umschalten) return;
@@ -4119,11 +3449,11 @@ module.exports = meta => {
       e.stopPropagation();
       if (e.repeat) return;
       if (foto) fotoModus.beginne('halten');
-      else setzeEinstellung(null, 'privacyHidden', !constants.settings.privacyHidden);
+      else setzeEinstellung(null, 'privacyHidden', !runtime.settings.privacyHidden);
     }
     function beiLoslassen(e) {
       if (fotoModus.art() !== 'halten') return;
-      const teile = String(constants.settings?.photoKey || '').split('+');
+      const teile = String(runtime.settings?.photoKey || '').split('+');
       const code = teile.pop();
       const modifikator = { Control: 'Ctrl', Alt: 'Alt', Shift: 'Shift', Meta: 'Meta' }[e.key];
       if (!code || e.code === code || (modifikator && teile.includes(modifikator))) fotoModus.beende();
@@ -4141,36 +3471,24 @@ module.exports = meta => {
     return { start, stop, beiTaste, waehleZeile, zeile: () => zeile, abonniereZeile: fn => { zeilenHoerer.add(fn); return () => zeilenHoerer.delete(fn); } };
   }();
 
-  /* SPEICHER -----------------------------------------------------------------
-     Alles, was die Datenbank der Bilder liest oder schreibt, laeuft durch eine
-     Kette: ein Vorgang nach dem anderen, in der Reihenfolge des Einreihens.
-
-     Geschrieben wird als Aenderung. Die Kette vergleicht die Liste mit dem,
-     was nach dem letzten Laden oder Schreiben in der Datenbank liegt (basis)
-     und schreibt nur, was neu oder geaendert ist. Geloescht wird nur, was
-     ausdruecklich als geloescht gemerkt ist. Eine Liste, in der ein Bild
-     fehlt, loescht es nicht: Das alte Muster (alles loeschen, was nicht in der
-     Liste steht) hat Bilder verloren, wenn zwei Wege gleichzeitig schrieben,
-     etwa Kontextmenue und Diashow neben einem offenen Manager.
-
-     Vor dem ersten erfolgreichen Laden wird nichts geschrieben. */
+  // Gelöscht wird nur ausdrücklich Gemerktes: "Alles löschen, was nicht in der Liste steht" hat bei
+  // gleichzeitigen Schreibwegen Bilder verloren.
   const speicher = (() => {
     const STORE = 'images';
     let kette = Promise.resolve();
-    const basis = new Map();        // id -> Abbild des Datensatzes, wie er in der Datenbank liegt
-    const geloescht = new Set();    // ids, die der Nutzer geloescht hat und die noch aus der Datenbank muessen
+    const basis = new Map();
+    const geloescht = new Set();
     let geladen = false;
-    let hatteBilderMerker;          // aus BdApi.Data, einmal gelesen
+    let hatteBilderMerker;
     let verlustGemeldet = false;
 
     function einreihen(schritt) {
       const lauf = kette.then(schritt);
-      kette = lauf.catch(() => {});   // die Kette selbst bleibt immer benutzbar
+      kette = lauf.catch(() => {});
       return lauf;
     }
 
-    /* Merker, dass die Datenbank schon einmal Bilder hatte. Eine leere, neu
-       angelegte Datenbank ist dann kein frischer Start, sondern ein Verlust. */
+    // Ist eine Datenbank, die schon Bilder hatte, leer, ist das ein Verlust und kein frischer Start.
     function hatteBilder() {
       if (hatteBilderMerker === undefined) hatteBilderMerker = !!Data.load(meta.slug, 'hatteBilder');
       return hatteBilderMerker;
@@ -4182,39 +3500,30 @@ module.exports = meta => {
     }
 
     function melde(err) {
-      console.error('%c[DynamicBackgrounds] %cSaving failed:', "color:#DBDCA6;font-weight:bold", "", err);
+      console.error('[DynamicBackgrounds] Saving failed:', err);
       const { art, text } = beschreibeSpeicherfehler(err);
       meldeEinmal(art, text);
     }
     function meldeLadefehler(err) {
-      console.error('%c[DynamicBackgrounds] %cLoading failed:', "color:#DBDCA6;font-weight:bold", "", err);
+      console.error('[DynamicBackgrounds] Loading failed:', err);
       meldeEinmal('laden', 'Could not load the images: ' + (err?.message || err));
     }
 
-    /**
-     * Liest die Sammlung, stellt sie bei Bedarf um und setzt die Basis fuer das
-     * Schreiben. Die Datensaetze kommen nach `order` sortiert zurueck.
-     * @param {{standard?: boolean, mitOffenem?: boolean}} [optionen] standard: 'Standard' nach 'Uncategorized' umstellen (einmalig, vom Start gesteuert);
-     *   mitOffenem: Aenderungen, die noch nicht in der Datenbank liegen (gescheitertes Schreiben), aus dem Zwischenspeicher uebernehmen und offene Loeschungen beachten
-     */
     function lade({ standard = false, mitOffenem = false } = {}) {
       return einreihen(async () => {
         const zaehlerVorher = neuAngelegtZaehler;
         const db = await openDB(STORE);
         try {
           const records = await getAllItems(db, STORE);
-          // Vor dem Neusetzen der Basis bestimmen: Was der Zwischenspeicher mehr oder anders hat als die zuletzt bekannte Datenbank, wartet noch aufs Schreiben.
+          // Muss vor dem Neusetzen der Basis passieren.
           const dbAnzahl = records.length;
           const neuAngelegt = neuAngelegtZaehler !== zaehlerVorher;
-          const hatZwischenspeicher = mitOffenem && geladen && Array.isArray(constants._cachedImages);
-          /* Ist die Datenbank leer neu angelegt, waehrend der Zwischenspeicher noch Bilder hat
-             (der Speicher wurde mitten in der Sitzung geleert), gilt der ganze Zwischenspeicher als offen. */
+          const hatZwischenspeicher = mitOffenem && geladen && Array.isArray(runtime._cachedImages);
           const rettung = hatZwischenspeicher && neuAngelegt && dbAnzahl === 0;
           const offen = !hatZwischenspeicher ? []
-            : rettung ? constants._cachedImages.filter(e => e && e.id != null && !geloescht.has(e.id)).map(fuerDatenbank)
-              : planeSchreiben(constants._cachedImages, basis, geloescht).puts.map(p => p.abbild);
+            : rettung ? runtime._cachedImages.filter(e => e && e.id != null && !geloescht.has(e.id)).map(fuerDatenbank)
+              : planeSchreiben(runtime._cachedImages, basis, geloescht).puts.map(p => p.abbild);
           const offeneLoeschungen = mitOffenem ? new Set(geloescht) : new Set();
-          // Gespeicherte Objekt-URLs stammen aus einer frueheren Sitzung und sind tot.
           records.forEach(r => { r.src = null; });
           const vorStand = records.map(fuerDatenbank);
           const { geaendert, verschoben } = migriereSammlung(records, { standard });
@@ -4223,16 +3532,13 @@ module.exports = meta => {
             try {
               await schreibeInTransaktion(db, STORE, geaendert.map(fuerDatenbank), []);
             } catch (err) {
-              /* Die Umstellung ist im Speicher schon gemacht und die Anzeige
-                 stimmt. Als Basis gilt der alte Stand, damit das naechste
-                 Speichern sie nachholt. */
+              // Als Basis gilt der alte Stand, damit das nächste Speichern die Umstellung nachholt.
               geschrieben = false;
-              console.warn('%c[DynamicBackgrounds] %cCould not store the migrated records, will retry with the next save:', "color:#DBDCA6;font-weight:bold", "", err);
+              console.warn('[DynamicBackgrounds] Could not store the migrated records, will retry with the next save:', err);
             }
           }
           basis.clear();
           records.forEach((r, i) => basis.set(r.id, geschrieben ? fuerDatenbank(r) : vorStand[i]));
-          // Die Basis bleibt der Stand der Datenbank; was hier dazukommt, unterscheidet sich von ihr und wird mit dem naechsten Schreiben nachgeholt.
           for (let i = records.length - 1; i >= 0; i--) if (offeneLoeschungen.has(records[i].id)) records.splice(i, 1);
           for (const abbild of offen) {
             const rec = { ...abbild, src: null };
@@ -4244,7 +3550,7 @@ module.exports = meta => {
           if (dbAnzahl) {
             merkeBilder();
           } else if (neuAngelegt && (hatteBilder() || (rettung && offen.length))) {
-            // Bis zum Wiederherstellen oder Neustart wird nicht gesichert: Ein kleiner Stand soll die guten nicht verdraengen.
+            // Ein kleiner Stand soll die guten Sicherungen nicht verdrängen.
             sicherung.sperren();
             if (rettung && offen.length) {
               verlustGemeldet = true;
@@ -4261,15 +3567,9 @@ module.exports = meta => {
       });
     }
 
-    /**
-     * Schreibt die Differenz zwischen der Liste und der Datenbank. Die Liste
-     * wird erst gelesen, wenn der Vorgang an der Reihe ist, damit immer der
-     * neueste Stand ankommt.
-     * @param {() => ImageItem[]} holeListe
-     */
     function schreiben(holeListe) {
       return einreihen(async () => {
-        if (!geladen) return console.warn('%c[DynamicBackgrounds] %cImages were not loaded, saving skipped to protect the stored collection.', "color:#DBDCA6;font-weight:bold", "");
+        if (!geladen) return console.warn('[DynamicBackgrounds] Images were not loaded, saving skipped to protect the stored collection.');
         const liste = holeListe();
         if (!Array.isArray(liste)) return;
         const { puts, loeschIds } = planeSchreiben(liste, basis, geloescht);
@@ -4278,11 +3578,10 @@ module.exports = meta => {
         const db = await openDB(STORE);
         try {
           if (neuAngelegtZaehler !== zaehlerVorher && basis.size) {
-            /* Die Datenbank ist waehrend der Sitzung verschwunden und wurde eben
-               leer angelegt. Ein Schreiben der Aenderungen allein haette einen
-               Rest geschrieben und den Verlust verdeckt. */
-            basis.clear();   // sonst gilt der leere Speicher weiter als voll und nur ein Rest wuerde nachgeschrieben
-            sicherung.sperren();   // wie beim Laden: Ein kleiner Stand soll die guten Staende nicht verdraengen
+            // Die Datenbank ist mitten in der Sitzung verschwunden: Nur die Änderungen zu schreiben würde den
+            // Verlust verdecken.
+            basis.clear();
+            sicherung.sperren();
             const verloren = new Error('The image database was recreated.');
             verloren.name = 'DatabaseRecreated';
             throw verloren;
@@ -4298,22 +3597,12 @@ module.exports = meta => {
       }).catch(melde);
     }
 
-    /**
-     * Ersetzt die ganze Sammlung: Die neuen Datensaetze werden geschrieben und
-     * alle bisherigen geloescht, in einer Transaktion. Scheitert sie, bleibt
-     * die alte Sammlung unveraendert und der Fehler geht an den Aufrufer.
-     * Die neuen ids liegen hinter allen bekannten. Alle bisherigen ids bleiben
-     * als geloescht gemerkt, damit ein spaeter laufendes Schreiben aus einem
-     * veralteten Zustand sie nicht zurueckbringt; `uebernehmen` laeuft noch in
-     * diesem Schritt der Kette, bevor ein anderer Vorgang den Zustand sieht.
-     * @param {object[]} vorlagen Datensaetze ohne id
-     * @param {number[]} alteIds ids der bisherigen Sammlung aus Sicht des Aufrufers
-     * @param {(neu: object[]) => void} uebernehmen
-     */
+    // Alte ids bleiben als gelöscht gemerkt, damit ein veraltetes Schreiben sie nicht zurückbringt;
+    // uebernehmen läuft noch innerhalb der Kette.
     function ersetzen(vorlagen, alteIds, uebernehmen) {
       return einreihen(async () => {
         if (!geladen) throw new Error('The images are not loaded, nothing was changed.');
-        const zwischenspeicher = Array.isArray(constants._cachedImages) ? constants._cachedImages.map(e => e.id) : [];
+        const zwischenspeicher = Array.isArray(runtime._cachedImages) ? runtime._cachedImages.map(e => e.id) : [];
         const bekannt = new Set([...basis.keys(), ...geloescht, ...alteIds, ...zwischenspeicher].filter(id => id != null));
         let id = Math.max(0, ...bekannt);
         const neu = vorlagen.map(v => ({ ...v, id: ++id }));
@@ -4335,24 +3624,21 @@ module.exports = meta => {
       });
     }
 
-    /** Merkt Bilder als ausdruecklich geloescht; sie gehen mit dem naechsten Schreiben aus der Datenbank. */
     function merkeLoeschung(ids) {
       ids.forEach(id => geloescht.add(id));
     }
 
-    /** Loescht Bilder, die der Nutzer geloescht hat. */
     function loesche(ids) {
       merkeLoeschung(ids);
-      /* Auch der Zwischenspeicher verliert die Bilder, egal ob der Manager noch offen ist: Sonst schriebe das naechste Schreiben aus ihm oder ein Laden sie zurueck. */
-      if (Array.isArray(constants._cachedImages)) {
+      // Sonst schreibt das nächste Schreiben die Bilder aus dem Zwischenspeicher zurück.
+      if (Array.isArray(runtime._cachedImages)) {
         const weg = new Set(ids);
-        constants._cachedImages.filter(e => weg.has(e.id)).forEach(e => { releaseSlideSrc(e); clearObjectURL(e); });
-        constants._cachedImages = constants._cachedImages.filter(e => !weg.has(e.id));
+        runtime._cachedImages.filter(e => weg.has(e.id)).forEach(e => { releaseSlideSrc(e); clearObjectURL(e); });
+        runtime._cachedImages = runtime._cachedImages.filter(e => !weg.has(e.id));
       }
       return schreiben(() => []);
     }
 
-    /** Nach dem gewollten Loeschen der ganzen Datenbank: Es gibt nichts mehr, womit abzugleichen waere. */
     function zuruecksetzen() {
       basis.clear();
       geloescht.clear();
@@ -4360,75 +3646,54 @@ module.exports = meta => {
       Data.save(meta.slug, 'hatteBilder', false);
     }
 
-    /**
-     * Loescht auf Wunsch des Nutzers die ganze Datenbank. Als Schritt der Kette,
-     * damit kein eingereihtes Schreiben dazwischenlaeuft; die bisherigen ids
-     * bleiben als geloescht gemerkt, damit ein spaeteres aus einem veralteten
-     * Zustand die Bilder nicht zurueckbringt.
-     * @param {{geleert: (alte: Set<number>) => void, blockiert: () => void, fehler: (e: any) => void}} melder
-     */
     function leeren({ geleert, blockiert, fehler }) {
       return einreihen(() => new Promise(fertig => {
-        const req = indexedDB.deleteDatabase(DATA_BASE_NAME);
-        const bisherige = () => new Set([...basis.keys(), ...(constants._cachedImages || []).map(e => e.id)]);
+        const req = indexedDB.deleteDatabase(DB_NAME);
+        const bisherige = () => new Set([...basis.keys(), ...(runtime._cachedImages || []).map(e => e.id)]);
         let alte = null;
         req.onsuccess = () => {
           alte ??= bisherige();
           zuruecksetzen();
           merkeLoeschung(alte);
-          constants._cachedImages = (constants._cachedImages || []).filter(e => !alte.has(e.id));
+          (runtime._cachedImages || []).forEach(e => { if (alte.has(e.id)) { releaseSlideSrc(e); clearObjectURL(e); } });
+          runtime._cachedImages = (runtime._cachedImages || []).filter(e => !alte.has(e.id));
           geleert(alte);
           fertig();
-          // Nach einer Blockade kann es neue Bilder geben; die Datenbank ist jetzt leer, also muessen sie hinein.
-          if (constants._cachedImages.length) schreiben(() => constants._cachedImages);
+          if (runtime._cachedImages.length) schreiben(() => runtime._cachedImages);
         };
-        /* Geloescht wird erst, wenn die andere Verbindung schliesst; bis dahin darf
-           die Kette nicht haengen. Bilder, die ab jetzt dazukommen, sind nicht gemeint. */
+        // Bei einer Blockade darf die Kette nicht hängen.
         req.onblocked = () => { alte = bisherige(); blockiert(); fertig(); };
         req.onerror = e => { fehler(e.target?.error); fertig(); };
       }));
     }
 
-    /* Naechste id, die hinter allen ausdruecklich geloeschten liegt: Eine id, deren Loeschung noch offen ist, darf nicht an ein neues Bild gehen. */
     const naechsteNachGeloeschten = () => Math.max(0, ...geloescht) + 1;
     const abmelden = () => { geladen = false; };
 
     return { lade, schreiben, ersetzen, loesche, merkeLoeschung, zuruecksetzen, leeren, naechsteNachGeloeschten, abmelden, istGeladen: () => geladen, meldeLadefehler };
   })();
 
-  /* SICHERUNG ----------------------------------------------------------------
-     Discords IndexedDB kann leer werden, ohne dass das Plugin etwas dafuer
-     kann (siehe Vault, 2026-11-21). Deshalb liegt eine Kopie der Sammlung
-     ausserhalb davon, im BetterDiscord-Ordner.
-
-     Aufbau: <BetterDiscord>/DynamicBackgrounds-backup/
-       images/<sha256>.<endung>   jedes Bild einmal, nach Inhalt benannt
-       stands/stand-<ms>.json     ein Stand: Liste der Bilder, Kategorien
-
-     Hoechstens MAX_STAENDE Staende; Bilddateien, auf die kein Stand mehr
-     verweist, werden geloescht. Gesichert wird nur nach einer Aenderung an der
-     Sammlung, gebuendelt nach einer Ruhezeit. Das schont Speicherplatz und
-     Schreibzyklen: Ein Lauf schreibt nur die Bilder, deren Datei fehlt, und
-     eine kleine Liste. */
+  // Discords IndexedDB kann von allein leer werden, deshalb liegt eine Kopie im
+  // BetterDiscord-Ordner.
   const SICHERUNG_ORDNER = 'DynamicBackgrounds-backup';
   const sicherung = (() => {
     const MAX_STAENDE = 3;
     const RUHEZEIT_MS = 60 * 1000;
     const START_VERZOEGERUNG_MS = 20 * 1000;
     const RESERVE_BYTES = 512 * 1024 * 1024;
-    const merker = new WeakMap();   // Blob -> { hash, ext }, damit unveraenderte Bilder nicht erneut gelesen werden
+    const merker = new WeakMap();
     let timer = null, laeuft = false, nochmal = false, gestoppt = false, gesperrt = false;
-    let staendeCache = [];          // neueste zuerst, fuer das Menue
-    let werkzeug;                   // undefined: nicht versucht, null: nicht verfuegbar
+    let staendeCache = [];
+    let werkzeug;
 
     function dateisystem() {
       if (werkzeug === undefined) {
         try {
-          // Callback-Form, wie in der Update-Pruefung: fs.promises gibt es im Renderer nicht.
+          // fs.promises gibt es im Renderer nicht.
           werkzeug = { fs: require('fs'), path: require('path') };
         } catch (e) {
           werkzeug = null;
-          console.warn('%c[DynamicBackgrounds] %cNo file access, backups are disabled:', "color:#DBDCA6;font-weight:bold", "", e);
+          console.warn('[DynamicBackgrounds] No file access, backups are disabled:', e);
         }
       }
       return werkzeug;
@@ -4439,7 +3704,7 @@ module.exports = meta => {
     }
     const aufruf = (fn, ...args) => new Promise((ok, fehler) => fn(...args, (err, res) => err ? fehler(err) : ok(res)));
     const hex = buffer => Array.from(new Uint8Array(buffer), b => b.toString(16).padStart(2, '0')).join('');
-    // BetterDiscords fs im Renderer liefert Fehler ohne code, ENOENT steht dort nur am Anfang der Meldung (gemessen 2026-11-29).
+    // BetterDiscords fs liefert Fehler ohne code, ENOENT steht nur am Anfang der Meldung.
     const fehlt = e => e?.code === 'ENOENT' || /^ENOENT\b/.test(e?.message || '');
 
     async function liesVerzeichnis(verz) {
@@ -4458,13 +3723,8 @@ module.exports = meta => {
       }
     }
 
-    /* Liest die Staende. Eine Datei, deren Inhalt kein Stand ist (kein JSON
-       oder keine Bilderliste), kommt in den Ordner der defekten Staende und
-       wird dort nie automatisch geloescht; danach stoert sie nichts mehr. Eine
-       Datei, die sich nur nicht lesen laesst (gesperrt), bleibt liegen und
-       zaehlt als unlesbar: Ihre Bilder sind unbekannt, also darf der Lauf
-       nichts aufraeumen. Die Zahl gehoert zum Aufruf, nicht zum Objekt, weil
-       Laeufe sich ueberlappen koennen. */
+    // Defekte Stände werden verschoben statt gelöscht; ist einer nur unlesbar, darf der Lauf nichts
+    // aufräumen.
     async function liesStaende() {
       const { fs, path } = dateisystem();
       const verz = path.join(wurzel(), 'stands');
@@ -4474,18 +3734,18 @@ module.exports = meta => {
       const leseEinmal = async datei => {
         const text = await aufruf(fs.readFile, path.join(verz, datei), 'utf8');
         let stand = null;
-        try { stand = JSON.parse(text); } catch (e) { /* defekt, siehe unten */ }
+        try { stand = JSON.parse(text); } catch (e) { }
         return stand && Array.isArray(stand.images) ? stand : null;
       };
       let verschoben = 0;
       for (const datei of namen) {
         try {
           let stand = await leseEinmal(datei);
-          /* Eine Datei, die leer oder gekuerzt gelesen wird, kann kurz gesperrt sein (Virenscanner): Vor dem Verschieben noch einmal lesen. */
+          // Leer oder gekürzt kann auch nur ein Virenscanner sein, deshalb noch einmal lesen.
           if (!stand) { await new Promise(r => setTimeout(r, 300)); stand = await leseEinmal(datei); }
           if (stand) { out.push({ ...stand, datei }); continue; }
         } catch (e) {
-          if (fehlt(e)) continue;   // ein anderer Lauf hat sie gerade verschoben
+          if (fehlt(e)) continue;
           unlesbar++;
           console.warn('[DynamicBackgrounds] Backup state could not be read, nothing will be cleaned up:', datei, e.message);
           continue;
@@ -4496,7 +3756,6 @@ module.exports = meta => {
       return { staende: out, unlesbar, verschoben };
     }
 
-    /** @returns {Promise<boolean>} ob die Datei aus stands verschwunden ist */
     async function verschiebeDefekt(datei) {
       const { fs, path } = dateisystem();
       const defektVerz = path.join(wurzel(), 'stands-defekt');
@@ -4512,7 +3771,6 @@ module.exports = meta => {
       }
     }
 
-    /** Namen aus `nachName`, deren Datei im Ordner existiert und die Groesse des Bildes hat. */
     async function intakteDateien(bilderVerz, nachName) {
       const { fs, path } = dateisystem();
       const intakt = new Set();
@@ -4531,14 +3789,11 @@ module.exports = meta => {
       let m = merker.get(blob);
       if (m) return m;
       const bytes = new Uint8Array(await blob.arrayBuffer());
-      m = { hash: hex(await crypto.subtle.digest('SHA-256', bytes)), ext: endungFuer(getImageType(bytes) || blob.type) };
+      m = { hash: hex(await crypto.subtle.digest('SHA-256', bytes)), ext: endungFuer(detectImageType(bytes) || blob.type) };
       merker.set(blob, m);
       return m;
     }
 
-    /* Die Sammlung als Liste von Eintraegen, nach Reihenfolge; der Platz in der
-       Liste ersetzt den Wert von order, damit Luecken nach dem Loeschen keinen
-       Unterschied machen. */
     async function beschreibe(liste) {
       const sortiert = liste.filter(e => e?.image instanceof Blob)
         .sort((a, b) => reihenfolgeVon(a) - reihenfolgeVon(b) || (a.id ?? 0) - (b.id ?? 0));
@@ -4555,10 +3810,9 @@ module.exports = meta => {
     }
 
     function kategorienFuer(eintraege) {
-      return [...new Set([FALLBACK_CATEGORY, ...(constants.settings?.categories || []), ...eintraege.map(e => e.category)])].filter(Boolean);
+      return [...new Set([FALLBACK_CATEGORY, ...(runtime.settings?.categories || []), ...eintraege.map(e => e.category)])].filter(Boolean);
     }
 
-    /** Freier Platz in Bytes oder null, wenn er sich nicht messen laesst. */
     async function freierPlatz(verz) {
       const { fs } = dateisystem();
       if (typeof fs.statfs === 'function') {
@@ -4570,7 +3824,6 @@ module.exports = meta => {
         }
       }
       try {
-        // Nur eine Naeherung: gemessen wird der Speicher des Browsers, nicht das Laufwerk des Ordners.
         const s = await navigator.storage?.estimate?.();
         if (s && Number.isFinite(s.quota) && Number.isFinite(s.usage)) return s.quota - s.usage;
       } catch (e) {
@@ -4581,8 +3834,8 @@ module.exports = meta => {
 
     async function lauf() {
       if (gesperrt || !dateisystem() || !speicher.istGeladen()) return;
-      // Eine leere Sammlung wird nie gesichert, sonst verdraengt sie die guten Staende.
-      const liste = constants._cachedImages;
+      // Eine leere Sammlung nie sichern, sie verdrängt sonst die guten Stände.
+      const liste = runtime._cachedImages;
       if (!Array.isArray(liste) || !liste.length) return;
       const { fs, path } = dateisystem();
 
@@ -4596,19 +3849,16 @@ module.exports = meta => {
       const nachName = new Map();
       for (const b of beschr) { const n = bildDateiName(b.eintrag); if (!nachName.has(n)) nachName.set(n, b.item); }
 
-      /* Ein Stand, der zur Sammlung passt, genuegt nur, wenn seine Bilddateien da sind und die Groesse des Bildes haben; sonst werden die fehlenden nachgeschrieben. */
       const intakt = await intakteDateien(bilderVerz, nachName);
       const passt = staende.length > 0 && standPasst(staende[staende.length - 1], eintraege, kategorien);
       if (passt && intakt.size === nachName.size) return;
 
       await aufruf(fs.mkdir, bilderVerz, { recursive: true });
       await aufruf(fs.mkdir, standVerz, { recursive: true });
-      // Reste eines abgebrochenen Laufs
       const bilderDateien = await liesVerzeichnis(bilderVerz);
       for (const n of bilderDateien) if (n.endsWith('.tmp')) await entferne(path.join(bilderVerz, n));
       for (const n of await liesVerzeichnis(standVerz)) if (n.endsWith('.tmp')) await entferne(path.join(standVerz, n));
 
-      // Eine Datei mit falscher Groesse gilt als fehlend und wird ueberschrieben.
       const vorhandeneBilder = new Set(bilderDateien.filter(n => !n.endsWith('.tmp') && (!nachName.has(n) || intakt.has(n))));
       const neuerStand = passt ? null : { datei: 'stand-' + Date.now() + '.json', format: 1, created: new Date().toISOString(), categories: kategorien, images: eintraege };
       const plan = neuerStand
@@ -4618,13 +3868,13 @@ module.exports = meta => {
       const benoetigt = plan.schreibeBilder.reduce((s, n) => s + (nachName.get(n)?.image.size || 0), 0);
       const frei = await freierPlatz(wurzel());
       if (frei === null) {
-        console.log('%c[DynamicBackgrounds] %cFree disk space cannot be measured, writing the backup without the check.', "color:#DBDCA6;font-weight:bold", "");
+        console.log('[DynamicBackgrounds] Free disk space cannot be measured, writing the backup without the check.');
       } else if (frei < benoetigt + RESERVE_BYTES) {
         console.warn('[DynamicBackgrounds] Backup skipped: needs ' + formatNumber(benoetigt) + ' plus reserve, ' + formatNumber(Math.max(0, frei)) + ' free.');
         return meldeEinmal('sicherungPlatz', 'Backup skipped: not enough free disk space for the backup folder (' + formatNumber(Math.max(0, frei)) + ' free).', 'warning');
       }
 
-      // Erst die Bilder (temporaer, dann umbenannt), zuletzt der Stand: Ein Abbruch hinterlaesst nie einen Stand, der auf fehlende Dateien zeigt.
+      // Der Stand zuletzt, damit ein Abbruch nie einen Stand mit fehlenden Dateien hinterlässt.
       for (const name of plan.schreibeBilder) {
         const bytes = new Uint8Array(await nachName.get(name).image.arrayBuffer());
         const ziel = path.join(bilderVerz, name);
@@ -4640,10 +3890,10 @@ module.exports = meta => {
       }
 
       for (const n of plan.loescheStaende) await entferne(path.join(standVerz, n));
-      // Auch nach einem verschobenen Stand wird in diesem Lauf nichts aufgeraeumt: Dessen Bilder waeren sonst sofort weg, falls er nur gesperrt war.
+      // Sonst wären die Bilder eines nur gesperrten Stands sofort weg.
       if (!unlesbar && !verschoben) for (const n of plan.loescheBilder) await entferne(path.join(bilderVerz, n));
       await liesStaende();
-      console.log('%c[DynamicBackgrounds] %cBackup ' + (neuerStand ? 'written' : 'repaired') + ': ' + eintraege.length + ' image(s), ' + plan.schreibeBilder.length + ' new file(s).', "color:#DBDCA6;font-weight:bold", "");
+      console.log('[DynamicBackgrounds] Backup ' + (neuerStand ? 'written' : 'repaired') + ': ' + eintraege.length + ' image(s), ' + plan.schreibeBilder.length + ' new file(s).');
     }
 
     function starte() {
@@ -4651,7 +3901,7 @@ module.exports = meta => {
       if (laeuft) { nochmal = true; return; }
       laeuft = true;
       lauf().catch(err => {
-        console.error('%c[DynamicBackgrounds] %cBackup failed:', "color:#DBDCA6;font-weight:bold", "", err);
+        console.error('[DynamicBackgrounds] Backup failed:', err);
         meldeEinmal('sicherungFehler', 'Backup failed: ' + (err?.message || err), 'error');
       }).finally(() => {
         laeuft = false;
@@ -4659,19 +3909,12 @@ module.exports = meta => {
       });
     }
 
-    /** Plant einen Lauf nach einer Ruhezeit; jede weitere Aenderung schiebt ihn nach hinten. */
     function planen(verzoegerung = RUHEZEIT_MS) {
       if (gestoppt) return;
       clearTimeout(timer);
       timer = setTimeout(starte, verzoegerung);
     }
 
-    /**
-     * Liest die Bilddateien eines Standes und prueft sie gegen den Hash.
-     * Fehlt eine Datei oder stimmt sie nicht, wird nichts zurueckgegeben, damit
-     * ein Wiederherstellen nie halb ersetzt.
-     * @returns {Promise<{eintrag: object, datei: File}[]>}
-     */
     async function ladeStand(stand) {
       if (!dateisystem()) throw new Error('No file access.');
       const { fs, path } = dateisystem();
@@ -4681,10 +3924,11 @@ module.exports = meta => {
       for (const eintrag of stand.images) {
         const name = bildDateiName(eintrag);
         try {
-          // Ohne encoding: null liefert readFile im Renderer einen UTF-8-dekodierten String, und Bytes ueber 127 gehen verloren.
+          // Ohne encoding: null liefert readFile im Renderer einen String, und Bytes über 127 gehen
+          // verloren.
           const bytes = new Uint8Array(await aufruf(fs.readFile, path.join(verz, name), { encoding: null }));
           if (hex(await crypto.subtle.digest('SHA-256', bytes)) !== eintrag.hash) throw new Error('damaged');
-          out.push({ eintrag, datei: new File([bytes], eintrag.name || name, { type: getImageType(bytes) || 'application/octet-stream' }) });
+          out.push({ eintrag, datei: new File([bytes], eintrag.name || name, { type: detectImageType(bytes) || 'application/octet-stream' }) });
         } catch (e) {
           console.warn('[DynamicBackgrounds] Backup file unusable:', name, e.message);
           fehlt++;
@@ -4706,80 +3950,73 @@ module.exports = meta => {
     };
   })();
 
-  /**
-   * Custom hook for IndexedDB.
-   * @param {string} storeName - The name of the object store.
-   * @returns {[ImageItem[], React.Dispatch<React.SetStateAction<ImageItem[]>>, boolean]} The items, a setter and whether loading has finished.
-   */
-  function useIDB(storeName = 'images') {
-    /** @type [ImageItem[], React.Dispatch<React.SetStateAction<ImageItem[]>>] */
-    const [items, setItems] = useState([]);
-    // Ohne diese Meldung wuerde die leere Liste vor dem Laden als leere Sammlung erscheinen.
+  function useImageStore(storeName = 'images') {
+    const [items, setShown] = useState([]);
     const [ready, setReady] = useState(false);
-    const countEffect = useRef(0);
-    // Vor dem erfolgreichen Laden darf nichts geschrieben werden: Der Zustand ist dann nicht die Sammlung.
-    const loadedRef = useRef(false);
-    const itemsRef = useRef(items);
+    const state = useRef({ items: [], loaded: false, closed: false });
+
+    const setItems = useCallback(update => {
+      const current = state.current;
+      // Vor dem Laden würde eine Teilliste den gespeicherten Bestand ersetzen.
+      if (!current.loaded || current.closed) return;
+      const next = typeof update === 'function' ? update(current.items) : update;
+      if (next === current.items) return;
+      current.items = next;
+      setShown(next);
+      if (pluginLaeuft) {
+        cacheAktualisieren(next);
+        erfolge.pruefung();
+      }
+      speicher.schreiben(() => current.items);
+    }, []);
 
     useEffect(() => {
-      let aus = false;
-      const handle = { setImages: setItems, istGeladen: () => loadedRef.current, bilder: () => itemsRef.current };
+      const current = state.current;
+      current.closed = false;
+      const handle = {
+        setImages: setItems,
+        istGeladen: () => current.loaded,
+        bilder: () => current.items
+      };
       offenerManager = handle;
       erfolge.managerAuf();
       sicherung.aktualisiereStaende();
+
       speicher.lade({ mitOffenem: true }).then(({ records }) => {
-        if (aus) return;
-        loadedRef.current = true;
-        setItems(records.map(e => {
-          if (!e.src) ensureObjectURL(e);
-          return e;
-        }));
-        /* Fehlende Vorschauen im Hintergrund nachrechnen. Solange sie fehlen,
-           zeigt das Raster die Originale, es ist also nur langsam, nie leer. */
-        backfillThumbs(records, () => setItems(prev => [...prev]));
+        if (current.closed) return;
+        records.forEach(item => ensureObjectURL(item));
+        current.loaded = true;
         setReady(true);
-      }).catch(err => speicher.meldeLadefehler(err));
+        // Speichert auch ohne Änderung, damit ein beim Laden gescheitertes Schreiben nachgeholt wird.
+        setItems(records);
+        backfillThumbs(records, () => setItems(list => [...list]));
+      }).catch(error => {
+        console.error('[DynamicBackgrounds] Loading images failed', error);
+        speicher.meldeLadefehler(error);
+      });
+
       return () => {
-        aus = true;
-        if (offenerManager === handle) { offenerManager = null; erfolge.managerZu(); }
-        if (!loadedRef.current) return;
-        const endstand = itemsRef.current;
-        if (!pluginLaeuft) return void speicher.schreiben(() => endstand);
-        /* Der Zwischenspeicher der Diashow bekommt den Endstand. Nur das laufende
-           Bild behaelt seine Quelle; die anderen erzeugt die Diashow bei Bedarf neu. */
-        cacheAktualisieren(endstand);
-        constants._cachedImages.forEach(e => {
-          if (!e.selected) { e.src = null; e._bgObjectURL = null; e._thumbObjectURL = null; }
+        current.closed = true;
+        const owner = offenerManager === handle;
+        if (owner) {
+          offenerManager = null;
+          // Sonst nimmt ein abgelöster Manager dem neuen den Zuhörer weg.
+          erfolge.managerZu();
+        }
+        if (!current.loaded) return;
+        current.items.forEach(item => {
+          if (!pluginLaeuft || !item.selected) clearObjectURL(item);
         });
-        // Das Schliessen schreibt durch dieselbe Kette wie jedes andere Speichern.
-        speicher.schreiben(() => constants._cachedImages);
+        // Ein abgelöster Manager kennt spätere Änderungen nicht und darf sie nicht überschreiben.
+        if (!owner) return;
+        if (pluginLaeuft) cacheAktualisieren(current.items);
+        speicher.schreiben(() => current.items);
       };
     }, []);
-    useEffect(() => { itemsRef.current = items }, [items]);
-
-    useEffect(() => {
-      countEffect.current++;
-      if (countEffect.current > 1) {
-        if (!loadedRef.current) return console.warn('%c[DynamicBackgrounds] %cImages were not loaded, saving skipped to protect the stored collection.', "color:#DBDCA6;font-weight:bold", "");
-        if (pluginLaeuft) { cacheAktualisieren(items); erfolge.pruefung(); }
-        // Die Kette liest den neuesten Zustand erst, wenn sie an der Reihe ist.
-        speicher.schreiben(() => itemsRef.current);
-      }
-    }, [items]);
 
     return [items, setItems, ready];
-  };
+  }
 
-  /**
-   * Ersetzt die Sammlung durch einen Stand der Sicherung. Das geht unabhaengig
-   * davon, ob der Manager offen ist: Geschrieben wird durch die Speicherkette
-   * in einer Transaktion (neue Datensaetze dazu, alte weg), erst danach folgen
-   * Zwischenspeicher, ein noch offener Manager und die Einstellungen. Scheitert
-   * etwas davor, ist nichts veraendert und der Fehler geht an den Aufrufer.
-   * @param {object} stand
-   * @param {number[]} alteIds ids der Sammlung, wie der Aufrufer sie sieht
-   * @returns {Promise<object[]>} die neuen Eintraege
-   */
   async function stelleWiederHer(stand, alteIds = []) {
     const dateien = await sicherung.ladeStand(stand);
     // Ein Stand ohne Bilder darf die Sammlung nicht leeren.
@@ -4790,14 +4027,13 @@ module.exports = meta => {
     }
     return speicher.ersetzen(vorlagen, alteIds, neu => {
       sicherung.entsperren();
-      // Die alten Eintraege des Zwischenspeichers verschwinden, ihre Objekt-URLs werden freigegeben.
-      if (pluginLaeuft && Array.isArray(constants._cachedImages)) constants._cachedImages.forEach(e => { releaseSlideSrc(e); clearObjectURL(e); });
+      if (pluginLaeuft && Array.isArray(runtime._cachedImages)) runtime._cachedImages.forEach(e => { releaseSlideSrc(e); clearObjectURL(e); });
       if (offenerManager) {
         neu.forEach(e => ensureObjectURL(e));
         if (pluginLaeuft) cacheAktualisieren(neu);
         offenerManager.setImages(neu);
       } else if (pluginLaeuft) {
-        constants._cachedImages = neu;
+        runtime._cachedImages = neu;
       }
       const kategorien = [...new Set([FALLBACK_CATEGORY, ...(stand.categories || []), ...neu.map(i => i.category)])];
       settingsStore.setze(prev => ({
@@ -4809,111 +4045,95 @@ module.exports = meta => {
     });
   }
 
-  // Components
-  function IconComponent({ onClick, ...props }) {
-    const handleKeyDown = useCallback(e => {
-      props.onKeyDown?.(e);
-      if (e.key === 'Enter' || e.key === ' ') onClick();
-    }, [onClick, props.onKeyDown]);
-    return jsx(IconButton, {
-      TooltipProps: { text: 'DynamicBackgrounds', position: 'bottom', shouldShow: props.showTooltip },
-      ButtonProps: {
-        ...props,
-        component: 'div',
-        tabIndex: '0',
-        onKeyDown: handleKeyDown,
-        onClick: onClick,
-        className: [constants.toolbarClasses?.iconWrapper, !props.showTooltip ? constants.toolbarClasses?.selected : undefined, constants.toolbarClasses?.clickable].join(' '),
-      },
-      SvgProps: {
-        path: "M20 4v12H8V4zm0-2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2m-8.5 9.67 1.69 2.26 2.48-3.1L19 15H9zM2 6v14c0 1.1.9 2 2 2h14v-2H4V6z",
-        className: constants.toolbarClasses?.icon,
-      }
-    })
-  }
-
   function ManagerComponent({ onRequestClose }) {
-    const mainComponent = useRef(null);
     const extras = useManagerExtras();
-    useEffect(() => {
-      let mouseDownOnPopout = false;
+    const frameRef = useRef(null);
+    const closeRef = useRef(onRequestClose);
+    closeRef.current = onRequestClose;
 
-      /* Drei Stufen, absichtlich in dieser Reihenfolge:
-
-         1. der Klassenname aus dem Webpack-Modul, wenn er auffindbar ist
-         2. sonst ueber das Attribut - der Name "layerContainer" ueberlebt einen
-            Hash-Wechsel, die Klasse selbst gibt es weiterhin
-         3. sonst das Fenster selbst als Bezug
-
-         Frueher stand hier ein hartes Aussteigen, wenn Schritt 1 fehlschlug.
-         Genau das ist passiert: Discord entfernte "trapClicks", der Selektor
-         wurde ".undefined", und mit dem Ausstieg wurden die Handler nie
-         installiert. Das Fenster liess sich dann nur noch ueber sein Symbol
-         schliessen, blieb ueber allem liegen und ging auch beim Oeffnen eines
-         anderen Plugins nicht weg.
-
-         Ein fehlender Klassenname darf eine Funktion verlangsamen oder
-         ungenauer machen, aber nicht abschalten. Fuer das Schliessen bei Klick
-         nach aussen genuegt das Fenster als Bezug voellig. */
-      const layerContainer =
-        reverseQuerySelector(mainComponent.current, '.' + constants.layerContainerClass?.layerContainer) ||
-        reverseQuerySelector(mainComponent.current, '[class*="layerContainer"]') ||
-        mainComponent.current;
-      if (!layerContainer) return;
-
-      const ctrl = new AbortController();
-      constants.settings.enableDrop && layerContainer.style.setProperty('z-index', '2002');
-      addEventListener('mousedown', e => {
-        mouseDownOnPopout = layerContainer.contains(e.target)
-      }, ctrl);
-      addEventListener('mouseup', e => {
-        // If a context menu was just opened by our code, suppress closing the popout briefly
-        if (constants._suppressClose) { constants._suppressClose = false; return; }
-
-        /* Liegt der Klick in einer Ebene UEBER der App, soll nichts zugehen -
-           sonst wuerde sich das Fenster beim Bedienen des eigenen Kontextmenues
-           selbst schliessen.
-
-           Hier stand vorher [class*="layer"] in der Aufzaehlung, und das war zu
-           grob: Discord haengt die gesamte App unter "layer__ baseLayer__".
-           Damit traf closest() bei JEDEM Klick, die Bedingung war immer wahr,
-           und das Fenster ging nie zu. Es liess sich nur noch ueber sein Symbol
-           schliessen und blieb ueber allem liegen.
-
-           Deshalb umgekehrt gefragt: Alles INNERHALB der Grundebene ist normaler
-           App-Inhalt und schliesst. Was darueber liegt, schliesst nicht.
-
-           Findet sich die Grundebene nicht mehr, wird bewusst auf "schliessen"
-           zurueckgefallen. Dann geht das Fenster einmal zu viel zu, statt gar
-           nicht mehr - das ist die harmlosere Richtung. */
-        const baseLayer = document.querySelector('[class*="baseLayer"]');
-        const ueberDerApp = (baseLayer ? !baseLayer.contains(e.target) : false)
-          || !!e.target.closest('[role="menu"], [role="listbox"], [role="dialog"]');
-
-        if (mouseDownOnPopout || layerContainer.contains(e.target) || e.target.closest('#' + meta.slug) || ueberDerApp) return;
-        onRequestClose();
-      }, ctrl);
-      addEventListener('keydown', e => {
-        // offene Loesch-Rueckfrage oder offenes Menue der drei Punkte: Esc bricht nur diese ab; in der Einstellungsansicht geht Esc einen Schritt zurueck, das macht die Ansicht selbst
-        e.key === 'Escape' && !document.querySelector('.DynamicBackgrounds-confirm, .DynamicBackgrounds-settingsView, .DynamicBackgrounds-moreMenu, .DynamicBackgrounds-emberEditor') && layerContainer.childElementCount === 1 && (onRequestClose(), e.stopPropagation())
-      }, { capture: true, signal: ctrl.signal });
-
-      return () => {
-        layerContainer.style.removeProperty('z-index');
-        ctrl.abort();
+    const findContainer = (frame) => {
+      const known = runtime.layerContainerClass?.layerContainer;
+      const selectors = [known && `.${known.split(' ')[0]}`, '[class*="layerContainer"]'];
+      for (const selector of selectors.filter(Boolean)) {
+        try {
+          const container = frame.closest(selector);
+          if (container) return container;
+        } catch {
+        }
       }
+      return frame;
+    };
+
+    useLayoutEffect(() => {
+      if (!runtime.settings.enableDrop) return undefined;
+      const container = findContainer(frameRef.current);
+      const previous = container.style.zIndex;
+      container.style.zIndex = '2002';
+      return () => {
+        container.style.zIndex = previous;
+      };
     }, []);
 
-    return jsx('div', {
-      ref: mainComponent,
-      role: "dialog",
-      tabIndex: "-1",
-      "aria-modal": "true",
-      style: { overflow: 'visible' },
-      className: [constants.messagesPopoutClasses?.messagesPopoutWrap, 'DynamicBackgrounds-popoutWrap'].filter(Boolean).join(' '),
-      // Rahmen, Glanz und Farbschema aus den Erfolgen: nur gesetzt, wenn frei und gewaehlt.
-      'data-frame': extras.frame, 'data-shine': extras.shine, 'data-scheme': extras.scheme
-    }, jsx('div', { className: 'DynamicBackgrounds-popoutInner' }, jsx(ManagerBody)) )
+    useEffect(() => {
+      const frame = frameRef.current;
+      let pressedOutside = false;
+
+      const isOutside = (target) => {
+        // Schon beim Drücken entfernte Elemente liegen scheinbar außen.
+        if (target.isConnected === false) return false;
+        if (findContainer(frame).contains(target)) return false;
+        if (target.closest(`[id="${meta.slug}"]`)) return false;
+        if (target.closest('[role="menu"], [role="listbox"], [role="dialog"]')) return false;
+        const base = document.querySelector('[class*="baseLayer"]');
+        return !base || base.contains(target);
+      };
+
+      const reset = () => {
+        pressedOutside = false;
+      };
+      const press = (event) => {
+        pressedOutside = isOutside(event.target);
+      };
+      const release = (event) => {
+        const close = pressedOutside && isOutside(event.target);
+        pressedOutside = false;
+        if (close) closeRef.current();
+      };
+      const keydown = (event) => {
+        if (event.key !== 'Escape') return;
+        if (document.querySelector('.DynamicBackgrounds-confirm, .DynamicBackgrounds-settingsView, .DynamicBackgrounds-moreMenu, .DynamicBackgrounds-emberEditor')) return;
+        const container = findContainer(frame);
+        if (container !== frame && container.children.length > 1) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        closeRef.current();
+      };
+
+      const listeners = [
+        ['mousedown', reset, true],
+        ['mousedown', press, false],
+        ['mouseup', release, false],
+        ['keydown', keydown, true],
+      ];
+      for (const [type, listener, capture] of listeners) window.addEventListener(type, listener, capture);
+      return () => {
+        for (const [type, listener, capture] of listeners) window.removeEventListener(type, listener, capture);
+      };
+    }, []);
+
+    return jsx(
+      'div',
+      {
+        ref: frameRef,
+        className: ['DynamicBackgrounds-popoutWrap', runtime.messagesPopoutClasses?.messagesPopoutWrap].filter(Boolean).join(' '),
+        role: 'dialog',
+        'aria-modal': true,
+        tabIndex: -1,
+        style: { overflow: 'visible' },
+        'data-frame': extras.frame, 'data-shine': extras.shine, 'data-scheme': extras.scheme,
+      },
+      jsx('div', { className: 'DynamicBackgrounds-popoutInner' }, jsx(ManagerBody)),
+    );
   }
 
   const HEAD_ICONS = {
@@ -4926,28 +4146,6 @@ module.exports = meta => {
     shuffle: 'M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z'
   };
 
-  /** Runder Knopf im Kopf. Das title-Attribut wird dort unterdrueckt, deshalb Discords Tooltip. */
-  function HeadButton({ label, tooltip, icon, size = 18, className, ...rest }) {
-    return jsx(constants.nativeUI.Tooltip, {
-      spacing: 8,
-      position: 'bottom',
-      color: 'primary',
-      hideOnClick: true,
-      text: tooltip || label,
-      children: ({ onContextMenu, ...tip }) => jsx('button', {
-        ...tip,
-        ...rest,
-        type: 'button',
-        'aria-label': label,
-        className: 'DynamicBackgrounds-headBtn' + (className ? ' ' + className : ''),
-        children: jsx('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true',
-          children: jsx('path', { d: HEAD_ICONS[icon] }) })
-      })
-    });
-  }
-
-  /** Das Bild hinter dem Kopf und die kleine scharfe Karte davor. Zwei Ebenen je Bild:
-      Das neue gleitet wie eine ausgeteilte Karte herein, das alte wird weggeschoben. */
   function HeadBackdrop({ url }) {
     const [st, setSt] = useState({ urls: [url || null, null], front: 0, n: 0 });
     useEffect(() => {
@@ -4955,7 +4153,6 @@ module.exports = meta => {
       let aus = false;
       const img = new Image();
       img.src = url;
-      // Erst blenden, wenn das Bild dekodiert ist, sonst blitzt die leere Ebene auf.
       (img.decode ? img.decode() : Promise.resolve()).catch(() => {}).then(() => {
         if (aus) return;
         setSt(s => {
@@ -4968,7 +4165,6 @@ module.exports = meta => {
       });
       return () => { aus = true; };
     }, [url]);
-    // "deal" und "out" gibt es erst nach dem ersten Wechsel, das erste Bild steht einfach da.
     const zustand = i => st.front === i ? ' on' + (st.n ? ' deal' : '') : (st.n ? ' out' : '');
     const ebenen = klasse => [0, 1].map(i => jsx('div', {
       key: i,
@@ -4982,10 +4178,6 @@ module.exports = meta => {
     ]);
   }
 
-  /* Magnetische Knoepfe: Kommt die Maus naeher als das 1,5-fache der Knopfgroesse,
-     zieht sich der Knopf um wenige Pixel zu ihr hin und federt beim Verlassen
-     zurueck. Bewegt wird ueber translate, damit die Skalierung bei Hover und
-     Druck (transform) unberuehrt bleibt. Hoechstens eine Berechnung je Frame. */
   function useMagnet(headRef) {
     useEffect(() => {
       const head = headRef.current;
@@ -4999,7 +4191,7 @@ module.exports = meta => {
           let dx = 0, dy = 0;
           if (pos) {
             const r = el.getBoundingClientRect();
-            // Die Mitte ohne die eigene Verschiebung, sonst schaukelt sich der Zug auf.
+            // Ohne Abzug der eigenen Verschiebung schaukelt sich der Zug auf.
             const cx = r.left + r.width / 2 - (el._mx || 0), cy = r.top + r.height / 2 - (el._my || 0);
             const ax = pos.x - cx, ay = pos.y - cy;
             const d = Math.hypot(ax, ay), radius = r.width * 1.5;
@@ -5026,7 +4218,6 @@ module.exports = meta => {
     }, []);
   }
 
-  /** Farbwelle beim Bildwechsel: Ein Ring in der neuen Akzentfarbe laeuft vom Abspielknopf ueber das Fenster. */
   function ColorWave({ onDone }) {
     const ref = useRef(null);
     useLayoutEffect(() => {
@@ -5040,7 +4231,6 @@ module.exports = meta => {
       el.style.setProperty('--wave-x', x + 'px');
       el.style.setProperty('--wave-y', y + 'px');
       el.style.setProperty('--wave-r', Math.round(weit * 1.2) + 'px');
-      // Notfall, falls das Ende der Animation nie gemeldet wird.
       const t = setTimeout(onDone, 1600);
       return () => clearTimeout(t);
     }, []);
@@ -5053,7 +4243,6 @@ module.exports = meta => {
     return s >= 60 && s % 60 === 0 ? `${s / 60} min` : `${s} s`;
   }
 
-  /** Kopf des Managers als Buehne: laufendes Bild, Kategorie und die Bedienung der Diashow. */
   function ManagerHead({ images, settings, currentId, clock, epoche, verborgen, onToggleRun, onNext, onToggleShuffle }) {
     const slideshow = settings.slideshow || {};
     const current = images.find(i => i.id === currentId) || null;
@@ -5065,11 +4254,9 @@ module.exports = meta => {
       : filters.length > 1 ? `${filters.length} categories`
       : 'All images';
 
-    // Dieselbe Auswahl und Reihenfolge wie im Takt der Diashow.
     const meta = useMemo(() => {
       if (!images.length) return '';
-      // Mit den echten Filtern der Diashow, nicht mit den angezeigten: So stimmt die Zahl mit dem Takt ueberein.
-      const pool = diashowBilder(images, constants.settings.slideshow, privacy.sperre);
+      const pool = diashowBilder(images, runtime.settings.slideshow, privacy.sperre);
       const teile = [];
       const pos = pool.findIndex(i => i.id === currentId);
       if (pos >= 0) teile.push(`${pos + 1} of ${pool.length}`);
@@ -5087,7 +4274,7 @@ module.exports = meta => {
     useMagnet(headRef);
 
     return jsx('div', { ref: headRef, className: 'DynamicBackgrounds-head' + (current ? ' hasCard' : '') }, [
-      // Der key erneuert die Ebenen, wenn sich das Verbergen aendert: Die auslaufende Ebene haelt sonst noch das alte Bild.
+      // Der key erneuert die Ebenen beim Verbergen, sonst hält die auslaufende noch das alte Bild.
       jsx(HeadBackdrop, { key: 'bg' + epoche, url: current ? ensureThumbURL(current) : null }),
       jsx('div', { key: 'shade', className: 'DynamicBackgrounds-headShade' }),
       jsx('div', { key: 'text', className: 'DynamicBackgrounds-headText' }, [
@@ -5104,7 +4291,6 @@ module.exports = meta => {
         jsx('div', { key: 'play', className: 'DynamicBackgrounds-playWrap' }, [
           jsx('svg', { key: 'ring', className: 'DynamicBackgrounds-ring', viewBox: '0 0 72 72', 'aria-hidden': 'true' }, [
             jsx('circle', { key: 't', className: 'DynamicBackgrounds-ringTrack', cx: 36, cy: 36, r: 33 }),
-            // Der key erneuert das Element bei jedem Wechsel, damit die Animation neu startet.
             jsx('circle', {
               key: 'b' + (clock ? clock.stamp : 0),
               className: 'DynamicBackgrounds-ringBar' + (ringRunning ? ' running' : ''),
@@ -5120,12 +4306,12 @@ module.exports = meta => {
         jsx(HeadButton, { key: 'next', icon: 'next', label: 'Show the next background now', onClick: onNext }),
         jsx(HeadButton, {
           key: 'privacy', icon: verborgen ? 'hidden' : 'visible', label: 'Privacy switch',
-          tooltip: constants.settings.privacyHidden ? 'Private categories are hidden. Click to show them.'
+          tooltip: runtime.settings.privacyHidden ? 'Private categories are hidden. Click to show them.'
             : privacy.zustand().unsicher ? 'Private categories are hidden because Streamer Mode cannot be read. Click to keep them hidden.'
             : verborgen ? 'Private categories are hidden while Streamer Mode is on. Click to keep them hidden.'
             : 'Hide private categories',
           'aria-pressed': !!verborgen,
-          onClick: () => setzeEinstellung(null, 'privacyHidden', !constants.settings.privacyHidden)
+          onClick: () => setzeEinstellung(null, 'privacyHidden', !runtime.settings.privacyHidden)
         }),
         jsx(HeadButton, {
           key: 'photo', icon: 'photo', label: 'Photo mode',
@@ -5136,17 +4322,9 @@ module.exports = meta => {
     ]);
   }
 
-  /* ---- Neigung der Stapel zur Maus ----
-     Die Werte gehen als CSS-Variablen auf das Stapelelement (hoechstens einmal
-     je Frame) und werden erst vom Faecher darunter ausgewertet. So bleibt das
-     transform der einzelnen Karten unberuehrt. React kennt diese Variablen
-     nicht, ein Rendern setzt sie also nicht zurueck. */
-  /* Dieselbe Logik fuer Stapel und Kacheln, nur unterschiedlich stark. Mit
-     der Neigung setzt sie die Lichtreflex-Position (--holo-x/--holo-y in
-     Prozent der Karte), die der Holo-Glanz im CSS auswertet. Beim Stapel setzt
-     sie die Werte auf der obersten und der wandernden Karte, jeweils nach deren
-     eigenem Kasten, sonst bewegte sich der Reflex mit der Stapelflaeche statt
-     mit der Karte. */
+  // Transform direkt auf den Fächer: Eine CSS-Variable würde bei jeder Mausbewegung alle Karten neu
+  // berechnen lassen.
+  // Erst messen, dann schreiben.
   function makeTilt(maxY, maxX, frontCard) {
     return {
       onMouseMove(e) {
@@ -5159,22 +4337,25 @@ module.exports = meta => {
           const p = el._tiltPos;
           if (!p) return;
           const r = el.getBoundingClientRect();
+          const karten = frontCard ? [...el.querySelectorAll('.DynamicBackgrounds-stackCard.is-top, .DynamicBackgrounds-stackCard.is-travel')] : [el];
+          const kaesten = karten.map(karte => karte === el ? r : karte.getBoundingClientRect());
           const nx = Math.max(-1, Math.min(1, ((p.x - r.left) / r.width - 0.5) * 2));
           const ny = Math.max(-1, Math.min(1, ((p.y - r.top) / r.height - 0.5) * 2));
-          el.style.setProperty('--tilt-y', (nx * maxY).toFixed(2) + 'deg');
-          el.style.setProperty('--tilt-x', (-ny * maxX).toFixed(2) + 'deg');
-          const setzeHolo = (ziel, box) => {
-            const hx = (p.x - box.left) / box.width, hy = (p.y - box.top) / box.height;
-            ziel.style.setProperty('--holo-x', (Math.max(-0.2, Math.min(1.2, hx)) * 100).toFixed(1) + '%');
-            ziel.style.setProperty('--holo-y', (Math.max(-0.2, Math.min(1.2, hy)) * 100).toFixed(1) + '%');
-          };
+          const tiltY = (nx * maxY).toFixed(2) + 'deg', tiltX = (-ny * maxX).toFixed(2) + 'deg';
           if (frontCard) {
-            // Der Glanz sitzt auf der Karte selbst und misst sich an ihrem Kasten.
-            el.querySelectorAll('.DynamicBackgrounds-stackCard.is-top, .DynamicBackgrounds-stackCard.is-travel').forEach(card => {
-              const kb = card.getBoundingClientRect();
-              if (kb.width && kb.height) setzeHolo(card, kb);
-            });
-          } else setzeHolo(el, r);
+            const faecher = el.querySelector('.DynamicBackgrounds-stackFan');
+            if (faecher) faecher.style.transform = `perspective(760px) rotateX(${tiltX}) rotateY(${tiltY})`;
+          } else {
+            el.style.setProperty('--tilt-y', tiltY);
+            el.style.setProperty('--tilt-x', tiltX);
+          }
+          karten.forEach((karte, i) => {
+            const box = kaesten[i];
+            if (!box.width || !box.height) return;
+            const hx = (p.x - box.left) / box.width, hy = (p.y - box.top) / box.height;
+            karte.style.setProperty('--holo-x', (Math.max(-0.2, Math.min(1.2, hx)) * 100).toFixed(1) + '%');
+            karte.style.setProperty('--holo-y', (Math.max(-0.2, Math.min(1.2, hy)) * 100).toFixed(1) + '%');
+          });
         });
       },
       onMouseLeave(e) {
@@ -5182,6 +4363,11 @@ module.exports = meta => {
         el._tiltPos = null;
         cancelAnimationFrame(el._tiltFrame);
         el._tiltFrame = 0;
+        if (frontCard) {
+          const faecher = el.querySelector('.DynamicBackgrounds-stackFan');
+          if (faecher) faecher.style.transform = '';
+          return;
+        }
         el.style.setProperty('--tilt-x', '0deg');
         el.style.setProperty('--tilt-y', '0deg');
       }
@@ -5190,10 +4376,9 @@ module.exports = meta => {
   const stackTilt = makeTilt(7, 6, true);
   const tileTilt = makeTilt(3.5, 3, false);
 
-  /* ---- Herz-Konfetti ----
-     Kurzlebige Elemente am body (die Kachel schneidet mit overflow ab), per
-     Web Animations bewegt und danach entfernt. Der Notfall-Timer raeumt auf,
-     falls onfinish nie kommt (z. B. abgebrochene Animation). */
+  const HEART_OUTLINE_PATH = 'M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55l-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z';
+  const CLOSE_PATH = 'M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z';
+
   const HEART_PATH = 'M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z';
   function heartConfetti(originEl, count) {
     const r = originEl.getBoundingClientRect();
@@ -5225,11 +4410,6 @@ module.exports = meta => {
     }
   }
 
-  /* ---- Flug zwischen Stapel und Kacheln (FLIP) ----
-     Aufgenommen wird vor dem Umschalten, abgespielt nach dem Rendern. Die
-     Animationen laufen ohne bleibenden fill-Zustand (nur 'backwards' fuer die
-     Wartezeit): danach gelten wieder die normalen Styles, es gibt kein Springen
-     am Ende. */
   function boxGeometry(el) {
     const r = el.getBoundingClientRect();
     const cs = getComputedStyle(el);
@@ -5238,21 +4418,18 @@ module.exports = meta => {
       id: el.dataset.imgId,
       cx: r.left + r.width / 2, cy: r.top + r.height / 2,
       w: el.offsetWidth || r.width, h: el.offsetHeight || r.height,
-      // Versatz der eigenen Transformation: das Layout-Zentrum liegt um (e, f) daneben
       e: m.e, f: m.f, ang: Math.atan2(m.b, m.a) * 180 / Math.PI,
       matrix: cs.transform === 'none' ? 'translate(0px, 0px) rotate(0deg) scale(1, 1)' : cs.transform,
       filter: cs.filter === 'none' ? 'brightness(1)' : cs.filter
     };
   }
 
-  /** Sichtbare Karten eines Stapels, hinterste zuerst. */
   function stackCardsOf(grid, cat) {
     const stack = Array.from(grid.querySelectorAll('[data-cat]')).find(e => e.dataset.cat === cat);
     return stack ? Array.from(stack.querySelectorAll('.DynamicBackgrounds-stackCard:not(.is-queued)')) : [];
   }
 
   function flyBetween(el, from, to, delay, fadeIn) {
-    // Startform: Zielkasten dort, wo die Quelle liegt (Mittelpunkt, Groesse, Drehung)
     const dx = from.cx - (to.cx - to.e), dy = from.cy - (to.cy - to.f);
     const start = `translate(${dx}px, ${dy}px) rotate(${from.ang}deg) scale(${from.w / to.w}, ${from.h / to.h})`;
     return el.animate([
@@ -5268,7 +4445,6 @@ module.exports = meta => {
     ], { duration: 340, delay, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards' });
   }
 
-  /** Spielt den Flug nach dem Umschalten ab und gibt die Animationen zurueck. */
   function runFlight(grid, f, reduced) {
     const anims = [];
     if (reduced) {
@@ -5280,7 +4456,6 @@ module.exports = meta => {
     const flown = new Set();
     const source = f.source;
     if (f.cat) {
-      // Oeffnen: die Kacheln fliegen aus dem Stapel an ihre Plaetze
       const front = source[source.length - 1];
       const tiles = Array.from(grid.querySelectorAll('.DynamicBackgrounds-imageWrapper')).slice(0, FLIGHT_MAX_TILES);
       if (front) tiles.forEach((tile, i) => {
@@ -5291,7 +4466,6 @@ module.exports = meta => {
       const bar = grid.parentElement?.querySelector('.DynamicBackgrounds-categoryBar');
       if (bar) anims.push(revealElement(bar, 0));
     } else {
-      // Schliessen: die Karten der Herkunftskategorie sammeln sich aus den Kacheln
       const first = source[0];
       const cards = stackCardsOf(grid, f.from);
       if (first && cards.length) {
@@ -5308,19 +4482,28 @@ module.exports = meta => {
     return anims;
   }
 
+  const discordClasses = (...names) => names.filter(Boolean).join(' ').split(/\s+/).filter(Boolean).join(' ');
+
+  const contentClassName = () => {
+    const { markupStyles, messagesPopoutClasses } = runtime;
+    return discordClasses(
+      'DynamicBackgrounds-content',
+      markupStyles?.markup,
+      messagesPopoutClasses?.messageGroupWrapper,
+      messagesPopoutClasses?.messagesPopout,
+    );
+  };
+
+  const gridClassName = () => discordClasses('DynamicBackgrounds-gridWrapper', runtime.scrollbar?.thin);
+
   function ManagerBody() {
-    const [images, setImages, imagesReady] = useIDB();
+    const [images, setImages, imagesReady] = useImageStore();
     const [roheEinstellungen, setSettings] = useSettings();
-    /* Anzeige und Zustand getrennt: images und die rohen Einstellungen sind die
-       Sammlung und gehen in jedes Speichern. Was der Manager zeigt, kommt aus
-       sichtbar und settings; im verborgenen Zustand fehlen dort die privaten
-       Kategorien samt ihren Bildern. */
     const { verborgen, epoche } = usePrivacy();
     const settings = useMemo(() => anzeigeEinstellungen(roheEinstellungen, verborgen), [roheEinstellungen, verborgen]);
     const sichtbar = useMemo(() => sichtbareBilder(images, roheEinstellungen, verborgen), [images, roheEinstellungen, verborgen]);
     const sichtbarRef = useRef(sichtbar);
     sichtbarRef.current = sichtbar;
-    // Steht man in einer Kategorie, die verborgen wird, geht es zur Uebersicht; der gespeicherte Stand folgt.
     useEffect(() => {
       const gespeichert = roheEinstellungen.selectedCategory;
       if (gespeichert && settings.selectedCategory !== gespeichert) {
@@ -5330,23 +4513,19 @@ module.exports = meta => {
     const [stackOffsets, setStackOffsets] = useState({});
     const [stackAnimating, setStackAnimating] = useState({});
     const gridRef = useRef(null);
-    const flightRef = useRef(null);     // Aufnahme vor dem Umschalten, wartet auf das Rendern
+    const flightRef = useRef(null);
     const flightAnims = useRef([]);
-    const stackLock = useRef({});       // je Kategorie: laeuft eine Mischung, ist eine vorgemerkt
-    const stackLen = useRef({});        // Bildanzahl je Kategorie, vom Rendern gepflegt
-    /* Mischt einen Stapel um einen Schritt (dir 1 vor, -1 zurueck). Waehrend
-       einer laufenden Mischung wird hoechstens ein Schritt vorgemerkt. */
-    const stackEffect = useRef({});     // Effekt je Kategorie, vom Rendern gepflegt
+    const stackLock = useRef({});
+    const stackLen = useRef({});
+    const stackEffect = useRef({});
     const rotateStack = useCallback((cat, dir) => {
       const st = stackLock.current[cat] || (stackLock.current[cat] = { busy: false, pending: 0 });
       if (st.busy) { st.pending = dir; return; }
       const m = stackLen.current[cat] || 0;
       if (m < 1) return;
       st.busy = true;
-      // Bei einem einzigen Bild gibt es nichts zu blaettern: nur eine kleine Reaktion der Karte
       setStackAnimating(prev => ({ ...prev, [cat]: m === 1 ? 'bump' : dir > 0 ? true : 'back' }));
       if (m > 1) setStackOffsets(prev => ({ ...prev, [cat]: (((prev[cat] || 0) + dir) % m + m) % m }));
-      // Sperre gegen erneutes Ausloesen waehrend der Bewegung, so lang wie der Effekt dauert
       setTimeout(() => {
         st.busy = false;
         setStackAnimating(prev => ({ ...prev, [cat]: false }));
@@ -5361,46 +4540,32 @@ module.exports = meta => {
     const [newCategoryName, setNewCategoryName] = useState('');
     const categoryInputRef = useRef(null);
 
-    // Export Overlay State
     const [showExportOverlay, setShowExportOverlay] = useState(false);
-    // Einstellungsansicht im Manager, geoeffnet ueber das Zahnrad
     const [showSettings, setShowSettings] = useState(false);
-    // Trophaeenseite, geoeffnet ueber den Pokal; gleiche Art Ansicht wie die Einstellungen
     const [showTrophies, setShowTrophies] = useState(false);
-    // Menue der drei Punkte: offen/zu und der Wrapper um Knopf und Menue
     const [moreOffen, setMoreOffen] = useState(false);
     const moreRef = useRef(null);
     const schliesseMore = useCallback(zumKnopf => {
       setMoreOffen(false);
       if (zumKnopf) moreRef.current?.querySelector('button')?.focus();
     }, []);
-    /* Je Oeffnen des Managers neu: Die Tabelle lebt in diesem Bauteil, das mit
-       dem Manager entsteht und vergeht. So bleibt ein gewuerfelter Effekt bis zum
-       Schliessen gleich und wird beim naechsten Oeffnen neu gewuerfelt. */
     const hoverZufall = useRef(new Map());
     const hoverEinstellung = settings.hoverEffect;
-    // Anteil der gelesenen Bilder beim ZIP-Export; null, solange kein Export laeuft
     const [zipProgress, setZipProgress] = useState(null);
-    // Dasselbe fuer den ZIP-Import
     const [importProgress, setImportProgress] = useState(null);
 
-    /* Takt fuer den Kopf. Das laufende Bild steht im Zustand (selected): Die
-       Diashow aendert ihn ueber sammlungAendern, es gibt keine zweite Quelle. */
     const [clock, setClock] = useState(() => {
-      const t = slideShowManager.getTiming();
+      const t = slideshowClock.getTiming();
       return t && { ...t, endAt: Date.now() + t.remaining, stamp: 0 };
     });
-    // Dient der Wiederherstellung: sie braucht beim Ersetzen die Sammlung, wie sie dann ist, nicht wie beim Klick.
     const imagesRef = useRef(images);
     imagesRef.current = images;
     const restoringRef = useRef(false);
     useEffect(() => {
       let zaehler = 0;
       const lesen = () => {
-        const t = slideShowManager.getTiming();
-        /* Eine Meldung mit demselben Ende ist keine neue Runde. Die Diashow
-           meldet einen Wechsel zweimal (Takt und gespeichertes Bild); die
-           zweite Meldung wuerde den Ring sonst mitten im Lauf neu starten. */
+        const t = slideshowClock.getTiming();
+        // Die Diashow meldet jeden Wechsel zweimal, die zweite Meldung würde den Ring neu starten.
         setClock(prev => {
           if (!t) return null;
           const endAt = Date.now() + t.remaining;
@@ -5408,20 +4573,16 @@ module.exports = meta => {
           return { ...t, endAt, stamp: ++zaehler };
         });
       };
-      return slideShowManager.subscribe(lesen);
+      return slideshowClock.subscribe(lesen);
     }, []);
-    // Bildübersicht bleibt immer gleich (nur Kategorie-Filter)
     const filteredImages = useMemo(() => {
       let imgs = sichtbar;
       if (settings.selectedCategory) imgs = imgs.filter(img => (img.category || FALLBACK_CATEGORY) === settings.selectedCategory);
       return imgs;
     }, [sichtbar, settings.selectedCategory]);
-    /* Der Export arbeitet immer mit der ganzen Sammlung, auch im verborgenen
-       Zustand: Ein ZIP, das Bilder stillschweigend auslaesst, waere eine
-       unvollstaendige Sicherung. Nur die Kategorie-Auswahl schraenkt ein. */
+    // Der Export nimmt auch Verborgenes mit, sonst wäre das ZIP eine unvollständige Sicherung.
     const exportBilder = useMemo(() => waehleExportBilder(images, settings.selectedCategory), [images, settings.selectedCategory]);
 
-    // Gruppiere Bilder pro Kategorie für die Stack-Übersicht
     const groupedByCategory = useMemo(() => {
       const map = {};
       (settings.categories || []).forEach(c => map[c] = []);
@@ -5433,9 +4594,6 @@ module.exports = meta => {
       return map;
     }, [sichtbar, settings.categories]);
 
-    /* ALLE vorhandenen Kategorien: die eingetragenen PLUS die, die nur noch an
-       Bildern haengen. Ohne diese Vereinigung waeren Bilder verwaister
-       Kategorien in der Oberflaeche unerreichbar. */
     const allCategories = useMemo(() => {
       const seen = new Set();
       const out = [];
@@ -5445,22 +4603,19 @@ module.exports = meta => {
       return out.sort(vergleicheKategorien);
     }, [settings.categories, groupedByCategory]);
 
-    /* Selbstheilung: verwaiste Kategorien zurueck in die Einstellungen, damit
-       sie auch in den Auswahllisten auftauchen. */
+    // Verwaiste Kategorien kommen zurück in die Einstellungen.
     useEffect(() => {
       const known = new Set(settings.categories || []);
       const orphans = Object.keys(groupedByCategory)
         .filter(c => c && !known.has(c) && (groupedByCategory[c] || []).length > 0);
       if (!orphans.length) return;
-      console.log('%c[DynamicBackgrounds] %cOrphaned categories restored:', "color:#DBDCA6;font-weight:bold", "", orphans);
+      console.log('[DynamicBackgrounds] Orphaned categories restored:', orphans);
       setSettings(prev => ({ ...prev, categories: [...(prev.categories || []), ...orphans] }));
     }, [groupedByCategory, settings.categories]);
 
-    // Vorgeladene Bilder, damit beim Drehen der Stapel keine leeren Karten aufblitzen
     const preloadCache = useRef(new Set());
     useEffect(() => ladeVor(sichtbar.filter(it => it && it.src && !preloadCache.current.has(it.id)), preloadCache.current), [sichtbar]);
 
-    // Dreht ein Stapel, liegen die naechsten Karten schon bereit
     useEffect(() => {
       const kandidaten = [];
       Object.keys(stackOffsets).forEach(cat => {
@@ -5476,109 +4631,16 @@ module.exports = meta => {
       return ladeVor(kandidaten, preloadCache.current);
     }, [stackOffsets, groupedByCategory, images]);
 
-    const contextMenuObj = useMemo(() => {
-      const saveAndCopy = givenItem => [givenItem.image.type !== 'image/gif' && {
-        label: "Copy image",
-        action: async () => {
-          try {
-            if (givenItem.image.type === 'image/png' || givenItem.image.type === 'image/jpeg') {
-              const arrayBuffer = await givenItem.image.arrayBuffer()
-              DiscordNative.clipboard.copyImage(new Uint8Array(arrayBuffer), givenItem.src)
-            } else {
-              const imageBitmap = await createImageBitmap(givenItem.image);
-              const Canvas = new OffscreenCanvas(imageBitmap.width, imageBitmap.height);
-              const ctx = Canvas.getContext('2d');
-              ctx.drawImage(imageBitmap, 0, 0);
-              const pngBlob = await Canvas.convertToBlob({ type: 'image/png' });
-              const arrayBuffer = await pngBlob.arrayBuffer()
-              DiscordNative.clipboard.copyImage(new Uint8Array(arrayBuffer), givenItem.src)
-            }
-            UI.showToast("Image copied to clipboard.", { type: 'success' });
-          } catch (err) {
-              UI.showToast("Image could not be copied. " + err, { type: 'error' });
-          }
-        }
-      }, {
-        label: "Save image",
-        action: async () => {
-          try {
-            const arrayBuffer = new Uint8Array(await givenItem.image.arrayBuffer());
-            let url = givenItem.image.name
-            if (!url) {
-              url = (new URL(givenItem.src)).pathname.split('/').pop() || 'unknown';
-              const FileExtension = {
-                jpeg: [[0xFF, 0xD8, 0xFF, 0xEE]],
-                jpg: [[0xFF, 0xD8, 0xFF, 0xDB], [0xFF, 0xD8, 0xFF, 0xE0], [0xFF, 0xD8, 0xFF, 0xE1]],
-                png: [[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]],
-                bmp: [[0x42, 0x4D]],
-                gif: [[0x47, 0x49, 0x46, 0x38, 0x37, 0x61], [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]],
-                heic: [[0x00, 0x00, 0x00, null, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63]],
-                avif: [[0x00, 0x00, 0x00, null, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66]],
-                webp: [[0x52, 0x49, 0x46, 0x46, null, null, null, null, 0x57, 0x45, 0x42, 0x50]],
-                svg: [[0x3C, 0x73, 0x76, 0x67]],
-                ico: [[0x00, 0x00, 0x01, 0x00]],
-              }
-              loop: for (const [ext, signs] of Object.entries(FileExtension)) {
-                for (const sign of signs) {
-                  if (sign.every((e, i) => e === null || e === arrayBuffer[i])) {
-                    url += '.' + ext;
-                    break loop;
-                  }
-                }
-              }
-            }
-            DiscordNative.fileManager.saveWithDialog(arrayBuffer, url).then(() => {
-              UI.showToast("Saved Image!", { type: 'success' });
-            });
-          } catch (err) {
-            UI.showToast("Failed to save Image. " + err, { type: 'error' });
-          }
-        }
-      }].filter(Boolean);
-      return {
-        saveAndCopy,
-        lazyCarousel: constants.lazyCarousel ? (givenItem) => {
-          try {
-            constants.lazyCarousel({
-              items: sichtbarRef.current.map(img => ({
-                url: img.src, original: "",
-                zoomThumbnailPlaceholder: img.src,
-                contentType: img.image.type,
-                srcIsAnimated: img.image.type === 'image/gif',
-                type: 'IMAGE',
-                width: img.width, height: img.height,
-                sourceMetadata: {
-                  identifier: {
-                    filename: img.image.name,
-                    size: img.image.size,
-                    type: "attachment"
-                  }
-                },
-              })),
-              location: "Media Mosaic",
-              startingIndex: Math.max(0, sichtbarRef.current.findIndex(img => img.id === givenItem.id)),
-              onContextMenu: e => {
-                const src = e.target.closest(`img`)?.src;
-                if (!src) return;
-                ContextMenu.open(e, ContextMenu.buildMenu(saveAndCopy(sichtbarRef.current.find(e => e.src === src))))
-              },
-            });
-            erfolge.ereignis('viewer');
-          } catch (err) { console.error(err) }
-        } : null
-      }
-    }, []);   // liest die Sammlung beim Aufruf ueber imagesRef, sonst waere es nach jedem Bildwechsel neu gebaut
-    // Dieselbe Auswahl wie im Takt der Diashow, siehe diashowBilder.
-    const onNextShuffle = useCallback(() => {
-      const slideshow = constants.settings.slideshow;
+    const getImages = useCallback(() => sichtbarRef.current, []);
+    const showNextImage = useCallback(() => {
+      const slideshow = runtime.settings.slideshow;
       const item = waehleNaechstes(diashowBilder(imagesRef.current, slideshow, privacy.sperre), slideshow.shuffle);
       if (!item) return UI.showToast('No images match the slideshow selection.', { type: 'info' });
       if (!wechsleBild(item.id)) return;
       erfolge.ereignis('weiter');
-      slideshow.enabled ? slideShowManager.start() : slideShowManager.stop();
+      slideshow.enabled ? slideshowClock.start() : slideshowClock.stop();
     }, []);
 
-    // Kategorie-Funktionen
     const sortedCategories = useMemo(() => [...(settings.categories || [])].sort(vergleicheKategorien), [settings.categories]);
     const handleCategoryChange = useCallback((imageId, category) => {
       const alt = imagesRef.current.find(i => i.id === imageId);
@@ -5586,13 +4648,14 @@ module.exports = meta => {
       if ((alt?.category || FALLBACK_CATEGORY) !== category) erfolge.ereignis('verschoben');
     }, [setImages]);
 
+    const openTileMenu = useCallback((e, item) => openImageMenu(e, item, { categories: sortedCategories, onCategoryChange: handleCategoryChange, getImages }),
+      [sortedCategories, handleCategoryChange, getImages]);
+
     const handleAddCategory = useCallback(() => {
-      // Gegen die rohe Liste geprueft: Eine verborgene Kategorie gleichen Namens soll nicht doppelt entstehen.
       if (newCategoryName.trim() && !roheEinstellungen.categories.includes(newCategoryName.trim())) {
         setSettings(prev => ({ ...prev, categories: [...prev.categories, newCategoryName.trim()] }));
         setNewCategoryName('');
         setShowCategoryInput(false);
-        // Die Einstellungen stehen nach setSettings schon in constants; Curator meldet sofort.
         erfolge.pruefung();
       }
     }, [newCategoryName, roheEinstellungen.categories, setSettings]);
@@ -5600,13 +4663,8 @@ module.exports = meta => {
     const handleDeleteCategory = useCallback((categoryToDelete) => {
       if (categoryToDelete === FALLBACK_CATEGORY) return;
 
-      /* Rueckfrage vor dem Loeschen. Die Bilder bleiben erhalten und wandern
-         nach FALLBACK_CATEGORY - das steht bewusst im Text, sonst rechnet man
-         mit Datenverlust und traut sich nicht. Bei leeren Kategorien entfaellt
-         die Rueckfrage, da gibt es nichts zu verlieren. */
       const affected = images.filter(img => (img.category || FALLBACK_CATEGORY) === categoryToDelete).length;
-      // Die Bilder landen in der Auffang-Kategorie und sind dort nicht mehr privat; das gehoert in die Rueckfrage.
-      const privatHinweis = istPrivateKategorie(constants.settings, categoryToDelete) ? '\n\nThis category is private. Its images will no longer be private.' : '';
+      const privatHinweis = istPrivateKategorie(runtime.settings, categoryToDelete) ? '\n\nThis category is private. Its images will no longer be private.' : '';
       if (affected > 0) {
         const message = affected === 1
           ? `Delete the category "${categoryToDelete}"?\n\n1 image will be moved to "${FALLBACK_CATEGORY}". No images are deleted.${privatHinweis}`
@@ -5614,24 +4672,18 @@ module.exports = meta => {
         if (!confirm(message)) return;
       }
 
-      // Bilder in dieser Kategorie auf die Auffang-Kategorie setzen
       setImages(prev => prev.map(img => img.category === categoryToDelete ? { ...img, category: FALLBACK_CATEGORY } : img));
-      // Kategorie aus Liste entfernen
       setSettings(prev => kategorieEntfernt(prev, categoryToDelete));
-      // images muss in die Abhaengigkeiten: die Rueckfrage zaehlt daraus die
-      // betroffenen Bilder, sonst arbeitet sie mit einem veralteten Stand.
+      // images muss in die Abhängigkeiten, sonst zählt die Rückfrage mit altem Stand.
     }, [images, setImages, setSettings]);
 
-    // Export Handler
     const handleDownloadImage = useCallback(async (img) => {
       try {
         let blob;
 
         if (img.image && img.image instanceof Blob) {
-          // Der Blob aus der IndexedDB direkt, ohne Umweg
           blob = img.image;
         } else if (img.src) {
-          // Rueckfall: ueber die Objekt-URL nachladen
           const response = await fetch(img.src);
           blob = await response.blob();
         } else {
@@ -5642,9 +4694,7 @@ module.exports = meta => {
         
         const fileName = exportDateiname(img, await bildEndung(blob));
 
-        /* Bewusst der Browser-Weg ueber ein <a download>: Der Renderer hat
-           keinen verlaesslichen Dateizugriff, und dieser Weg loest Discords
-           eigenen Speichern-Dialog aus. */
+        // Über <a download>, weil der Renderer keinen verlässlichen Dateizugriff hat.
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -5666,9 +4716,6 @@ module.exports = meta => {
         const entries = [];
         const usedNames = new Set();
 
-        /* Der eingebaute ZIP-Schreiber kennt kein ZIP64: Groessen und Positionen
-           haben 32 Bit. Vor dem Lesen pruefen, nicht erst nach Gigabytes im
-           Speicher; createZipBlob prueft die genauen Werte noch einmal. */
         const geschaetzt = exportBilder.reduce((s, i) => s + (i.image?.size || 0) + ZIP_EINTRAG_PUFFER, 0);
         if (geschaetzt > ZIP_MAX_BYTES || exportBilder.length > ZIP_MAX_EINTRAEGE) {
           return UI.showToast('This export is larger than 4 GiB, which the ZIP format used here cannot hold. Open a single category and export that instead.', { type: 'error' });
@@ -5686,12 +4733,8 @@ module.exports = meta => {
             continue;
           }
 
-          // Bilder in Ordner nach Kategorie. Kategorien und Favoriten liegen nur
-          // in der IndexedDB - ohne Ordner waere die Einteilung nach einem
-          // Wiederherstellen verloren.
+          // Ordner je Kategorie, sonst wäre die Einteilung beim Wiederherstellen verloren.
           const folder = String(img.category || FALLBACK_CATEGORY).replace(/[\\/:*?"<>|]/g, '_');
-          // Gleiche Dateinamen in derselben Kategorie durchnummerieren, sonst
-          // ueberschreiben sich Eintraege beim Entpacken gegenseitig.
           const name = eindeutigerName(folder + '/' + exportDateiname(img, await bildEndung(blob)), usedNames);
 
           entries.push({ name, data: new Uint8Array(await blob.arrayBuffer()) });
@@ -5717,21 +4760,15 @@ module.exports = meta => {
         console.error('ZIP Download failed:', error);
         UI.showToast("Could not create the ZIP file: " + error.message, { type: 'error' });
       } finally {
-        // kurz stehen lassen, damit der Balken sein Ende erreicht, bevor er verschwindet
         setTimeout(() => setZipProgress(null), 400);
       }
     }, [exportBilder]);
 
-    // Die ids sind fest, das laufende Bild ist das mit gesetztem selected-Flag. Kachelansicht und Stapel lesen beide nur hier; ein verborgenes Bild zaehlt nicht.
     const currentItem = sichtbar.find(i => i.selected);
     const currentId = currentItem?.id ?? null;
     const currentCat = currentItem ? (currentItem.category || FALLBACK_CATEGORY) : null;
     const currentPos = currentCat == null ? -1 : (groupedByCategory[currentCat] || []).findIndex(i => i.id === currentId);
 
-    /* Das laufende Bild liegt oben auf dem Stapel seiner Kategorie. Ein Schritt
-       blaettert mit der gewohnten Bewegung, weiter weg springt der Stapel
-       (die Karten gleiten ueber ihre Uebergaenge). Ist die Uebersicht nicht
-       sichtbar, wird nur der Platz gemerkt. */
     const groupedRef = useRef(groupedByCategory);
     groupedRef.current = groupedByCategory;
     const offsetsRef = useRef(stackOffsets);
@@ -5760,8 +4797,6 @@ module.exports = meta => {
       if (imagesReady && currentId != null) bringeNachOben(currentId);
     }, [imagesReady, currentId, currentCat, currentPos]);
 
-    /* Farbwelle: eine je Wechsel des laufenden Bildes. Das erste Bild nach dem
-       Oeffnen (vorher null) loest keine aus. */
     const [waveKey, setWaveKey] = useState(0);
     const letzteId = useRef(currentId);
     useEffect(() => {
@@ -5770,20 +4805,11 @@ module.exports = meta => {
       if (vorher != null && currentId != null && vorher !== currentId && !prefersReducedMotion()) setWaveKey(k => k + 1);
     }, [currentId]);
 
-    /* Hochladen: der ganze Manager nimmt Dateien an. Die Ereignisse haengen am
-       Fenster selbst und nicht an einer Flaeche, damit auch der Kopf und die
-       Leiste Ziel sind. Ein Zaehler faengt die dragleave-Ereignisse ab, die beim
-       Wechsel zwischen Kindelementen entstehen. */
+    // Am Fenster selbst, damit auch Kopf und Leiste Ziel sind.
     const upload = useUploader(settings.selectedCategory);
     const uploadRef = useRef(upload);
     uploadRef.current = upload;
 
-    /* Gegenstueck zum Export: Der oberste Ordner im ZIP wird zur Kategorie,
-       Dateien ohne Ordner kommen in die Rueckfall-Kategorie. Angelegt wird
-       ueber denselben Weg wie beim Hinzufuegen (Optimieren, Vorschau, Masse).
-       Als vorhanden gilt ein Bild gleicher Kategorie und Groesse, bei bekanntem
-       Namen auch gleichen Namens; origSize/origName merken die Datei im ZIP,
-       weil das gespeicherte Bild nach dem Optimieren eine andere Groesse hat. */
     const handleImportZip = async () => {
       if (importProgress !== null) return;
       let files;
@@ -5801,13 +4827,12 @@ module.exports = meta => {
       try {
         setImportProgress(0);
         const bytes = files[0].data instanceof Uint8Array ? files[0].data : new Uint8Array(files[0].data);
-        const extensions = ['png', 'jpg', 'jpeg', 'jpe', 'jfif', 'exif', 'bmp', 'dib', 'rle', 'gif', 'avif', 'webp', 'svg', 'ico'];
         const candidates = [];
         for (const entry of readZipEntries(bytes)) {
           const parts = entry.name.replace(/\\/g, '/').split('/').filter(Boolean);
           const base = parts[parts.length - 1];
           if (!base || entry.encrypted || parts[0] === '__MACOSX' || base.startsWith('.')) continue;
-          if (!extensions.includes(base.split('.').pop().toLowerCase())) continue;
+          if (!isSupportedImageName(base)) continue;
           candidates.push({ entry, base, category: parts.length > 1 ? parts[0] : FALLBACK_CATEGORY });
         }
         if (!candidates.length) return UI.showToast('The ZIP file contains no images', { type: 'info' });
@@ -5818,11 +4843,11 @@ module.exports = meta => {
           const { entry, base, category } = candidates[n];
           try {
             const data = await entry.read();
-            const type = getImageType(data);
+            const type = detectImageType(data);
             if (!type) { failed++; continue; }
             const duplicate = known.some(k => k.category === category && (k.origSize === data.length || k.size === data.length) && (!k.origName || k.origName === base));
             if (duplicate) { skipped++; continue; }
-            const ok = await upload.handleFileTransfer(new File([data], base, { type }), { category, origName: base, origSize: data.length, herkunft: 'zip' });
+            const ok = await upload.addFile(new File([data], base, { type }), { category, origName: base, origSize: data.length, herkunft: 'zip' });
             if (ok) { imported++; known.push({ category, origSize: data.length, origName: base }); } else failed++;
           } catch (error) {
             console.error('Could not import ' + entry.name + ':', error);
@@ -5846,14 +4871,9 @@ module.exports = meta => {
       return standBeschriftung(wann, s.images.length, privacy.verborgen());
     };
 
-    /* Ersetzt die Sammlung durch einen Stand der Sicherung; danach ist sie
-       exakt dieser Stand. Die Arbeit macht stelleWiederHer und sie haengt nicht
-       davon ab, ob dieser Manager noch offen ist; das Erfolgs-Toast kommt erst
-       nach dem Schreiben. */
     const handleRestoreBackup = async stand => {
       if (restoringRef.current) return;
       if (!imagesReady) return UI.showToast('The collection is still loading.', { type: 'info' });
-      // Ersetzt wird die ganze Sammlung, auch das Verborgene; die Rueckfrage sagt es.
       if (!confirm(wiederherstellenFrage(formatStand(stand), imagesRef.current.length, privacy.verborgen()))) return;
       restoringRef.current = true;
       try {
@@ -5875,8 +4895,6 @@ module.exports = meta => {
       const inner = contentRef.current?.closest('.DynamicBackgrounds-popoutInner');
       if (!inner) return;
       let tiefe = 0;
-      // Nur Dateien und Adressen von aussen. Das Umsortieren der Kacheln zieht
-      // ebenfalls ein Bild und darf die Abdeckung nicht ausloesen.
       const relevant = e => {
         const t = e.dataTransfer?.types;
         return !!t && (t.includes('Files') || t.includes('text/uri-list')) && !inner.querySelector('.DynamicBackgrounds-imageWrapper.dragging');
@@ -5884,18 +4902,15 @@ module.exports = meta => {
       const onEnter = e => { if (!relevant(e)) return; e.preventDefault(); tiefe++; setDragging(true); };
       const onOver = e => { if (!relevant(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; };
       const onLeave = e => { if (!relevant(e)) return; tiefe = Math.max(0, tiefe - 1); if (!tiefe) setDragging(false); };
-      // Wurde das Ziehen ohne dragleave beendet (Abbruch mit Esc), kommt als Erstes eine Mausbewegung.
       const onMove = () => { if (tiefe) { tiefe = 0; setDragging(false); } };
-      const onDrop = e => { if (!relevant(e)) return; e.preventDefault(); tiefe = 0; setDragging(false); uploadRef.current.handleDrop(e); };
-      // Einfuegen aus der Zwischenablage; Textfelder behalten ihr eigenes Einfuegen.
+      const onDrop = e => { if (!relevant(e)) return; e.preventDefault(); tiefe = 0; setDragging(false); uploadRef.current.takeDrop(e); };
       const onPaste = e => {
         if (e.target?.closest?.('input, textarea, [contenteditable="true"]')) return;
-        uploadRef.current.handlePaste(e);
+        e.preventDefault();
+        uploadRef.current.takePaste(e);
       };
-      /* Ziehen nur mit "Enable drop area": Ohne die Einstellung liegt Discords eigene
-         Ablageflaeche ueber dem Manager und nimmt die Datei fuer den Kanal an. Die
-         Abdeckung wuerde dann etwas versprechen, das nicht passiert. */
-      const ziehenAn = !!constants.settings.enableDrop;
+      // Ohne "Enable drop area" nimmt Discords Ablagefläche die Datei für den Kanal an.
+      const ziehenAn = !!runtime.settings.enableDrop;
       if (ziehenAn) {
         inner.addEventListener('dragenter', onEnter);
         inner.addEventListener('dragover', onOver);
@@ -5904,7 +4919,6 @@ module.exports = meta => {
       }
       inner.addEventListener('paste', onPaste);
       inner.addEventListener('mousemove', onMove);
-      // Der Fokus liegt im Fenster, damit Strg+V ankommt.
       inner.closest('[role="dialog"]')?.focus({ preventScroll: true });
       return () => {
         inner.removeEventListener('dragenter', onEnter);
@@ -5916,9 +4930,6 @@ module.exports = meta => {
       };
     }, []);
 
-    /* Lichtschein unter dem Mauszeiger: Die Ebene gibt es nur, solange die Maus im
-       Fenster ist. Der Schein liegt hinter dem Inhalt (z-index -1 in der eigenen
-       Stapelebene des Fensters) und wird nur ueber transform verschoben. */
     useEffect(() => {
       const inner = contentRef.current?.closest('.DynamicBackgrounds-popoutInner');
       if (!inner || prefersReducedMotion()) return;
@@ -5954,19 +4965,12 @@ module.exports = meta => {
       };
     }, []);
 
-    // Auch nach der Einstellungsseite: Das Eingabefeld ist dann neu aufgebaut und hat noch keinen Fokus.
     useEffect(() => { if (showCategoryInput && !showSettings && !showTrophies) categoryInputRef.current?.focus(); }, [showCategoryInput, showSettings, showTrophies]);
-    /* Beim Verlassen der Einstellungsseite war der Fokus auf deren Knopf und liegt danach
-       auf dem body; Strg+V erreicht das Fenster dann nicht mehr, weil es am Fenster haengt. */
     useEffect(() => {
       if (!showSettings && !showTrophies && !showCategoryInput) contentRef.current?.closest('[role="dialog"]')?.focus({ preventScroll: true });
     }, [showSettings, showTrophies]);
-    // Schaltet jemand die Erfolge aus, waehrend die Seite offen ist, geht es zurueck.
     useEffect(() => { if (showTrophies && settings.achievements?.enabled === false) setShowTrophies(false); }, [showTrophies, settings.achievements?.enabled]);
 
-    /* Jeder Wechsel zwischen Uebersicht und Kategorie laeuft hier durch: erst
-       laufende Fluege abbrechen (damit ein Klick mitten im Flug nichts
-       verdreht), dann die Ausgangslage aufnehmen, dann umschalten. */
     const switchCategory = (cat) => {
       cancelFlight();
       const grid = gridRef.current;
@@ -5982,14 +4986,11 @@ module.exports = meta => {
       flightRef.current = null;
       const grid = gridRef.current;
       if (!f || !grid || Date.now() - f.t > 1000) return;
-      // Der Flug ist Zierde: scheitert er, muss der Wechsel trotzdem stehen.
       try { flightAnims.current = runFlight(grid, f, prefersReducedMotion()); }
       catch (err) { console.warn('DynamicBackgrounds: category flight failed', err); }
     }, [settings.selectedCategory]);
     useEffect(() => cancelFlight, []);
 
-    /* Letzte Kachel des Rasters: in einer Kategorie ein Platz fuer neue Bilder,
-       in der Uebersicht ein leerer Stapel fuer eine neue Kategorie. */
     const plusIcon = jsx('svg', { width: 36, height: 36, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true', children: jsx('path', { d: BAR_ICONS.plus }) });
     const addTile = settings.selectedCategory
       ? jsx('button', {
@@ -5997,7 +4998,7 @@ module.exports = meta => {
           type: 'button',
           className: 'DynamicBackgrounds-addTile',
           'aria-label': `Add images to ${settings.selectedCategory}`,
-          onClick: upload.handleUpload,
+          onClick: upload.openDialog,
           children: jsx('span', { className: 'DynamicBackgrounds-addFace' }, plusIcon)
         })
       : jsx('button', {
@@ -6016,14 +5017,14 @@ module.exports = meta => {
           ]
         });
 
-    const emptyHint = constants.settings.enableDrop
+    const emptyHint = runtime.settings.enableDrop
       ? 'Drop images anywhere in this window or paste them'
       : 'Paste images or use the add button';
     const emptyView = !imagesReady ? null
       : (!settings.selectedCategory && !sichtbar.length)
-        ? jsx(EmptyState, { key: 'empty', title: 'No backgrounds yet', hint: emptyHint, onAdd: upload.handleUpload })
+        ? jsx(EmptyState, { key: 'empty', title: 'No backgrounds yet', hint: emptyHint, onAdd: upload.openDialog })
         : (settings.selectedCategory && !filteredImages.length)
-          ? jsx(EmptyState, { key: 'empty-category', title: 'This category is empty', hint: emptyHint, onAdd: upload.handleUpload })
+          ? jsx(EmptyState, { key: 'empty-category', title: 'This category is empty', hint: emptyHint, onAdd: upload.openDialog })
           : null;
 
     return jsx(Fragment, {
@@ -6031,25 +5032,16 @@ module.exports = meta => {
         jsx(ManagerHead, {
           key: 'head',
           images: sichtbar, settings, currentId, clock, epoche, verborgen,
-          onNext: onNextShuffle,
-          onToggleRun: () => setzeEinstellung('slideshow', 'enabled', !constants.settings.slideshow?.enabled),
-          onToggleShuffle: () => setzeEinstellung('slideshow', 'shuffle', !constants.settings.slideshow?.shuffle)
+          onNext: showNextImage,
+          onToggleRun: () => setzeEinstellung('slideshow', 'enabled', !runtime.settings.slideshow?.enabled),
+          onToggleShuffle: () => setzeEinstellung('slideshow', 'shuffle', !runtime.settings.slideshow?.shuffle)
         }),
         waveKey ? jsx(ColorWave, { key: 'wave' + waveKey, onDone: () => setWaveKey(k => (k === waveKey ? 0 : k)) }) : null,
-        /* Die Einstellungen ersetzen den Inhalt unter dem Kopf, der Kopf mit der
-           Bedienung der Diashow bleibt stehen. Der Inhalt wird beim Zurueckgehen
-           neu aufgebaut; seine Zustaende (Versatz der Stapel, Kategorie) liegen
-           in diesem Bauteil und bleiben erhalten. */
         showSettings ? jsx(SettingsView, { key: 'settingsView', categories: allCategories, onBack: () => setShowSettings(false) })
           : showTrophies ? jsx(TrophyView, { key: 'trophyView', onBack: () => setShowTrophies(false) }) : jsx('div', {
           ref: contentRef,
-          className: [constants.messagesPopoutClasses?.messageGroupWrapper, constants.markupStyles?.markup, constants.messagesPopoutClasses?.messagesPopout, 'DynamicBackgrounds-content'].join(' '),
+          className: contentClassName(),
           children: [
-            /* WERKZEUGLEISTE
-               Eine einzige Reihe. Links die Bildauswahl der Diashow und die
-               Kategorien, mit denen sie arbeitet; rechts die Knoepfe fuer die
-               Sammlung. Das Ueberlaufmenue nimmt alles Seltene auf, auch die
-               Speichergroesse, die frueher in einer eigenen Zeile stand. */
             jsx('div', {
               key: 'toolbar',
               className: 'DynamicBackgrounds-toolbar',
@@ -6069,9 +5061,8 @@ module.exports = meta => {
                   key: 'cats',
                   categories: allCategories,
                   value: diashowKategorien(settings.slideshow),
-                  // Verborgene Kategorien im Filter bleiben erhalten, solange man nicht auf "alle" zuruecksetzt.
                   onChange: arr => {
-                    const verdeckt = verborgen ? diashowKategorien(constants.settings.slideshow).filter(c => istPrivateKategorie(constants.settings, c)) : [];
+                    const verdeckt = verborgen ? diashowKategorien(runtime.settings.slideshow).filter(c => istPrivateKategorie(runtime.settings, c)) : [];
                     setzeKategorienFilter(arr.length ? [...verdeckt, ...arr] : []);
                   },
                 }),
@@ -6086,7 +5077,7 @@ module.exports = meta => {
                       label: 'Add images',
                       tooltip: settings.selectedCategory ? `Add images to ${settings.selectedCategory}` : 'Add images',
                       path: BAR_ICONS.addImage,
-                      onClick: upload.handleUpload
+                      onClick: upload.openDialog
                     }),
                     jsx('span', { key: 'more', ref: moreRef, className: 'DynamicBackgrounds-moreWrap' }, [
                       jsx(BarButton, {
@@ -6137,7 +5128,6 @@ module.exports = meta => {
                               label: 'Remove all favorites',
                               icon: BAR_ICONS.starOff,
                               danger: true,
-                              // Wirkt nur auf Sichtbares: Im verborgenen Zustand behalten die Bilder privater Kategorien ihre Favoriten.
                               action: () => {
                                 try {
                                   if (!sichtbar.some(i => i.favorite)) return UI.showToast('No favorites present.', { type: 'info' });
@@ -6150,9 +5140,6 @@ module.exports = meta => {
                               }
                             },
                             { type: 'separator' },
-                            /* Vorschauen zaehlen mit: Die Zeile soll den Platzbedarf des
-                               Plugins nennen, und seit 3.8.0 liegt neben jedem Original
-                               eine kleine Fassung. Ohne sie waere die Zahl zu niedrig. */
                             {
                               label: 'Total storage size: ' + formatNumber(gesamt) + (settings.selectedCategory ? ` (${filteredImages.length} of ${sichtbar.length})` : ''),
                               icon: BAR_ICONS.storage,
@@ -6181,7 +5168,6 @@ module.exports = meta => {
               'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': Math.round(importProgress * 100),
               children: jsx('div', { className: 'DynamicBackgrounds-exportProgressFill', style: { transform: 'scaleX(' + importProgress + ')' } })
             }) : null,
-            // Zeile zum Zurueckgehen und Loeschen, nur innerhalb einer Kategorie. Zurueck links, Loeschen weit davon am rechten Rand.
             settings.selectedCategory ? jsx('div', {
               key: 'categoryBar',
               className: 'DynamicBackgrounds-categoryBar',
@@ -6253,21 +5239,17 @@ module.exports = meta => {
             }) : null,
                 jsx('div', {
                   ref: gridRef,
-                  className: ['DynamicBackgrounds-gridWrapper', constants.scrollbar?.thin].join(' '),
-                  children: [emptyView, (settings.selectedCategory ? filteredImages.map((e, i) => jsx(ImageComponent, {
-                    key: e.src,
+                  className: gridClassName(),
+                  children: [emptyView, (settings.selectedCategory ? filteredImages.map((e, i) => jsx(ImageTile, {
+                    key: e.id,
                     item: e,
                     isCurrent: e.id === currentId,
-                    index: i,
-                    contextMenuObj,
                     setImages,
-                    categories: sortedCategories,
-                    onCategoryChange: handleCategoryChange
+                    onMenu: openTileMenu
                   })) : allCategories.map(cat => {
                       const items = groupedByCategory[cat] || [];
-                      const previews = items; // use full group; we'll only display up to 5 at a time
+                      const previews = items;
                       stackLen.current[cat] = items.length;
-                      // Enthaelt diese Kategorie das Bild, das gerade laeuft? Dieselbe Quelle wie die Kacheln (currentId).
                       const hasActive = currentId != null && cat === currentCat;
                       const hoverEffekt = hoverEffektFuer(hoverEinstellung, cat, hoverZufall.current);
                       stackEffect.current[cat] = hoverEffekt;
@@ -6277,7 +5259,6 @@ module.exports = meta => {
                       'data-cat': cat,
                       'data-hover': hoverEffekt,
                       onMouseMove: stackTilt.onMouseMove,
-                      // Nach dem Blaettern mit der Maus kehrt die Karte des laufenden Bildes nach oben zurueck.
                       onMouseLeave: e => { stackTilt.onMouseLeave(e); if (hasActive) bringeNachOben(currentId); },
                       role: 'button',
                       tabIndex: 0,
@@ -6287,14 +5268,10 @@ module.exports = meta => {
                         children: [jsx('div', {
                           key: 'stack',
                           className: 'DynamicBackgrounds-stackFan',
-                          // Die Bewegung ergibt sich aus dem Slot-Modell (stapelPlan) und dem Effekt
-                          // des Stapels; jedes Ueberfahren blaettert um ein Bild weiter.
                           onMouseEnter: () => rotateStack(cat, 1),
-                          // Die Karten liegen in einer eigenen Ebene, damit ein Rahmen um den ganzen Stapel das Zaehlerschild nicht mitnimmt.
                           children: [jsx('div', { key: 'cards', className: 'DynamicBackgrounds-stackCards', children: (() => {
                             const m = previews.length;
                             const offset = stackOffsets[cat] || 0;
-                            // Leere Kategorie: nur ein gestrichelter Umriss, damit sie sich oeffnen laesst
                             if (m === 0) return jsx('span', { key: 'ghost', className: 'DynamicBackgrounds-addFace stack' });
                             const modus = stackAnimating[cat] === true ? 'vor' : stackAnimating[cat] === 'back' ? 'zurueck' : stackAnimating[cat] === 'bump' ? 'bump' : 'ruhe';
                             const reduziert = prefersReducedMotion();
@@ -6305,9 +5282,8 @@ module.exports = meta => {
                               const zielOpacity = k.visible ? 1 : 0;
                               return { k, p, stil: stapelKartenStil(hoverEffekt, k, modus, reduziert), opacity: k.traveling ? 1 : (preloadCache.current.has(p.id) ? zielOpacity : 0), zielOpacity };
                             }).filter(Boolean);
-                            /* Rahmenringe des Stapels: je Karte ein leeres Gegenstueck mit derselben Lage und Bewegung, alle vor den
-                               Karten und damit unter ihnen. Ihre versetzten Schatten ergeben zusammen den Umriss um den ganzen Stapel,
-                               ohne dass ein Filter den Stapel jedes Bild neu zeichnen laesst (das war die Bremse). Ohne Rahmen sind sie aus. */
+                            // Leere Gegenstücke unter den Karten bilden den Rahmen, weil ein Filter auf dem Stapel die GPU
+                            // bremst.
                             const ringe = eintraege.map(({ p, stil, opacity }) => jsx('div', {
                               key: 'ring' + p.id,
                               className: 'DynamicBackgrounds-stackRing',
@@ -6315,7 +5291,6 @@ module.exports = meta => {
                               style: { ...stil, filter: 'none', zIndex: 0, opacity }
                             }));
                             const karten = eintraege.map(({ k, p, stil, opacity, zielOpacity }) => {
-                              // Der Rahmen liegt auf der Karte des laufenden Bildes und wandert mit ihr.
                               const istJetzt = hasActive && p.id === currentId;
                               return jsx('div', {
                                 key: p.id,
@@ -6331,7 +5306,6 @@ module.exports = meta => {
                                     draggable: false,
                                     onLoad: e => {
                                       try {
-                                        // auf den Zielwert setzen, nicht pauschal auf 1, sonst wuerden die unsichtbaren Slots sichtbar
                                         e.currentTarget.parentNode.style.opacity = String(k.traveling ? 1 : zielOpacity);
                                         preloadCache.current.add(p.id);
                                       } catch (err) {}
@@ -6346,8 +5320,6 @@ module.exports = meta => {
                           })() }),
                           jsx('span', { key: 'badge', className: 'DynamicBackgrounds-stackBadge' }, String(items.length))]
                         }),
-                        /* Unter dem Stapel statt darauf: auf beliebigen Motiven waere ein Label
-                           mal lesbar, mal nicht. */
                         jsx('div', {
                           key: 'label',
                           className: 'DynamicBackgrounds-categoryLabel',
@@ -6363,11 +5335,9 @@ module.exports = meta => {
           ]
         }),
         showExportOverlay ?
-        // Export Gallery View
         jsx('div', {
           className: 'DynamicBackgrounds-exportOverlay',
           children: [
-            // Header
             jsx('div', {
               className: 'DynamicBackgrounds-exportHead',
               children: [
@@ -6388,7 +5358,6 @@ module.exports = meta => {
                     })
                   ]
                 }),
-                // Der Export nimmt auch Verborgenes mit; das steht hier, damit die Sicherung nicht unerwartet mehr enthaelt als die Liste zeigt.
                 images.length !== sichtbar.length ? jsx('p', { key: 'note', className: 'DynamicBackgrounds-exportNote' }, 'The ZIP also contains the images of private categories, which are not listed here.') : null,
                 zipProgress !== null ? jsx('div', {
                   key: 'progress',
@@ -6399,7 +5368,6 @@ module.exports = meta => {
                 }) : null
               ]
             }),
-            // Image grid
             jsx('div', {
               className: 'DynamicBackgrounds-exportGrid',
               children: filteredImages.map(img => jsx('div', {
@@ -6429,9 +5397,7 @@ module.exports = meta => {
     })
   }
 
-  /* FLIP fuer das Nachruecken nach dem Loeschen: merkt die Positionen der
-     Geschwister und spielt die Verschiebung ab, sobald React das Element
-     entfernt hat. Der Beobachter laeuft vor dem naechsten Zeichnen. */
+  // Der MutationObserver läuft noch vor dem nächsten Zeichnen.
   function watchReflow(grid, gone) {
     if (!grid) return;
     const before = Array.from(grid.children).filter(k => k !== gone).map(k => [k, k.getBoundingClientRect()]);
@@ -6446,24 +5412,214 @@ module.exports = meta => {
           k.animate([{ translate: dx + 'px ' + dy + 'px' }, { translate: '0px 0px' }],
             { duration: 560, easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)' });
         });
-      } catch (err) { /* nur Zierde */ }
+      } catch (err) { }
     });
     obs.observe(grid, { childList: true });
     setTimeout(() => obs.disconnect(), 1500);
   }
 
-  const FORMAT_NAMES = { webp: 'WebP', jpeg: 'JPEG', jpg: 'JPEG', png: 'PNG', gif: 'GIF', avif: 'AVIF', bmp: 'BMP' };
-  /** Aufloesung, Dateigroesse und Format einer Kachel als Texte fuer die Pillen. */
-  function imagePills(item) {
-    const type = item.image?.type?.split('/').pop();
-    return [
-      item.width && item.height ? item.width + ' x ' + item.height : null,
-      item.image?.size != null ? formatNumber(item.image.size) : null,
-      type ? (FORMAT_NAMES[type] || type) : null
-    ].filter(Boolean);
+  function imageMenuIsHidden(category) {
+    return privacy.sperre(category || FALLBACK_CATEGORY);
   }
 
-  /** Ansicht fuer eine leere Sammlung oder Kategorie, mitten im Raster. */
+  function imageMenuFail(text, error) {
+    console.error(`[DynamicBackgrounds] ${text}`, error);
+    UI.showToast(text, { type: 'error' });
+  }
+
+  async function imageMenuBytes(blob) {
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+
+  async function imageMenuToPng(blob) {
+    const bitmap = await createImageBitmap(blob);
+    const canvas = document.createElement('canvas');
+    try {
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext('2d').drawImage(bitmap, 0, 0);
+      const png = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!png) throw new Error('PNG conversion failed');
+      return png;
+    } finally {
+      bitmap.close();
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }
+
+  async function imageMenuCopy(item, isHidden) {
+    if (isHidden()) return;
+    try {
+      const extension = (await bildEndung(item.image)).toLowerCase();
+      if (extension === 'gif') {
+        UI.showToast('Animated GIFs cannot be copied', { type: 'info' });
+        return;
+      }
+      const keep = ['png', 'jpg', 'jpeg'].includes(extension);
+      const bytes = await imageMenuBytes(keep ? item.image : await imageMenuToPng(item.image));
+      if (isHidden()) return;
+      await DiscordNative.clipboard.copyImage(bytes, ensureObjectURL(item));
+      UI.showToast('Image copied', { type: 'success' });
+    } catch (error) {
+      imageMenuFail('Could not copy image', error);
+    }
+  }
+
+  async function imageMenuSave(item, isHidden) {
+    if (isHidden()) return;
+    try {
+      const name = exportDateiname(item, await bildEndung(item.image));
+      const bytes = await imageMenuBytes(item.image);
+      if (isHidden()) return;
+      const folder = await DiscordNative.fileManager.saveWithDialog(bytes, name);
+      if (folder === null) UI.showToast('Image was not saved', { type: 'warning' });
+      else UI.showToast('Image saved', { type: 'success' });
+    } catch (error) {
+      if (String(error?.message).includes('Save dialog was canceled by user')) return;
+      imageMenuFail('Could not save image', error);
+    }
+  }
+
+  function imageMenuFileEntries(item, isHidden) {
+    const entries = [];
+    if (item.image.type !== 'image/gif') {
+      entries.push({ label: 'Copy image', action: () => imageMenuCopy(item, isHidden) });
+    }
+    entries.push({ label: 'Save image', action: () => imageMenuSave(item, isHidden) });
+    return entries;
+  }
+
+  async function imageMenuSize(item) {
+    if (item.width && item.height) return { width: item.width, height: item.height };
+    try {
+      const bitmap = await createImageBitmap(item.image);
+      const size = { width: bitmap.width, height: bitmap.height };
+      bitmap.close();
+      return size;
+    } catch (error) {
+      console.warn('[DynamicBackgrounds] Could not read image size', error);
+      return { width: 0, height: 0 };
+    }
+  }
+
+  function imageMenuFileName(item) {
+    if (item.origName || item.image.name) return item.origName || item.image.name;
+    const subtype = item.image.type.split('/')[1] || 'png';
+    return exportDateiname(item, subtype.replace('jpeg', 'jpg').replace('+xml', ''));
+  }
+
+  function imageMenuViewerContext(event, shown) {
+    const element = event.target?.closest?.('img');
+    if (!element) return;
+    const match = shown.find(({ url }) => url === element.getAttribute('src') || url === element.src);
+    if (!match) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const isHidden = () => imageMenuIsHidden(match.item.category);
+    ContextMenu.open(event, ContextMenu.buildMenu(imageMenuFileEntries(match.item, isHidden)));
+  }
+
+  async function imageMenuView(id, getImages, isHidden) {
+    if (isHidden()) return;
+    try {
+      const images = getImages();
+      const sizes = [];
+      for (const image of images) sizes.push(await imageMenuSize(image));
+      if (isHidden()) return;
+
+      const shown = images
+        .map((item, index) => ({ item, size: sizes[index] }))
+        .filter(({ item }) => !imageMenuIsHidden(item.category));
+      const startingIndex = shown.findIndex(({ item }) => item.id === id);
+      if (startingIndex < 0) return;
+      for (const entry of shown) entry.url = ensureObjectURL(entry.item);
+
+      await runtime.lazyCarousel({
+        items: shown.map(({ item, size, url }) => ({
+          contentType: item.image.type,
+          height: size.height,
+          original: '',
+          sourceMetadata: {
+            identifier: { filename: imageMenuFileName(item), size: item.image.size, type: 'attachment' },
+          },
+          srcIsAnimated: item.image.type === 'image/gif',
+          type: 'IMAGE',
+          url,
+          width: size.width,
+          zoomThumbnailPlaceholder: ensureThumbURL(item),
+        })),
+        location: 'Media Mosaic',
+        onContextMenu: (event) => imageMenuViewerContext(event, shown),
+        startingIndex,
+      });
+      erfolge.ereignis('viewer');
+    } catch (error) {
+      imageMenuFail('Could not open image viewer', error);
+    }
+  }
+
+  function openImageMenu(event, item, { categories, onCategoryChange, getImages }) {
+    event.preventDefault?.();
+    let category = item.category || FALLBACK_CATEGORY;
+    const isHidden = () => imageMenuIsHidden(category);
+
+    async function choose(name) {
+      if (name === category) return;
+      try {
+        await onCategoryChange(item.id, name);
+      } catch (error) {
+        imageMenuFail('Could not change category', error);
+        return;
+      }
+      category = name;
+      // Erst später neu öffnen, weil Discord sonst noch den laufenden Klick verarbeitet.
+      setTimeout(() => {
+        ContextMenu.close();
+        show();
+      }, 50);
+    }
+
+    function show() {
+      const entries = [];
+      if (runtime.lazyCarousel) {
+        entries.push({ label: 'View image', action: () => imageMenuView(item.id, getImages, isHidden) });
+      }
+      entries.push(
+        {
+          label: 'Place ember and smoke',
+          action: () => {
+            if (!isHidden()) emberEditor.oeffne({ ...item, category });
+          },
+        },
+        ...imageMenuFileEntries(item, isHidden),
+        { type: 'separator' },
+        {
+          type: 'submenu',
+          label: 'Category',
+          items: categories.map((name) => ({
+            type: 'radio',
+            label: name,
+            checked: name === category,
+            action: () => choose(name),
+          })),
+        },
+      );
+      ContextMenu.open(event, ContextMenu.buildMenu(entries));
+    }
+
+    show();
+  }
+
+  const imagePills = (bild) => {
+    const { width, height, image } = bild;
+    return [
+      width && height ? `${width} x ${height}` : '',
+      Number.isFinite(image?.size) ? formatNumber(image.size) : '',
+      formatName(image?.type),
+    ].filter(Boolean);
+  };
+
   function EmptyState({ title, hint, onAdd }) {
     return jsx('div', {
       className: 'DynamicBackgrounds-empty',
@@ -6483,318 +5639,322 @@ module.exports = meta => {
     });
   }
 
-  function ImageComponent({ item, isCurrent, contextMenuObj, setImages, index, categories, onCategoryChange }) {
-    // Mit Vorschau gibt es sofort etwas zu zeigen; so fliegt beim Oeffnen einer
-    // Kategorie kein Platzhalter. Das Einblenden bleibt den spaet geladenen.
-    const hasThumb = !!(item._thumbObjectURL || item.thumb instanceof Blob);
-    const [loaded, setLoaded] = useState(hasThumb);
-    const [error, setError] = useState(false);
-    const [isDragging, setIsDragging] = useState(false);
-    const [isDragOver, setIsDragOver] = useState(false);
-    const wrapperRef = useRef(null);
-    
-    const handleImageClick = useCallback(() => {
-      previewTimer.current && clearTimeout(previewTimer.current);
-      previewTimer.current = null;
-      wechsleBild(item.id);
-    }, [item.id]);
-
-    /* Live-Vorschau mit Absichts-Verzoegerung: erst nach 450ms Verweilen wird
-       das Bild gezeigt. Ohne die Verzoegerung wuerde jedes Ueberstreichen des
-       Rasters eine Kaskade von Bildwechseln ausloesen. */
+  function useHoverPreview(item) {
     const previewTimer = useRef(null);
-    const handlePreviewEnter = useCallback(() => {
-      previewTimer.current && clearTimeout(previewTimer.current);
-      previewTimer.current = setTimeout(() => viewTransition.previewImage?.(item.src, item.category || FALLBACK_CATEGORY), 450);
-    }, [item.src, item.category]);
-    const handlePreviewLeave = useCallback(() => {
+    const cancel = () => {
       previewTimer.current && clearTimeout(previewTimer.current);
       previewTimer.current = null;
-      viewTransition.endPreview?.();
-    }, []);
-    // Beim Ausbauen aufraeumen, sonst bliebe die Vorschau haengen, wenn das
-    // Fenster waehrend eines Hovers geschlossen wird.
-    useEffect(() => () => {
-      previewTimer.current && clearTimeout(previewTimer.current);
-      viewTransition.endPreview?.();
-    }, []);
-    const [confirming, setConfirming] = useState(false);
-    // Die eigentliche Loeschlogik; die Animation drumherum ist Zierde. Der Nutzer hat dieses Bild geloescht, deshalb geht seine id ausdruecklich aus der Datenbank. Die anderen behalten ihre ids.
-    const performDelete = useCallback(() => {
-      clearObjectURL(item);
-      speicher.loesche([item.id]);
-      setImages(prev => prev.filter(e => e.id !== item.id));
-      erfolge.ereignis('geloescht');
-      item.selected && viewTransition.removeImage();
-    }, [setImages, item.id, item.selected, item.src]);
-    // Der Knopf oeffnet nur die Rueckfrage an der Kachel.
-    const handleDelete = useCallback(e => {
-      e.stopPropagation();
-      setConfirming(true);
-    }, []);
-    /* Bestaetigt: Kachel kippt weg und faellt, dann loeschen; die uebrigen
-       Kacheln rutschen per FLIP federnd nach. Die Positionen werden vor dem
-       Loeschen gemerkt und im Moment des DOM-Umbaus (MutationObserver, noch
-       vor dem Zeichnen) abgespielt. Scheitert die Animation, wird trotzdem
-       geloescht; ein Notfall-Timer deckt den Fall ab, dass onfinish ausbleibt. */
-    const handleConfirmDelete = useCallback(e => {
-      e.stopPropagation();
-      setConfirming(false);
-      const el = wrapperRef.current;
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        try { watchReflow(el.parentElement, el); } catch (err) { /* nur Zierde */ }
-        performDelete();
-      };
-      if (!el || prefersReducedMotion()) return finish();
-      try {
-        el.style.pointerEvents = 'none';
-        const anim = el.animate([
-          { transform: 'rotate(0deg) translateY(0px)', opacity: 1, offset: 0 },
-          { transform: 'rotate(-9deg) translateY(-8px)', opacity: 1, offset: 0.22, easing: 'cubic-bezier(0.55, 0, 0.9, 0.5)' },
-          { transform: 'rotate(26deg) translateY(280px) scale(0.85)', opacity: 0, offset: 1 }
-        ], { duration: 620, easing: 'ease-out', fill: 'forwards' });
-        anim.onfinish = finish;
-        setTimeout(finish, 900);
-      } catch (err) { finish(); }
-    }, [performDelete]);
-    const handleToggleFavorite = useCallback(e => {
-      e.stopPropagation();
-      const willBe = !item.favorite;
-      setImages(prev => prev.map(img => img.id === item.id ? { ...img, favorite: !img.favorite } : img));
-      // Nach dem Rendern: das Herz ploppt auf (Setzen) oder zieht sich zusammen (Entfernen)
-      if (prefersReducedMotion()) return;
-      setTimeout(() => {
-        try {
-          const btn = wrapperRef.current?.querySelector('.DynamicBackgrounds-favoriteButton');
-          const svg = btn?.querySelector('svg');
-          if (!svg) return;
-          svg.animate(willBe
-            ? [{ transform: 'scale(0.4)' }, { transform: 'scale(1.55)', offset: 0.45 }, { transform: 'scale(0.92)', offset: 0.75 }, { transform: 'scale(1)' }]
-            : [{ transform: 'scale(1)' }, { transform: 'scale(0.7)', offset: 0.5 }, { transform: 'scale(1)' }],
-            { duration: willBe ? 480 : 220, easing: 'ease-out' });
-          if (willBe) heartConfetti(btn, 8 + Math.floor(Math.random() * 5));
-        } catch (err) { /* nur Zierde */ }
-      }, 0);
-    }, [setImages, item.id, item.favorite]);
-
-    // Rueckfrage: Esc und Klick daneben brechen ab (Esc wird abgefangen, damit der Manager offen bleibt)
-    useEffect(() => {
-      if (!confirming) return;
-      const onKey = ev => { if (ev.key === 'Escape') { ev.stopPropagation(); ev.preventDefault(); setConfirming(false); wrapperRef.current?.focus(); } };
-      const onDown = ev => { if (!wrapperRef.current?.contains(ev.target)) setConfirming(false); };
-      document.addEventListener('keydown', onKey, true);
-      document.addEventListener('mousedown', onDown, true);
-      return () => {
-        document.removeEventListener('keydown', onKey, true);
-        document.removeEventListener('mousedown', onDown, true);
-      };
-    }, [confirming]);
-    useEffect(() => {
-      if (confirming) wrapperRef.current?.querySelector('.DynamicBackgrounds-confirmCancel')?.focus();
-    }, [confirming]);
-    const handleKeyDown = useCallback(e => {
-      if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); handleImageClick(); }
-    }, [handleImageClick]);
-    const handleContextMenu = useCallback(e => {
-      const ImageContextMenu = ContextMenu.buildMenu([
-        contextMenuObj.lazyCarousel ? {
-          label: "View image",
-          action: () => contextMenuObj.lazyCarousel(item)
-        } : undefined,
-        { label: 'Place ember and smoke', action: () => emberEditor.oeffne(item) },
-        ...contextMenuObj.saveAndCopy(item),
-        { type: 'separator' },
-        {
-          label: "Category",
-          type: 'submenu',
-          items: categories.map(cat => ({
-            label: cat,
-            type: 'radio',
-            checked: (item.category || FALLBACK_CATEGORY) === cat,
-            action: () => {
-              onCategoryChange(item.id, cat);
-              // Menü sofort schließen und neu öffnen, damit checked-State direkt sichtbar ist
-              setTimeout(() => {
-                ContextMenu.close();
-                ContextMenu.open(e, ContextMenu.buildMenu([
-                  contextMenuObj.lazyCarousel ? {
-                    label: "View image",
-                    action: () => contextMenuObj.lazyCarousel(item)
-                  } : undefined,
-                  { label: 'Place ember and smoke', action: () => emberEditor.oeffne(item) },
-                  ...contextMenuObj.saveAndCopy(item),
-                  { type: 'separator' },
-                  {
-                    label: "Category",
-                    type: 'submenu',
-                    items: categories.map(cat2 => ({
-                      label: cat2,
-                      type: 'radio',
-                      checked: (cat === cat2),
-                      action: () => {}
-                    }))
-                  }
-                ].filter(Boolean)));
-              }, 50);
-            }
-          }))
-        }
-      ].filter(Boolean));
-      ContextMenu.open(e, ImageContextMenu)
-    }, [item, contextMenuObj, categories, onCategoryChange]);
-
-    // Drag & Drop Handler für Sortierung
-    /* Gezogen wird die id des Bildes, nicht seine Position: Die Position in der
-       Kategorieansicht ist ein Platz in der gefilterten Liste, nicht in der
-       Sammlung. */
-    const handleDragStart = useCallback(e => {
-      setIsDragging(true);
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', String(item.id));
-      e.dataTransfer.setData(KACHEL_ZIEHEN, String(item.id));
-    }, [item.id]);
-    const handleDragEnd = useCallback(() => {
-      setIsDragging(false);
-    }, []);
-    const handleDragOver = useCallback(e => {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      setIsDragOver(true);
-    }, []);
-    const handleDragLeave = useCallback(() => {
-      setIsDragOver(false);
-    }, []);
-    const handleDrop = useCallback(e => {
-      e.preventDefault();
-      setIsDragOver(false);
-      const vonId = parseInt(e.dataTransfer.getData(KACHEL_ZIEHEN), 10);
-      if (!isNaN(vonId) && vonId !== item.id) {
-        setImages(prev => {
-          const von = prev.findIndex(img => img.id === vonId);
-          const nach = prev.findIndex(img => img.id === item.id);
-          if (von < 0 || nach < 0) return prev;
-          const newItems = [...prev];
-          const [movedItem] = newItems.splice(von, 1);
-          newItems.splice(nach, 0, movedItem);
-          // Nur die Reihenfolge wird neu gezaehlt; die ids bleiben.
-          return newItems.map((img, i) => img.order === i + 1 ? img : { ...img, order: i + 1 });
-        });
-        erfolge.ereignis('umsortiert');
-      }
-    }, [item.id, setImages]);
-
-    useEffect(() => {
-      let first = true;
-      const img = new Image();
-      img.src = item.src || '';
-      img.onload = () => {
-        setLoaded(true);
-        if (!item.height && !item.width) {
-          setImages(prev => {
-            const loadedItem = prev.find(e => e.id === item.id);
-            if (!loadedItem) return prev;   // inzwischen geloescht
-            loadedItem.width = img.width;
-            loadedItem.height = img.height;
-            return [...prev];
-          });
-        }
-      };
-      img.onerror = () => {
-        if (first) {
-          clearObjectURL(item);
-          setObjectURL(item, item.image);
-          img.src = item.src;
-          first = false;
-        }
-        else {
-          setError(true);
-          setLoaded(true);
-        }
-      };
-    }, []);
-
-    return jsx(constants.nativeUI.FocusRing, null,
-      jsx('div', {
-        ref: wrapperRef,
-        className: 'DynamicBackgrounds-imageWrapper' + (isCurrent ? ' selected' : '') + (confirming ? ' confirming' : '') + (isDragging ? ' dragging' : '') + (isDragOver ? ' drag-over' : ''),
-        'data-img-id': item.id,
-        role: 'button',
-        tabIndex: 0,
-        'aria-label': 'Use image ' + item.id + (isCurrent ? ' (current background)' : ''),
-        onKeyDown: handleKeyDown,
-        onClick: confirming ? undefined : handleImageClick,
-        onMouseEnter: handlePreviewEnter,
-        onMouseLeave: e => { handlePreviewLeave(); tileTilt.onMouseLeave(e); },
-        onMouseMove: tileTilt.onMouseMove,
-        onContextMenu: handleContextMenu,
-        draggable: confirming ? "false" : "true",
-        onDragStart: handleDragStart,
-        onDragEnd: handleDragEnd,
-        onDragOver: handleDragOver,
-        onDragLeave: handleDragLeave,
-        onDrop: handleDrop,
-        children: [
-            !loaded ? jsx('div', { className: 'DynamicBackgrounds-imageSkeleton', 'aria-hidden': 'true' }) : error ? jsx('div', { className: 'DynamicBackgrounds-imageError' },
-              jsx('svg', { width: 28, height: 28, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, jsx('path', { d: 'M21 5v6.59l-3-3.01-4 4.01-4-4-4 4-3-3.01V5c0-1.1.9-2 2-2h14c1.1 0 2 .9 2 2zm-3 6.42 3 3.01V19c0 1.1-.9 2-2 2H5c-1.1 0-2-.9-2-2v-6.58l3 2.99 4-4 4 4 4-3.99z' })),
-              jsx('span', null, 'Could not load image')) : jsx('img', {
-            tabIndex: '-1',
-            src: ensureThumbURL(item) || '',
-            className: 'DynamicBackgrounds-image' + (hasThumb ? '' : ' late'),
-          }), !error ? jsx(Fragment, {
-            children: [
-              jsx('div', {
-                className: 'DynamicBackgrounds-imageData',
-                children: imagePills(item).map(text => jsx('span', { key: text }, text))
-              })
-            ]
-          }) : null, jsx(IconButton, {
-            TooltipProps: { text: item.favorite ? 'Remove favorite' : 'Mark as favorite' },
-            ButtonProps: {
-              'aria-label': item.favorite ? 'Remove favorite' : 'Mark as favorite',
-              onClick: handleToggleFavorite,
-              className: 'DynamicBackgrounds-favoriteButton' + (item.favorite ? ' active' : ''),
-            },
-            SvgProps: {
-              width: '16', height: '16',
-              path: item.favorite
-                ? "M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"
-                : "M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55l-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z"
-            }
-          }), jsx(IconButton, {
-            TooltipProps: { text: 'Delete image' },
-            ButtonProps: {
-              'aria-label': 'Delete image',
-              onClick: handleDelete,
-              className: 'DynamicBackgrounds-deleteButton',
-            },
-            SvgProps: {
-              width: '16', height: '16',
-              path: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-            }
-          }), isCurrent ? jsx('span', { key: 'now', className: 'DynamicBackgrounds-nowBadge' }, 'Now') : null,
-          confirming ? jsx('div', {
-            key: 'confirm',
-            className: 'DynamicBackgrounds-confirm',
-            role: 'alertdialog',
-            'aria-label': 'Delete this image?',
-            onClick: e => e.stopPropagation(),
-            children: [
-              jsx('span', { key: 't', className: 'DynamicBackgrounds-confirmText' }, 'Delete this image?'),
-              jsx('div', { key: 'b', className: 'DynamicBackgrounds-confirmButtons', children: [
-                jsx('button', { key: 'd', className: 'DynamicBackgrounds-confirmDelete', onClick: handleConfirmDelete }, 'Delete'),
-                jsx('button', { key: 'c', className: 'DynamicBackgrounds-confirmCancel', onClick: e => { e.stopPropagation(); setConfirming(false); } }, 'Cancel')
-              ] })
-            ]
-          }) : null
-        ]
-      })
-    )
+    };
+    const start = () => {
+      cancel();
+      previewTimer.current = setTimeout(() => backgroundLayer.previewImage?.(item.src, item.category || FALLBACK_CATEGORY), 450);
+    };
+    const stop = () => {
+      cancel();
+      backgroundLayer.endPreview?.();
+    };
+    useEffect(() => stop, []);
+    return { start, stop, cancel };
   }
 
-  /** Misst ein Bild ueber eine Objekt-URL; null, wenn es sich nicht dekodieren laesst. */
+  function useTileSorting(item, setImages) {
+    const [dragging, setDragging] = useState(false);
+    const [over, setOver] = useState(false);
+    const handlers = {
+      onDragStart: e => {
+        setDragging(true);
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', String(item.id));
+        e.dataTransfer.setData(KACHEL_ZIEHEN, String(item.id));
+      },
+      onDragEnd: () => setDragging(false),
+      onDragOver: e => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        setOver(true);
+      },
+      onDragLeave: () => setOver(false),
+      onDrop: e => {
+        e.preventDefault();
+        setOver(false);
+        const vonId = parseInt(e.dataTransfer.getData(KACHEL_ZIEHEN), 10);
+        if (!isNaN(vonId) && vonId !== item.id) {
+          setImages(prev => {
+            const von = prev.findIndex(img => img.id === vonId);
+            const nach = prev.findIndex(img => img.id === item.id);
+            if (von < 0 || nach < 0) return prev;
+            const newItems = [...prev];
+            const [movedItem] = newItems.splice(von, 1);
+            newItems.splice(nach, 0, movedItem);
+            return newItems.map((img, i) => img.order === i + 1 ? img : { ...img, order: i + 1 });
+          });
+          erfolge.ereignis('umsortiert');
+        }
+      }
+    };
+    return { dragging, over, handlers };
+  }
+
+  function animateRemoval(el, fertig) {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      try { watchReflow(el.parentElement, el); } catch (err) { }
+      fertig();
+    };
+    if (!el || prefersReducedMotion()) return finish();
+    try {
+      el.style.pointerEvents = 'none';
+      const anim = el.animate([
+        { transform: 'rotate(0deg) translateY(0px)', opacity: 1, offset: 0 },
+        { transform: 'rotate(-9deg) translateY(-8px)', opacity: 1, offset: 0.22, easing: 'cubic-bezier(0.55, 0, 0.9, 0.5)' },
+        { transform: 'rotate(26deg) translateY(280px) scale(0.85)', opacity: 0, offset: 1 }
+      ], { duration: 620, easing: 'ease-out', fill: 'forwards' });
+      anim.onfinish = finish;
+      setTimeout(finish, 900);
+    } catch (err) { finish(); }
+  }
+
+  function popFavorite(tile, willBe) {
+    if (prefersReducedMotion()) return;
+    setTimeout(() => {
+      try {
+        const btn = tile?.querySelector('.DynamicBackgrounds-favoriteButton');
+        const svg = btn?.querySelector('svg');
+        if (!svg) return;
+        svg.animate(willBe
+          ? [{ transform: 'scale(0.4)' }, { transform: 'scale(1.55)', offset: 0.45 }, { transform: 'scale(0.92)', offset: 0.75 }, { transform: 'scale(1)' }]
+          : [{ transform: 'scale(1)' }, { transform: 'scale(0.7)', offset: 0.5 }, { transform: 'scale(1)' }],
+          { duration: willBe ? 480 : 220, easing: 'ease-out' });
+        if (willBe) heartConfetti(btn, 8 + Math.floor(Math.random() * 5));
+      } catch (err) { }
+    }, 0);
+  }
+
+  const TILE_WARNING_PATH = 'M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z';
+
+  const ImageTile = memo(function ImageTile({ item, isCurrent, setImages, onMenu }) {
+    const [ready] = useState(() => Boolean(item._thumbObjectURL));
+    const [url, setUrl] = useState(() => ensureThumbURL(item));
+    const [status, setStatus] = useState(() => (!url ? 'error' : ready ? 'loaded' : 'loading'));
+    const [confirming, setConfirming] = useState(false);
+    const tileRef = useRef(null);
+    const cancelRef = useRef(null);
+    const retriedRef = useRef(false);
+    const removingRef = useRef(false);
+    const latestRef = useRef(null);
+    latestRef.current = { item, isCurrent, setImages };
+
+    const preview = useHoverPreview(item);
+    const sorting = useTileSorting(item, setImages);
+    const incomplete = !item.width || !item.height;
+
+    useEffect(() => {
+      if (!incomplete || !item.image) return;
+      const id = item.id;
+      const failed = (error) => console.warn('Could not read image size', error);
+      try {
+        if (!item.src) setObjectURL(item, item.image);
+      } catch (error) {
+        failed(error);
+        return;
+      }
+      messeBild(item.src).then((size) => {
+        if (!size) return;
+        const { width, height } = size;
+        latestRef.current.setImages((list) => {
+          if (!list.some((entry) => entry.id === id)) return list;
+          return list.map((entry) => (entry.id === id ? { ...entry, width, height } : entry));
+        });
+      }, failed);
+    }, [item.id, incomplete]);
+
+    const closeConfirm = () => {
+      setConfirming(false);
+      tileRef.current.focus();
+    };
+
+    useEffect(() => {
+      if (!confirming) return;
+      cancelRef.current.focus();
+
+      const onKeyDown = (event) => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!removingRef.current) closeConfirm();
+      };
+      const onMouseDown = (event) => {
+        if (removingRef.current || tileRef.current.contains(event.target)) return;
+        setConfirming(false);
+      };
+
+      window.addEventListener('keydown', onKeyDown, true);
+      window.addEventListener('mousedown', onMouseDown, true);
+      return () => {
+        window.removeEventListener('keydown', onKeyDown, true);
+        window.removeEventListener('mousedown', onMouseDown, true);
+      };
+    }, [confirming]);
+
+    const handleError = () => {
+      if (retriedRef.current || !item.image) {
+        setStatus('error');
+        return;
+      }
+      retriedRef.current = true;
+      try {
+        setObjectURL(item, item.image);
+      } catch (error) {
+        console.warn('Could not recreate image address', error);
+        setStatus('error');
+        return;
+      }
+      setStatus(item.src ? 'loading' : 'error');
+      setUrl(item.src);
+    };
+
+    const switchToThis = () => {
+      if (confirming) return;
+      preview.cancel();
+      wechsleBild(item.id);
+    };
+
+    const toggleFavorite = (event) => {
+      event?.stopPropagation();
+      const id = item.id;
+      setImages((list) => list.map((entry) => (entry.id === id ? { ...entry, favorite: !entry.favorite } : entry)));
+      popFavorite(tileRef.current, !item.favorite);
+    };
+
+    const askDelete = (event) => {
+      event?.stopPropagation();
+      preview.cancel();
+      setConfirming(true);
+    };
+
+    const remove = () => {
+      const current = latestRef.current;
+      const id = current.item.id;
+      speicher.loesche([id]);
+      clearObjectURL(current.item);
+      erfolge.ereignis('geloescht');
+      if (current.isCurrent) backgroundLayer.removeImage();
+      current.setImages((list) => (list.some((entry) => entry.id === id) ? list.filter((entry) => entry.id !== id) : list));
+    };
+
+    const confirmDelete = () => {
+      if (removingRef.current) return;
+      removingRef.current = true;
+      animateRemoval(tileRef.current, remove);
+    };
+
+    const className = [
+      'DynamicBackgrounds-imageWrapper',
+      isCurrent && 'selected',
+      confirming && 'confirming',
+      sorting.dragging && 'dragging',
+      sorting.over && 'drag-over',
+    ].filter(Boolean).join(' ');
+
+    return jsx(runtime.nativeUI.FocusRing, null, jsx('div', {
+      ...sorting.handlers,
+      ref: tileRef,
+      className,
+      'data-img-id': item.id,
+      tabIndex: 0,
+      role: 'button',
+      'aria-label': `Image ${item.id}, ${isCurrent ? 'current background' : 'not the current background'}`,
+      draggable: !confirming,
+      onClick: (event) => {
+        if (!event.target.closest('button, [role="alertdialog"]')) switchToThis();
+      },
+      onKeyDown: (event) => {
+        if (event.key === 'Enter' && !event.repeat && event.target === event.currentTarget) switchToThis();
+      },
+      onContextMenu: (event) => onMenu(event, item),
+      onMouseEnter: () => {
+        if (!confirming) preview.start();
+      },
+      onMouseLeave: (event) => {
+        preview.stop();
+        tileTilt.onMouseLeave(event);
+      },
+      onMouseMove: (event) => tileTilt.onMouseMove(event),
+    },
+    status !== 'error' && url ? jsx('img', {
+      key: url,
+      className: !ready && status === 'loaded' ? 'DynamicBackgrounds-image late' : 'DynamicBackgrounds-image',
+      src: url,
+      alt: '',
+      draggable: false,
+      onLoad: () => setStatus('loaded'),
+      onError: handleError,
+    }) : null,
+    status === 'loading' ? jsx('div', { key: 'skeleton', className: 'DynamicBackgrounds-imageSkeleton' }) : null,
+    status === 'error' ? jsx('div', { key: 'error', className: 'DynamicBackgrounds-imageError' },
+      jsx('svg', { viewBox: '0 0 24 24', width: 24, height: 24, fill: 'currentColor', 'aria-hidden': true },
+        jsx('path', { d: TILE_WARNING_PATH })),
+      jsx('span', null, 'Could not load image')) : null,
+    jsx('div', { key: 'data', className: 'DynamicBackgrounds-imageData' },
+      imagePills(item).map((text, index) => jsx('span', { key: index }, text))),
+    isCurrent ? jsx('div', { key: 'now', className: 'DynamicBackgrounds-nowBadge' }, 'Now') : null,
+    jsx(IconButton, {
+      key: 'favorite',
+      label: item.favorite ? 'Remove favorite' : 'Mark as favorite',
+      path: item.favorite ? HEART_PATH : HEART_OUTLINE_PATH,
+      size: 16,
+      className: item.favorite ? 'DynamicBackgrounds-favoriteButton active' : 'DynamicBackgrounds-favoriteButton',
+      position: 'top',
+      focusRing: true,
+      onClick: toggleFavorite,
+    }),
+    jsx(IconButton, {
+      key: 'delete',
+      label: 'Delete image',
+      path: CLOSE_PATH,
+      size: 16,
+      className: 'DynamicBackgrounds-deleteButton',
+      position: 'top',
+      focusRing: true,
+      onClick: askDelete,
+    }),
+    confirming ? jsx('div', { key: 'confirm', className: 'DynamicBackgrounds-confirm', role: 'alertdialog', 'aria-label': 'Delete this image?' },
+      jsx('span', { className: 'DynamicBackgrounds-confirmText' }, 'Delete this image?'),
+      jsx('div', { className: 'DynamicBackgrounds-confirmButtons' },
+        jsx('button', { type: 'button', className: 'DynamicBackgrounds-confirmDelete', onClick: confirmDelete }, 'Delete'),
+        jsx('button', {
+          type: 'button',
+          ref: cancelRef,
+          className: 'DynamicBackgrounds-confirmCancel',
+          onClick: () => {
+            if (!removingRef.current) closeConfirm();
+          },
+        }, 'Cancel'))) : null));
+  });
+
+  function merkeAuswahl(id) {
+    if (offenerManager && !offenerManager.istGeladen()) return;
+
+    if (!offenerManager) {
+      if (runtime._cachedImages) speicher.schreiben(() => runtime._cachedImages);
+      return;
+    }
+
+    offenerManager.setImages((list) => {
+      if (!list.some((entry) => entry.id === id)) return list;
+      let changed = false;
+      const next = list.map((entry) => {
+        const selected = entry.id === id;
+        if (Boolean(entry.selected) === selected) return entry;
+        changed = true;
+        return { ...entry, selected };
+      });
+      return changed ? next : list;
+    });
+  }
+
   function messeBild(url) {
     return new Promise(resolve => {
       const img = new Image();
@@ -6804,133 +5964,155 @@ module.exports = meta => {
     });
   }
 
-  /** Ist die Datei ein Bild? Der Typ des Betriebssystems zaehlt, sonst die ersten Bytes. */
   async function istBilddatei(datei) {
     if (!datei) return false;
     if (typeof datei.type === 'string' && datei.type.startsWith('image/')) return true;
     try {
-      return !!getImageType(new Uint8Array(await datei.slice(0, 16).arrayBuffer()));
+      return !!detectImageType(new Uint8Array(await datei.slice(0, IMAGE_HEAD_BYTES).arrayBuffer()));
     } catch (e) {
       return false;
     }
   }
 
-  /**
-   * Der einzige Weg, ein Bild in die Sammlung zu bringen: Dateiauswahl, Ablegen,
-   * Einfuegen, ZIP-Import und das Kontextmenue laufen alle hier durch.
-   * extra: Felder, die zusaetzlich auf das Bild kommen (der ZIP-Import setzt so
-   * Kategorie und Name). Das Versprechen endet, wenn das Bild in der Liste
-   * steht, damit der Import eins nach dem anderen laufen kann.
-   * @param {Blob} blob
-   * @param {object} [extra]
-   * @returns {Promise<boolean>} ob das Bild aufgenommen wurde
-   */
-  async function handleFileTransfer(blob, optionen = {}) {
-    // herkunft (drop, paste, chat, zip) gehoert den Erfolgen und kommt nicht in den Datensatz.
+  async function importImage(blob, optionen = {}) {
     const { herkunft, ...extra } = optionen;
     if (!(blob instanceof Blob)) return false;
-    // Optimize newly uploaded images before creating object URL
     const optimized = await optimizeNewUpload(blob, blob.name);
-    // Gleich mit erzeugen, sonst zeigt das Raster das neue Bild bis zum
-    // naechsten Oeffnen in voller Aufloesung.
     const thumb = await makeThumb(optimized);
     const url = URL.createObjectURL(optimized);
     const mass = await messeBild(url);
     if (!mass) { URL.revokeObjectURL(url); return false; }
-    /* Nur ein offener Manager zeigt das Bild und braucht die Quelle; im
-       Zwischenspeicher haben nicht gewaehlte Bilder keine. */
     const offen = !!offenerManager;
     const felder = { image: optimized, thumb, width: mass.width, height: mass.height, selected: false, src: offen ? url : null, category: FALLBACK_CATEGORY, ...extra };
     if (offen) felder._bgObjectURL = url; else URL.revokeObjectURL(url);
-    // Die id wird erst im Updater vergeben, damit mehrere gleichzeitige Aufnahmen verschiedene bekommen.
+    // Die id erst im Updater vergeben, damit gleichzeitige Aufnahmen verschiedene bekommen.
     const angenommen = sammlungAendern(prev => [...prev, { ...felder, id: Math.max(naechsteId(prev), speicher.naechsteNachGeloeschten()), order: naechsteReihenfolge(prev) }]);
     if (!angenommen && offen) URL.revokeObjectURL(url);
-    // Bei offenem Manager steht das Bild erst nach dessen naechstem Zeichnen im Zwischenspeicher; dort wird noch einmal geprueft.
     if (angenommen) erfolge.hinzugefuegt(herkunft);
     return angenommen;
   }
 
-  /** Die Upload-Wege des Managers: Dateiauswahl, Ablegen und Einfuegen. Die Ablageflaeche ist entfallen, die Logik ist dieselbe. */
+  function reportRejected(names, single, several) {
+    if (!names.length) return;
+    const text = names.length === 1 ? `"${names[0]}" ${single}` : `${names.length} ${several}`;
+    UI.showToast(text, { type: "error" });
+  }
+
+  function nameFromAddress(address) {
+    if (!/^https?:/i.test(address)) return "image";
+    try {
+      const segment = new URL(address).pathname.split("/").pop();
+      return decodeURIComponent(segment) || "image";
+    } catch {
+      return "image";
+    }
+  }
+
+  async function fileFromBytes(source, name) {
+    const head = new Uint8Array(await source.slice(0, IMAGE_HEAD_BYTES).arrayBuffer());
+    return new File([source], name, { type: detectImageType(head) || "" });
+  }
+
+  async function downloadImage(address) {
+    try {
+      const response = await fetch(address);
+      if (!response.ok) {
+        UI.showToast(`Could not load the image (HTTP ${response.status}).`, { type: "error" });
+        return null;
+      }
+      return await fileFromBytes(await response.blob(), nameFromAddress(address));
+    } catch (error) {
+      console.error("[DynamicBackgrounds] Could not load the image", error);
+      UI.showToast("Could not load the image.", { type: "error" });
+      return null;
+    }
+  }
+
+  function droppedAddress(transfer) {
+    const text = transfer.getData("text/uri-list") || transfer.getData("text/plain") || "";
+    const line = text.split(/\r?\n/).map(entry => entry.trim()).find(entry => entry && !entry.startsWith("#"));
+    return line && /^(https?:|blob:|data:image\/)/i.test(line) ? line : "";
+  }
+
   function useUploader(currentCategory) {
-    // Der Manager nimmt Bilder in die geoeffnete Kategorie auf, der ZIP-Import setzt seine eigene.
-    const transfer = useCallback((blob, extra = {}) =>
-      handleFileTransfer(blob, { category: currentCategory || FALLBACK_CATEGORY, ...extra }), [currentCategory]);
+    const queue = useRef(Promise.resolve());
 
-    /* Dateien aus Ablegen und Einfuegen: Was kein Bild ist, wird gemeldet statt
-       stillschweigend verworfen. */
-    const nimmDateienAn = useCallback(async (dateien, herkunft) => {
-      const keinBild = [], fehlgeschlagen = [];
-      for (const datei of dateien) {
-        const name = datei?.name || 'file';
-        if (!(await istBilddatei(datei))) { keinBild.push(name); continue; }
-        if (!(await transfer(datei, { herkunft }))) fehlgeschlagen.push(name);
-      }
-      if (keinBild.length) UI.showToast(keinBild.length === 1 ? `"${keinBild[0]}" is not an image and was not added.` : `${keinBild.length} files are not images and were not added.`, { type: 'error' });
-      if (fehlgeschlagen.length) UI.showToast(fehlgeschlagen.length === 1 ? `"${fehlgeschlagen[0]}" could not be read as an image.` : `${fehlgeschlagen.length} files could not be read as images.`, { type: 'error' });
-    }, [transfer]);
+    const addFile = useCallback((datei, angaben) => importImage(datei, {
+      category: currentCategory || FALLBACK_CATEGORY,
+      ...angaben
+    }), [currentCategory]);
 
-    const handleUpload = useCallback(() => {
-      DiscordNative.fileManager.openFiles({
-        properties: ['openFile', 'multiSelections'],
-        filters: [
-          { name: 'Alle Bilder', extensions: ['png', 'jpg', 'jpeg', 'jpe', 'jfif', 'exif', 'bmp', 'dib', 'rle', 'gif', 'avif', 'webp', 'svg', 'ico'] },
-          { name: 'PNG', extensions: ['png'] },
-          { name: 'JPEG', extensions: ['jpg', 'jpeg', 'jpe', 'jfif', 'exif'] },
-          { name: 'BMP', extensions: ['bmp', 'dib', 'rle'] },
-          { name: 'GIF', extensions: ['gif'] },
-          { name: 'AV1 (AVIF)', extensions: ['avif'] },
-          { name: 'WebP', extensions: ['webp'] },
-          { name: 'SVG', extensions: ['svg'] },
-          { name: 'ICO', extensions: ['ico'] },
-        ]
-      }).then(files => {
-        if (!files.length) return;
-        files.forEach(file => {
-          if (!file.data || !['png', 'jpg', 'jpeg', 'jpe', 'jfif', 'exif', 'bmp', 'dib', 'rle', 'gif', 'avif', 'webp', 'svg', 'ico'].includes(file.filename?.split('.').pop()?.toLowerCase())) {
-            console.warn('Could not upload ' + file.filename + '. Data is empty or ' + file.filename + ' is not an image.');
-            return UI.showToast('Could not upload ' + file.filename + '. Data is empty or not an image format.', { type: 'error' });
-          }
-          // Mit Namen, damit er als Originalname in die Sicherung kommt.
-          transfer(new File([file.data], file.filename, { type: getImageType(file.data) })).then(ok => {
-            if (!ok) UI.showToast('Could not add ' + file.filename + '. It could not be read as an image.', { type: 'error' });
-          });
-        });
-      }).catch(e => { console.error(e); UI.showToast('Image could not be uploaded. ' + e, { type: 'error' }) });
-    }, [transfer]);
-    const handleDrop = useCallback(e => {
-      if (e.dataTransfer?.files?.length) {
-        // Die Liste muss noch im Ereignis gelesen werden.
-        nimmDateienAn(Array.from(e.dataTransfer.files), 'drop').catch(err => {
-          console.error(err);
-          UI.showToast('Image could not be added. ' + err, { type: 'error' });
-        });
-      } else if (e.dataTransfer?.getData('URL')) {
-        fetch(e.dataTransfer.getData('URL')).then(async response => {
-          return response.ok ? response : Promise.reject(response.status);
-        }).then(res =>
-          res.headers.get('Content-Type').startsWith('image/') ?
-            res.blob() :
-            Promise.reject('Dropped item is not an image.')
-        ).then(blob => transfer(blob, { herkunft: 'drop' })).then(ok => {
-          if (!ok) UI.showToast('The dropped item could not be read as an image.', { type: 'error' });
-        }).catch(err => {
-          UI.showToast('Image data could not be fetched. ' + err, { type: 'error' });
-          console.error('Status: ', err)
-        });
+    const enqueue = useCallback(job => {
+      queue.current = queue.current
+        .then(job)
+        .catch(error => console.error("[DynamicBackgrounds] Adding images failed", error));
+      return queue.current;
+    }, []);
+
+    const receive = useCallback(async (entries, angaben) => {
+      const notImages = [];
+      const unreadable = [];
+      for (const { name, open } of entries) {
+        try {
+          const file = await open();
+          if (!await istBilddatei(file)) notImages.push(name);
+          else if (!await addFile(file, angaben)) unreadable.push(name);
+        } catch (error) {
+          console.error(`[DynamicBackgrounds] Could not read ${name}`, error);
+          unreadable.push(name);
+        }
       }
-    }, [transfer, nimmDateienAn]);
-    const handlePaste = useCallback(e => {
-      e.preventDefault?.();
-      // Wie bisher nur die erste Datei der Zwischenablage; Text ohne Datei bleibt ohne Wirkung.
-      const datei = Array.from(e.clipboardData?.items || []).find(item => item.kind === 'file')?.getAsFile();
-      if (!datei) return;
-      nimmDateienAn([datei], 'paste').catch(err => {
-        console.error(err);
-        UI.showToast('Image could not be added. ' + err, { type: 'error' });
+      reportRejected(notImages, "is not an image.", "files are not images.");
+      reportRejected(unreadable, "could not be read.", "files could not be read.");
+    }, [addFile]);
+
+    const receiveFiles = useCallback((files, angaben) => {
+      const entries = files.map(file => ({ name: file.name, open: () => file }));
+      return enqueue(() => receive(entries, angaben));
+    }, [enqueue, receive]);
+
+    const openDialog = useCallback(async () => {
+      let picked;
+      try {
+        picked = await DiscordNative.fileManager.openFiles({
+          properties: ["openFile", "multiSelections"],
+          filters: UPLOAD_FILTERS
+        });
+      } catch (error) {
+        console.error("[DynamicBackgrounds] File dialog failed", error);
+        UI.showToast("Could not open the file dialog.", { type: "error" });
+        return;
+      }
+      const entries = picked.map(({ filename, data }) => {
+        const name = filename.split(/[\\/]/).pop();
+        return { name, open: () => fileFromBytes(new Blob([data]), name) };
       });
-    }, [nimmDateienAn]);
+      return enqueue(() => receive(entries));
+    }, [enqueue, receive]);
 
-    return { handleUpload, handleDrop, handlePaste, handleFileTransfer: transfer };
+    const takeDrop = useCallback(event => {
+      const transfer = event.dataTransfer;
+      // Sofort kopieren, nach dem Ereignis ist die Liste leer.
+      const files = Array.from(transfer.files);
+      if (files.length) return receiveFiles(files, { herkunft: "drop" });
+
+      const address = droppedAddress(transfer);
+      if (!address) return;
+      return enqueue(async () => {
+        const file = await downloadImage(address);
+        if (file) await receive([{ name: file.name, open: () => file }], { herkunft: "drop" });
+      });
+    }, [enqueue, receive, receiveFiles]);
+
+    const takePaste = useCallback(event => {
+      const file = event.clipboardData.files[0];
+      if (file) return receiveFiles([file], { herkunft: "paste" });
+    }, [receiveFiles]);
+
+    return useMemo(
+      () => ({ openDialog, takeDrop, takePaste, addFile }),
+      [openDialog, takeDrop, takePaste, addFile]
+    );
   }
 
   const BAR_ICONS = {
@@ -6957,7 +6139,6 @@ module.exports = meta => {
     gear: 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6'
   };
 
-  /** Abdeckung beim Ziehen von Dateien. Die Rahmenanimation laeuft nur, solange sie sichtbar ist. */
   function DropOverlay({ active, category }) {
     return jsx('div', { className: 'DynamicBackgrounds-dropOverlay' + (active ? ' on' : ''), 'aria-hidden': 'true' }, [
       jsx('svg', { key: 'frame', className: 'DynamicBackgrounds-dropFrame' },
@@ -6970,35 +6151,6 @@ module.exports = meta => {
     ]);
   }
 
-  /** Runder Symbolknopf der Werkzeugleiste. Das title-Attribut wird dort unterdrueckt, deshalb Discords Tooltip. */
-  function BarButton({ label, tooltip, path, className, badge, sub, ...rest }) {
-    return jsx(constants.nativeUI.Tooltip, {
-      spacing: 8,
-      position: 'bottom',
-      color: 'primary',
-      hideOnClick: true,
-      text: tooltip || label,
-      children: ({ onContextMenu, ...tip }) => jsx('button', {
-        ...tip,
-        ...rest,
-        type: 'button',
-        'aria-label': label,
-        className: 'DynamicBackgrounds-barBtn' + (className ? ' ' + className : ''),
-        children: [
-          jsx('svg', { key: 'i', width: 20, height: 20, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true',
-            children: jsx('path', { d: path }) }),
-          badge ? jsx('span', { key: 'b', className: 'DynamicBackgrounds-barBadge', 'aria-hidden': 'true' }, String(badge)) : null,
-          sub ? jsx('span', { key: 's', className: 'DynamicBackgrounds-barSub', 'aria-hidden': 'true' }, sub) : null
-        ]
-      })
-    });
-  }
-
-  /** Eigenes Menue der drei Punkte, statt Discords Kontextmenue, damit es zum Manager passt.
-   *  Eintraege wie bei ContextMenu.buildMenu (label, action, icon, danger, disabled, type 'separator'
-   *  oder 'submenu' mit items). Ein Untermenue ersetzt die Liste im selben Menue, oben steht ein
-   *  Zurueck-Eintrag. Es haengt am Wrapper (wrapRef) um den Knopf, damit ein Klick auf den Knopf
-   *  nicht als Klick daneben zaehlt. */
   function ActionMenu({ items, onClose, wrapRef }) {
     const [stufe, setStufe] = useState(null);
     const [grenze, setGrenze] = useState(null);
@@ -7006,7 +6158,6 @@ module.exports = meta => {
     const closeRef = useRef(onClose);
     closeRef.current = onClose;
 
-    // Hoehe und Breite begrenzen, damit das Menue im Manager bleibt; lange Listen scrollen.
     useLayoutEffect(() => {
       const wrap = wrapRef.current;
       if (!wrap) return;
@@ -7018,12 +6169,11 @@ module.exports = meta => {
       });
     }, [stufe]);
 
-    // Fokus auf den ersten bedienbaren Eintrag, auch nach dem Wechsel der Stufe.
     useEffect(() => {
       menuRef.current?.querySelector('[role="menuitem"]:not([aria-disabled="true"])')?.focus();
     }, [stufe]);
 
-    // Klick daneben und Esc schliessen nur das Menue; Esc darf den Manager nicht mitnehmen.
+    // Esc darf den Manager nicht mitschließen.
     useEffect(() => {
       const aussen = e => { if (!wrapRef.current?.contains(e.target)) closeRef.current(false); };
       const taste = e => {
@@ -7096,12 +6246,11 @@ module.exports = meta => {
     }));
   }
 
-  /** Umschalter mit zwei Segmenten. Der Daumen gleitet zum gewaehlten Segment. */
   function SegmentSwitch({ label, value, onChange, options }) {
     const pos = options.findIndex(o => o.value === value);
     return jsx('div', { className: 'DynamicBackgrounds-seg', role: 'radiogroup', 'aria-label': label, 'data-pos': Math.max(0, pos) }, [
       jsx('span', { key: 'thumb', className: 'DynamicBackgrounds-segThumb', 'aria-hidden': 'true' }),
-      ...options.map(o => jsx(constants.nativeUI.Tooltip, {
+      ...options.map(o => jsx(runtime.nativeUI.Tooltip, {
         key: String(o.value),
         spacing: 8, position: 'bottom', color: 'primary', hideOnClick: true,
         text: o.tooltip,
@@ -7121,12 +6270,10 @@ module.exports = meta => {
     ]);
   }
 
-  /** Auswahl der Diashow-Kategorien: Feld in der Werkzeugleiste, darunter die Liste. */
   function CategoryQuickButton({ categories, value, onChange }) {
     const [open, setOpen] = useState(false);
     const btnRef = useRef();
     const selected = value || [];
-    // Schliesse Dropdown bei Klick ausserhalb
     useEffect(() => {
       if (!open) return;
       function handle(e) {
@@ -7150,7 +6297,7 @@ module.exports = meta => {
       ]
     });
     return jsx('div', { className: 'DynamicBackgrounds-quickWrap' }, [
-      jsx(constants.nativeUI.Tooltip, {
+      jsx(runtime.nativeUI.Tooltip, {
         key: 'field',
         spacing: 8, position: 'bottom', color: 'primary', hideOnClick: true,
         text: selected.length ? `Slideshow categories: ${selected.join(', ')}` : 'Choose which categories the slideshow uses',
@@ -7185,377 +6332,534 @@ module.exports = meta => {
     ]);
   }
 
-  function PopoutComponent() {
-    const [open, setOpen] = useState(false);
-    const targetElementRef = useRef(null);
-    /* Schliessen zieht das Fenster erst zum Knopf zurueck und nimmt es danach aus
-       dem DOM. Die Klasse "closing" startet die Rueckbewegung; jeder Weg zum
-       Schliessen (Knopf, Esc, Klick nach aussen) laeuft hierueber, ein zweiter
-       Aufruf waehrend der Bewegung wird verschluckt. */
-    const closing = useRef(0);
-    const requestClose = useCallback(() => {
-      if (closing.current) return;
-      const wrap = document.querySelector('.DynamicBackgrounds-popoutWrap');
-      if (!wrap || prefersReducedMotion()) { setOpen(false); return; }
-      wrap.classList.add('closing');
-      closing.current = setTimeout(() => { closing.current = 0; setOpen(false); }, 200);
-    }, []);
-    useEffect(() => () => clearTimeout(closing.current), []);
-    const handleClick = useCallback(() => {
-      open ? requestClose() : setOpen(true);
-    }, [open, requestClose]);
+  const TOOLBAR_ICON_PATH = 'M7 2H19a3 3 0 0 1 3 3V17a1 1 0 0 1-2 0V5a1 1 0 0 0-1-1H7a1 1 0 0 1 0-2Z'
+    + 'M5 6H15a3 3 0 0 1 3 3V19a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3ZM10.5 9.5C11 11.5 14 12.6 14 15.5C14 17.7 12.2 19 10 19C7.8 19 6 17.6 6 15.5C6 14 6.8 13 7.8 12.2C7.9 13.2 8.4 13.8 9.1 14C8.8 12.2 9.4 10.6 10.5 9.5Z';
 
-    return jsx(constants.nativeUI.Popout, {
-      shouldShow: open,
-      animation: '1',
-      position: 'bottom',
-      align: 'right',
-      autoInvert: false,
-      spacing: 8,
-      targetElementRef,
-      renderPopout: () => jsx(ManagerComponent, { onRequestClose: requestClose }),
-      children: (e, t) => {
-        return jsx(IconComponent, {
-          ...e,
-          id: meta.slug,
-          onClick: handleClick,
-          showTooltip: !t.isShown,
-          ref: targetElementRef
-        })
-      }
-    })
+  const CLOSE_DELAY = 200;
+  const POPOUT_PLACEMENT = { position: 'bottom', align: 'right', spacing: 8, autoInvert: false, animation: '1' };
+
+  function joinClasses(...names) {
+    return names.filter(Boolean).join(' ');
   }
 
-  function IconButton({ TooltipProps, ButtonProps, SvgProps }) {
-    const { component = 'button', ...buttonRestProps } = ButtonProps;
-    const { path = '', ...svgRestProps } = SvgProps;
-    return jsx(constants.nativeUI.Tooltip, {
-      spacing: 8,
-      position: 'top',
+  function mergeHandlers(first, second) {
+    const merged = { ...first, ...second };
+    for (const name of Object.keys(first)) {
+      if (!name.startsWith('on') || typeof first[name] !== 'function' || typeof second[name] !== 'function') continue;
+      merged[name] = (event) => {
+        first[name](event);
+        second[name](event);
+      };
+    }
+    return merged;
+  }
+
+  function IconButton(props) {
+    const {
+      label, tooltip, path, size, className, position, focusRing, extra,
+      buttonRef, showTooltip, iconClassName, fillRule, ...rest
+    } = props;
+    const { Tooltip, FocusRing } = runtime.nativeUI;
+
+    return jsx(Tooltip, {
+      text: tooltip || label,
+      position: position || 'bottom',
       color: 'primary',
+      spacing: 8,
       hideOnClick: true,
-      ...TooltipProps,
-      children: ({ onContextMenu, ...restProp }) => jsx(constants.nativeUI.FocusRing, {
-        children: jsx(component, {
-          ...restProp,
-          ...buttonRestProps,
-          children: jsx('svg', {
-            x: '0', y: '0',
-            focusable: 'false',
-            'aria-hidden': 'true',
-            role: 'img',
-            xmlns: "http://www.w3.org/2000/svg",
-            width: "24",
-            height: "24",
-            fill: "none",
-            viewBox: "0 0 24 24",
-            children: jsx('path', {
-              fill: "currentColor",
-              d: path
-            }),
-            ...svgRestProps,
-          })
-        })
-      })
-    })
+      shouldShow: showTooltip !== false
+    }, (triggerProps) => {
+      const { onContextMenu, className: triggerClass, ...trigger } = triggerProps;
+      const attributes = {
+        ...mergeHandlers(trigger, rest),
+        type: 'button',
+        className: joinClasses(triggerClass, className),
+        'aria-label': label
+      };
+      if (buttonRef) attributes.ref = buttonRef;
+
+      const button = jsx('button', attributes,
+        jsx('svg', {
+          className: iconClassName,
+          width: size,
+          height: size,
+          viewBox: '0 0 24 24',
+          fill: 'currentColor',
+          'aria-hidden': true,
+          focusable: 'false'
+        }, jsx('path', { d: path, fillRule })),
+        extra);
+
+      return focusRing ? jsx(FocusRing, null, button) : button;
+    });
   }
 
-  /* FormTitle wird bei Gebrauch gesucht (siehe lazyLookup) und kann fehlen;
-     dann reicht eine schlichte Ueberschrift. */
-  function SettingsTitle({ children }) {
-    const FormTitle = constants.nativeUI.FormTitle;
-    return FormTitle
-      ? jsx(FormTitle, { children })
-      : jsx('div', { style: { fontWeight: 700, textTransform: 'uppercase', fontSize: '12px', margin: '8px 0' } }, children);
+  function HeadButton(props) {
+    const { icon, size, className, ...rest } = props;
+    return jsx(IconButton, {
+      ...rest,
+      path: HEAD_ICONS[icon],
+      size: size || 18,
+      className: joinClasses('DynamicBackgrounds-headBtn', className),
+      focusRing: false
+    });
   }
 
-  // Setting Components
-  function BuildSettings() {
-    const [setting] = useSettings();
-    usePrivacy();   // zeichnet neu, wenn private Kategorien verborgen oder gezeigt werden
-
-    // Eigene Wurzel, damit die --dbm-Variablen auch ausserhalb des Managers gelten
-    return jsx('div', {
-      className: 'DynamicBackgrounds-settings',
-      children: [
-        jsx(SettingsTitle, { children: 'Transitions' }),
-        jsx(FormSwitch, {
-          value: setting.transition.enabled,
-          onChange: newVal => setzeEinstellung('transition', 'enabled', newVal),
-        }, 'Enable background transitions'),
-        jsx(FormNumberInput, {
-          disabled: !setting.transition.enabled,
-          min: 1,
-          max: 10000,
-          value: setting.transition.duration + '',
-          defaultValue: defaultSettings.transition.duration,
-          label: 'Transition duration',
-          suffix: 'ms',
-          onChange: newVal => setzeEinstellung('transition', 'duration', newVal),
-        }),
-        jsx(FormSelect, {
-          disabled: !setting.transition.enabled,
-          label: 'Transition effect',
-          value: setting.transition.type || 'fade',
-          options: waehlbareArten(transitionTypes, erfolge.belohnungen(), 'transition').map(([value, label]) => ({ value, label })),
-          onChange: newVal => setzeEinstellung('transition', 'type', newVal),
-        }),
-        jsx(FormSelect, {
-          /* Bewusst NICHT von transition.enabled abhaengig: der Dauereffekt
-             liegt permanent auf dem Bild und hat mit dem Wechsel nichts zu tun.
-             Er soll auch dann laufen, wenn Uebergaenge ausgeschaltet sind. */
-          label: 'Ambient effect',
-          value: setting.transition.ambient || 'none',
-          options: waehlbareArten(ambientTypes, erfolge.belohnungen(), 'ambient').map(([value, label]) => ({ value, label })),
-          onChange: newVal => setzeEinstellung('transition', 'ambient', newVal),
-        }),
-        jsx(FormNumberInput, {
-          disabled: (setting.transition.ambient || 'none') === 'none',
-          min: 10, max: 600,
-          value: setting.transition.ambientSpeed ?? 100,
-          defaultValue: defaultSettings.transition.ambientSpeed,
-          label: 'Ambient effect speed',
-          suffix: '%',
-          onChange: newVal => setzeEinstellung('transition', 'ambientSpeed', newVal),
-        }),
-        jsx('div', { role: 'separator', className: constants.separator?.separator }),
-        jsx(SettingsTitle, { children: 'Slideshow' }),
-        jsx(FormSwitch, {
-          value: setting.slideshow.enabled,
-          onChange: newVal => setzeEinstellung('slideshow', 'enabled', newVal),
-        }, 'Enable slideshow'),
-        jsx(FormNumberInput, {
-          disabled: !setting.slideshow.enabled,
-          min: 1,
-          value: setting.slideshow.interval / 1000 + '',
-          defaultValue: defaultSettings.slideshow.interval / 1000,
-          label: 'Change interval',
-          suffix: 'sec',
-          onChange: newVal => setzeEinstellung('slideshow', 'interval', newVal * 1000),
-        }),
-        jsx(FormSwitch, {
-          disabled: !setting.slideshow.enabled,
-          value: setting.slideshow.shuffle,
-          onChange: newVal => setzeEinstellung('slideshow', 'shuffle', newVal),
-        }, 'Shuffle order'),
-        // Favoriten-Filter Quick-Button kommt in die Toolbar
-        // Multi-category filter: toggle which categories the slideshow should use
-        jsx('div', {
-          className: 'DynamicBackgrounds-filterGroup',
-          children: [
-            jsx('div', { className: [constants.textStyles?.defaultColor, 'DynamicBackgrounds-filterLabel'].join(' '), children: 'Category filter' }),
-            jsx('div', {
-              className: 'DynamicBackgrounds-filterChips',
-              children: [
-                jsx('button', {
-                  key: 'all-categories-filter',
-                  onClick: () => setzeKategorienFilter([]),
-                  className: 'DynamicBackgrounds-filterChip' + (!diashowKategorien(setting.slideshow).length ? ' active' : ''),
-                  children: 'All categories'
-                }),
-                ...[...setting.categories].filter(cat => !privacy.sperre(cat)).sort(vergleicheKategorien).map(cat => jsx('button', {
-                  key: cat,
-                  onClick: () => {
-                    const aktuell = diashowKategorien(constants.settings.slideshow);
-                    setzeKategorienFilter(aktuell.includes(cat) ? aktuell.filter(c => c !== cat) : [...aktuell, cat]);
-                  },
-                  className: 'DynamicBackgrounds-filterChip' + (diashowKategorien(setting.slideshow).includes(cat) ? ' active' : ''),
-                  children: cat
-                }))
-              ]
-            })
-          ]
-        }),
-        jsx(FormSelect, {
-          label: 'Category hover effect',
-          value: setting.hoverEffect || HOVER_STANDARD,
-          options: [...Object.entries(hoverEffects), [HOVER_RANDOM, 'Random']].map(([value, label]) => ({ value, label })),
-          onChange: newVal => setzeEinstellung(null, 'hoverEffect', newVal),
-        }),
-        jsx('div', { role: 'separator', className: [constants.separator?.separator, 'DynamicBackgrounds-settingsSeparator'].join(' ') }),
-        jsx(FormSwitch, {
-          value: setting.enableDrop,
-          note: "When enabled, the popup is moved in front of Discord's native drop area, allowing images to be dragged and dropped.",
-          onChange: newVal => setzeEinstellung(null, 'enableDrop', newVal),
-        }, 'Enable drop area'),
-        jsx(FormSwitch, {
-          value: setting.overwriteCSS,
-          note: "Detects the theme's background CSS variable and overrides it. If no variable is found, the original is kept.",
-          onChange: newVal => setzeEinstellung(null, 'overwriteCSS', newVal),
-        }, "Override theme CSS variable"),
-        jsx(FormSwitch, {
-          value: setting.addContextMenu,
-          onChange: newVal => setzeEinstellung(null, 'addContextMenu', newVal),
-        }, 'Add context menu entry on images'),
-        jsx('div', { role: 'separator', className: [constants.separator?.separator, 'DynamicBackgrounds-settingsSeparator'].join(' ') }),
-        jsx('div', { className: 'DynamicBackgrounds-settingsFooter' }, jsx(constants.nativeUI.Button, {
-          color: constants.nativeUI.Button?.Colors?.RED || 'red',
-          onClick: () => {
-            UI.showConfirmationModal(
-              "Delete Database",
-              "This will delete the entire indexedDB database, including every Image saved on it.\n\nAre you sure you want to delete all your saved images?",
-              {
-                danger: true,
-                confirmText: "Yes, Delete",
-                onConfirm: () => {
-                  viewTransition.removeImage();
-                  slideShowManager.stop();
-                  setzeEinstellung('slideshow', 'enabled', false);
-                  // Die Sicherung bleibt, eine leere Sammlung wird nie gesichert.
-                  speicher.leeren({
-                    geleert: alte => offenerManager?.setImages(prev => prev.filter(e => !alte.has(e.id))),
-                    blockiert: () => UI.showToast("Database could not be deleted right away (a connection is still open). Please restart Discord and try again.", { type: 'warning' }),
-                    fehler: err => { console.error(err); UI.showToast("Failed to delete the database.", { type: 'error' }); }
-                  });
-                }
-              }
-            );
-          }
-        }, "Delete Database"))
+  function BarButton(props) {
+    const { badge, sub, className, ...rest } = props;
+    const hasBadge = badge !== undefined && badge !== null && badge !== '';
+    return jsx(IconButton, {
+      ...rest,
+      size: 20,
+      className: joinClasses('DynamicBackgrounds-barBtn', className),
+      focusRing: false,
+      extra: [
+        hasBadge ? jsx('span', { key: 'badge', className: 'DynamicBackgrounds-barBadge', 'aria-hidden': true }, badge) : null,
+        sub ? jsx('span', { key: 'sub', className: 'DynamicBackgrounds-barSub', 'aria-hidden': true }, sub) : null
       ]
-    })
+    });
   }
 
-  function FormSwitch({ value, onChange, note, disabled, children }) {
-    return jsx("div", {
-      className: ["DynamicBackgrounds-FormSwitch", constants.textStyles?.defaultColor].filter(Boolean).join(" "),
-      children: [
-        jsx("label", {
-          children: [
-            jsx("div", null, children),
-            jsx(BdApi.Components.SwitchInput, { value, onChange, disabled }),
-          ]
-        }),
-        note && jsx("span", {
-          className: [constants.textStyles?.["text-sm/normal"], 'DynamicBackgrounds-FormNote'].join(' '),
-        }, note)
-      ]
-    })
-  }
+  function ToolbarEntry() {
+    const [open, setOpen] = useState(false);
+    const buttonRef = useRef(null);
+    const closeTimer = useRef(null);
 
-  function FormNumberInput({ value, onChange, label, suffix, defaultValue, ...restProps }) {
-    const [val, setVal] = useState(value + '');
-    const lastVal = useRef(value);
-    const inputRef = useRef(null);
-
-    const handleChange = useCallback(newVal => { setVal(begrenzeEingabe(newVal, restProps.max)) }, [setVal, restProps.max]);
-    const handleBlur = useCallback(() => {
-      lastVal.current = !isNaN(Number(val)) ? Math.min(Math.max(Number(val), restProps.min ?? Number(val)), restProps.max ?? Infinity) : lastVal.current;
-      onChange(lastVal.current);
-      setVal(lastVal.current + '');
-    }, [val, onChange, lastVal.current, setVal]);
-    const handleKeyDown = useCallback(e => {
-      /* Das Kontextmenue hoert global auf Tastendruecke (Navigation, Schnellsuche).
-         Ohne stopPropagation kommt keine Ziffer im Feld an. Escape bleibt
-         durchlaessig, damit sich das Menue schliessen laesst. */
-      if (e.key !== 'Escape') e.stopPropagation?.();
-
-      e.key === 'Enter' && e.target?.blur?.();
-      if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-          e.preventDefault?.();
-          const delta = e.key === 'ArrowUp' ? 1 : -1;
-          setVal(newValue => { newValue = (Number(newValue) + delta).toFixed(Math.ceil(Math.abs(Math.log10(Math.abs(restProps.min ?? 1))))); return Math.min(Math.max(Number(newValue), restProps.min ?? Number(newValue)), restProps.max ?? Infinity) + '' });
-        }
+    const close = useCallback(() => {
+      if (closeTimer.current !== null) return;
+      const frame = document.querySelector('.DynamicBackgrounds-popoutWrap');
+      if (!frame || prefersReducedMotion()) {
+        setOpen(false);
+        return;
       }
-    }, [setVal]);
-
-    useEffect(() => {
-      const ctrl = new AbortController();
-
-      inputRef.current?.addEventListener?.('wheel', e => {
-        if (e.deltaY && inputRef.current === document.activeElement) {
-          e.preventDefault?.();
-          setVal(oldValue => {
-            oldValue = (Number(oldValue) - Math.sign(e.deltaY)).toFixed(Math.ceil(Math.abs(Math.log10(Math.abs(restProps.min ?? 1)))));
-            return Math.min(Math.max(Number(oldValue), restProps.min ?? Number(oldValue)), restProps.max ?? Infinity) + '';
-          });
-        }
-      }, ctrl);
-      inputRef.current?.addEventListener?.("beforeinput", e => {
-        if (e.data && /[^0-9e\+\-.]+/.test(e.data)) e.preventDefault?.();
-      }, ctrl);
-
-      /* Discords Kontextmenue faengt Maus- und Fokus-Ereignisse ab. React-Handler
-         laufen erst in der Bubble-Phase und damit zu spaet, deshalb Capture-Phase
-         direkt am Feld - sonst laesst sich nicht einmal hineinklicken. */
-      const swallowForMenu = e => e.stopPropagation?.();
-      ['mousedown', 'pointerdown', 'mouseup', 'click', 'focusin', 'focusout', 'keydown', 'keyup', 'keypress']
-        .forEach(type => inputRef.current?.addEventListener?.(type, swallowForMenu, { capture: true, signal: ctrl.signal }));
-
-      inputRef.current?.addEventListener?.('pointerdown', () => {
-        setTimeout(() => inputRef.current?.focus?.(), 0);
-      }, ctrl);
-
-      return () => ctrl.abort();
+      frame.classList.add('closing');
+      closeTimer.current = setTimeout(() => {
+        closeTimer.current = null;
+        setOpen(false);
+      }, CLOSE_DELAY);
     }, []);
 
-    // Discords TextInput (frueher ueber "allowOverflow") ist aus den Modulen verschwunden; der Nachfolger sieht und verhaelt sich anders, daher bewusst das eigene Feld.
-    const TextInputComponent = ({value, onChange, inputRef, rows, ...props}) => jsx('input', {
-      ref: inputRef,
-      value, onChange: e => onChange(e.target.value),
-      ...props,
-      className: [props.className, 'DynamicBackgrounds-fallbackInput'].join(' ')
+    useEffect(() => () => {
+      clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }, []);
+
+    const classes = runtime.toolbarClasses || {};
+    return jsx(runtime.nativeUI.Popout, {
+      shouldShow: open,
+      targetElementRef: buttonRef,
+      renderPopout: () => jsx(ManagerComponent, { onRequestClose: close }),
+      ...POPOUT_PLACEMENT
+    }, (triggerProps, { isShown }) => jsx(IconButton, {
+      ...triggerProps,
+      id: meta.slug,
+      label: meta.slug,
+      path: TOOLBAR_ICON_PATH,
+      fillRule: 'evenodd',
+      size: 24,
+      position: 'bottom',
+      focusRing: true,
+      buttonRef,
+      showTooltip: !(open || isShown),
+      className: joinClasses(classes.iconWrapper, classes.clickable, open && classes.selected),
+      iconClassName: classes.icon,
+      'aria-haspopup': 'dialog',
+      'aria-expanded': open,
+      onClick: () => {
+        if (open) close();
+        else setOpen(true);
+      },
+      onKeyDown: (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') {
+          triggerProps.onKeyDown?.(event);
+          return;
+        }
+        event.preventDefault();
+        if (!event.repeat) event.currentTarget.click();
+      },
+      onKeyUp: (event) => {
+        if (event.key === ' ') event.preventDefault();
+        else triggerProps.onKeyUp?.(event);
+      }
+    }));
+  }
+
+  class ErrorBoundary extends React.Component {
+    constructor(props) {
+      super(props);
+      this.state = { failed: false };
+    }
+
+    static getDerivedStateFromError() {
+      return { failed: true };
+    }
+
+    componentDidCatch(error, info) {
+      console.error('[DynamicBackgrounds] A component failed to render.', error, info?.componentStack);
+    }
+
+    render() {
+      if (!this.state.failed) return this.props.children;
+      return jsx('span', { role: 'alert', style: { color: 'var(--text-danger, #f23f42)' } }, 'DynamicBackgrounds failed to load.');
+    }
+  }
+
+  // Keine Tiefengrenze: Eine zu kleine ließe Knopf und Hintergrund unbemerkt ausbleiben.
+  // Gegen eine in sich zurückführende Kette werden besuchte Fibers gemerkt.
+  const rerenderArea = (selector) => {
+    try {
+      const element = document.querySelector(selector);
+      if (!element) return false;
+      const seen = new Set();
+      for (let fiber = BdApi.ReactUtils.getInternalInstance(element); fiber && !seen.has(fiber); fiber = fiber.return) {
+        seen.add(fiber);
+        if (typeof fiber.stateNode?.forceUpdate === 'function') {
+          fiber.stateNode.forceUpdate();
+          return true;
+        }
+      }
+      return false;
+    } catch (error) {
+      console.error(`[DynamicBackgrounds] Could not redraw ${selector}.`, error);
+      return false;
+    }
+  };
+
+  function isHeaderBar(value) {
+    return typeof value === 'function' && Boolean(value.Icon) && Boolean(value.Title)
+      && value.toString().includes('section');
+  }
+
+  const toolbarButton = {
+    unpatch: null,
+    reported: false,
+
+    add() {
+      if (this.unpatch) return;
+      this.reported = false;
+      try {
+        const headerModule = Webpack.getModule((candidate) => {
+          try {
+            return Object.values(candidate).some(isHeaderBar);
+          } catch {
+            // Fremde Module haben Getter, die werfen.
+            return false;
+          }
+        });
+        const key = headerModule && Object.keys(headerModule).find((name) => isHeaderBar(headerModule[name]));
+        if (!key) {
+          console.warn('[DynamicBackgrounds] Toolbar button not added: header bar module not found.');
+          return;
+        }
+        this.unpatch = Patcher.before(meta.slug, headerModule, key, (thisArg, args) => this.insert(args));
+      } catch (error) {
+        console.error('[DynamicBackgrounds] Toolbar button not added: header bar lookup failed.', error);
+        return;
+      }
+      this.redraw();
+    },
+
+    remove() {
+      const unpatch = this.unpatch;
+      if (!unpatch) return;
+      this.unpatch = null;
+      try {
+        unpatch();
+      } catch (error) {
+        console.error('[DynamicBackgrounds] Could not remove the toolbar patch.', error);
+      }
+      this.redraw();
+    },
+
+    redraw() {
+      const toolbarClass = runtime.toolbarClasses?.toolbar;
+      if (toolbarClass) rerenderArea(`.${toolbarClass.split(' ')[0]}`);
+    },
+
+    // Discords Objekte bleiben unverändert, sonst bliebe der Knopf bei Wiederverwendung nach dem
+    // Abschalten stehen.
+    insert(args) {
+      try {
+        const toolbar = args[0]?.toolbar;
+        const entries = toolbar?.props?.children;
+        if (!Array.isArray(entries)) {
+          if (!this.reported) console.warn('[DynamicBackgrounds] Toolbar button not added: toolbar entries not found in header bar.');
+          this.reported = true;
+          return;
+        }
+        if (entries.some((entry) => entry?.key === meta.slug)) return;
+        const children = entries.slice();
+        children.splice(Math.max(0, children.length - 2), 0,
+          jsx(ErrorBoundary, { key: meta.slug }, jsx(ToolbarEntry)));
+        args[0] = { ...args[0], toolbar: React.cloneElement(toolbar, { children }) };
+      } catch (error) {
+        if (!this.reported) console.error('[DynamicBackgrounds] Toolbar button not added: header bar has an unexpected shape.', error);
+        this.reported = true;
+      }
+    }
+  };
+
+  function SettingsIntervalRow({ interval, disabled }) {
+    const e = React.createElement;
+    const [draft, setDraft] = React.useState(null);
+    const standard = defaultSettings.slideshow.interval;
+
+    const commit = () => {
+      if (draft === null) return;
+      setDraft(null);
+      const seconds = draft.trim() === "" ? NaN : Number(draft);
+      if (!Number.isFinite(seconds) || draft === String(interval / 1000)) return;
+      setzeEinstellung("slideshow", "interval", Math.max(1, seconds) * 1000);
+    };
+
+    return e("div", { className: "DynamicBackgrounds-row" + (disabled ? " is-disabled" : "") },
+      e("span", { className: "DynamicBackgrounds-rowLabel" }, "Interval"),
+      e("span", { className: "DynamicBackgrounds-settings-interval" },
+        e("input", {
+          type: "number",
+          className: "DynamicBackgrounds-numField",
+          "aria-label": "Slideshow interval in seconds",
+          min: 1,
+          step: "any",
+          disabled,
+          value: draft ?? String(interval / 1000),
+          onChange: event => setDraft(event.target.value),
+          onBlur: commit,
+          onKeyDown: event => {
+            if (event.key === "Enter") commit();
+          }
+        }),
+        e("span", null, "s"),
+        e("button", {
+          type: "button",
+          className: "DynamicBackgrounds-valueReset",
+          "aria-label": "Reset interval",
+          title: "Reset",
+          disabled: disabled || interval === standard,
+          onClick: () => {
+            setDraft(null);
+            setzeEinstellung("slideshow", "interval", standard);
+          }
+        }, e("svg", { viewBox: "0 0 24 24", width: 14, height: 14, fill: "currentColor", "aria-hidden": true },
+          e("path", { d: BAR_ICONS.reset })))
+      )
+    );
+  }
+
+  function SettingsCategoryRow({ settings, disabled }) {
+    const e = React.createElement;
+    const categories = settings.categories.filter(category => !privacy.sperre(category)).sort(vergleicheKategorien);
+    const selected = diashowKategorien(settings.slideshow);
+
+    const chip = (key, label, active, onClick) => e("button", {
+      key,
+      type: "button",
+      className: "DynamicBackgrounds-filterChip" + (active ? " active" : ""),
+      "aria-pressed": active,
+      disabled,
+      onClick
+    }, label);
+
+    const toggle = category => setzeKategorienFilter(selected.includes(category)
+      ? selected.filter(other => other !== category)
+      : [...selected, category]);
+
+    return e("div", { className: "DynamicBackgrounds-row stacked" + (disabled ? " is-disabled" : "") },
+      e("span", { className: "DynamicBackgrounds-rowLabel" }, "Categories"),
+      e("span", { className: "DynamicBackgrounds-rowNote" },
+        categories.length ? "The slideshow only uses the selected categories." : "No categories yet."),
+      categories.length > 0 && e("div", { className: "DynamicBackgrounds-filterChips" },
+        chip("all", "All", selected.length === 0, () => setzeKategorienFilter([])),
+        categories.map(category => chip("category-" + category, category, selected.includes(category), () => toggle(category))))
+    );
+  }
+
+  function SettingsDeleteRow() {
+    const e = React.createElement;
+    const [status, setStatus] = React.useState({ state: "idle" });
+    const describe = (state, reason) => ({
+      deleting: "Deleting...",
+      done: "The database has been deleted.",
+      blocked: "Another connection to the database is still open. Restart Discord and try again.",
+      failed: "Deleting the database failed" + (reason ? ": " + reason : ".")
+    })[state];
+
+    const finish = (state, type, reason) => {
+      setStatus({ state, reason });
+      UI.showToast(describe(state, reason), { type });
+    };
+
+    const clear = () => {
+      setStatus({ state: "deleting" });
+      backgroundLayer.removeImage();
+      slideshowClock.stop();
+      setzeEinstellung("slideshow", "enabled", false);
+      speicher.leeren({
+        geleert: oldIds => {
+          offenerManager?.setImages(previous => previous.filter(image => !oldIds.has(image.id)));
+          finish("done", "success");
+        },
+        blockiert: () => finish("blocked", "warning"),
+        fehler: error => {
+          console.error(error);
+          finish("failed", "error", error?.message);
+        }
+      });
+    };
+
+    const confirm = () => UI.showConfirmationModal(
+      "Delete database",
+      "Every saved image will be permanently deleted. Your backup is kept.",
+      { danger: true, confirmText: "Delete", onConfirm: clear }
+    );
+
+    const problem = status.state === "blocked" || status.state === "failed";
+
+    return e("div", { className: "DynamicBackgrounds-row" },
+      e("span", { className: "DynamicBackgrounds-rowLabel" }, "Delete database"),
+      e("span", {
+        className: "DynamicBackgrounds-rowNote" + (problem ? " DynamicBackgrounds-settings-problem" : ""),
+        role: "status"
+      }, describe(status.state, status.reason) ?? "Removes all saved images."),
+      e("button", {
+        type: "button",
+        className: "DynamicBackgrounds-settings-danger",
+        disabled: status.state === "deleting",
+        onClick: confirm
+      }, "Delete")
+    );
+  }
+
+  function SettingsPage() {
+    const e = React.createElement;
+    const [settings] = useSettings();
+    usePrivacy();
+    const { belohnungen } = useErfolge();
+    const { transition, slideshow } = settings;
+
+    const effectGrid = (label, kind, types, value, key, disabled) => {
+      const effects = waehlbareArten(types, belohnungen, kind);
+      // EffectGrid kennt kein disabled, das fieldset sperrt seine Knöpfe.
+      return e("fieldset", { className: "DynamicBackgrounds-settings-lock", disabled },
+        e(EffectGrid, {
+          label,
+          kind,
+          effects,
+          value,
+          gesperrt: gesperrteExtras(belohnungen, kind, effects.map(([name]) => name)),
+          onSelect: name => setzeEinstellung("transition", key, name)
+        }));
+    };
+
+    const switchRow = (group, key, label, note, disabled) => e(SwitchRow, {
+      label,
+      note,
+      disabled,
+      checked: group ? settings[group][key] : settings[key],
+      onChange: value => setzeEinstellung(group, key, value)
     });
 
-    return jsx('label', {
-      className: 'DynamicBackgrounds-FormNumberInput',
-      children: [
-        jsx("span", { className: constants.textStyles?.defaultColor }, label ?? ''),
-        jsx(TextInputComponent, {
-          ...restProps,
-          inputRef,
-          rows: 1,
-          value: val,
-          className: 'DynamicBackgrounds-NumberInput',
-          onChange: handleChange,
-          onBlur: handleBlur,
-          onKeyDown: handleKeyDown
-        }), suffix ? jsx('span', { className: constants.textStyles?.defaultColor }, suffix) : null,
-        /* Zuruecksetzen-Knopf, nur sichtbar bei Abweichung vom Standard. Der Klick
-           muss lokalen Textzustand UND Einstellung aktualisieren. */
-        defaultValue !== undefined && Number(val) !== Number(defaultValue)
-          ? jsx('button', {
-              type: 'button',
-              className: 'DynamicBackgrounds-ResetButton',
-              title: 'Reset to default (' + defaultValue + (suffix ? ' ' + suffix : '') + ')',
-              'aria-label': 'Reset to default',
-              onClick: e => {
-                e.preventDefault?.();
-                setVal(defaultValue + '');
-                onChange(defaultValue);
-              },
-              children: '\u21ba'
-            })
-          : null
-      ]
-    })
-  }
+    const section = (id, title, ...children) => e(SettingsSection, { id, title, settings }, ...children);
 
-  function FormSelect({ label, value, options, onChange, disabled }) {
-    return jsx('label', {
-      className: 'DynamicBackgrounds-FormSelect',
-      children: [
-        jsx("span", { className: constants.textStyles?.defaultColor }, label ?? ''),
-        jsx('select', {
-          disabled,
-          value,
-          className: 'DynamicBackgrounds-Select',
-          onChange: e => onChange(e.target.value),
-          children: options.map(opt => jsx('option', { key: opt.value, value: opt.value }, opt.label))
+    return e("div", { className: "DynamicBackgrounds-settings" },
+      section("transitions", "Transitions",
+        switchRow("transition", "enabled", "Enable transitions", "Animate the change between two backgrounds."),
+        e(SliderRow, {
+          label: "Duration",
+          value: transition.duration,
+          min: 0,
+          max: 10000,
+          step: 100,
+          suffix: " ms",
+          standard: defaultSettings.transition.duration,
+          disabled: !transition.enabled,
+          onCommit: value => setzeEinstellung("transition", "duration", value)
+        }),
+        effectGrid("Effect", "transition", transitionTypes, transition.type, "type", !transition.enabled)
+      ),
+      section("ambient", "Ambient effect",
+        effectGrid("Ambient effect", "ambient", ambientTypes, transition.ambient, "ambient", false),
+        e(SliderRow, {
+          label: "Speed",
+          value: transition.ambientSpeed,
+          min: 10,
+          max: 600,
+          step: 10,
+          suffix: " %",
+          standard: defaultSettings.transition.ambientSpeed,
+          disabled: transition.ambient === "none",
+          onCommit: value => setzeEinstellung("transition", "ambientSpeed", value)
         })
-      ]
-    })
+      ),
+      section("slideshow", "Slideshow",
+        switchRow("slideshow", "enabled", "Enable slideshow", "Change the background automatically."),
+        e(SettingsIntervalRow, { interval: slideshow.interval, disabled: !slideshow.enabled }),
+        switchRow("slideshow", "shuffle", "Shuffle", "Show images in random order.", !slideshow.enabled),
+        e(SettingsCategoryRow, { settings, disabled: !slideshow.enabled })
+      ),
+      section("appearance", "Manager and theme",
+        e(EffectGrid, {
+          label: "Stack hover effect",
+          kind: "hover",
+          effects: [...Object.entries(hoverEffects), [HOVER_RANDOM, "Random"]],
+          value: settings.hoverEffect ?? HOVER_STANDARD,
+          onSelect: name => setzeEinstellung(null, "hoverEffect", name)
+        }),
+        switchRow(null, "enableDrop", "Drop area",
+          "Places the manager window in front of Discord's own drop area so you can drag images into it."),
+        switchRow(null, "overwriteCSS", "Override theme variable",
+          "Gives another theme's background variable the current image. Without a matching variable the theme stays as it is."),
+        switchRow(null, "addContextMenu", "Context menu entry", "Adds an entry to Discord's context menu.")
+      ),
+      section("data", "Data", e(SettingsDeleteRow)),
+      e(HelpSection, { settings })
+    );
   }
 
-  /* ==========================================================================
-     EINSTELLUNGSANSICHT IM MANAGER
-     Das Zahnrad oeffnet sie anstelle des Inhalts unter dem Kopf. Sie liest und
-     schreibt ueber settingsStore und setzeEinstellung, ist also dieselbe Quelle
-     wie die Diashow und BetterDiscords Seite.
-     ======================================================================== */
+  function ContactRow({ label, note, template, address }) {
+    const version = encodeURIComponent(meta.version);
+    const form = `${meta.website}/issues/new?template=${template}&version=${version}`;
+    const mail = `mailto:${address}?subject=${encodeURIComponent(`${meta.name} ${meta.version}: ${label}`)}`;
+    const link = (key, href, text) => jsx('a', {
+      key, href, target: '_blank', rel: 'noreferrer', 'aria-label': `${label}: ${text}`,
+      className: 'DynamicBackgrounds-filterChip'
+    }, text);
+    const copy = async () => {
+      try {
+        await DiscordNative.clipboard.copy(address);
+        UI.showToast('E-mail address copied', { type: 'success' });
+      } catch (error) {
+        console.error('[DynamicBackgrounds] Copying the address failed:', error);
+        UI.showToast('The address could not be copied: ' + address, { type: 'error' });
+      }
+    };
+    return jsx('div', { className: 'DynamicBackgrounds-row stacked' }, [
+      jsx('div', { key: 't', className: 'DynamicBackgrounds-rowText' }, [
+        jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, label),
+        jsx('span', { key: 'n', className: 'DynamicBackgrounds-rowNote' }, note),
+        jsx('span', { key: 'a', className: 'DynamicBackgrounds-rowNote' }, address)
+      ]),
+      jsx('div', { key: 'k', className: 'DynamicBackgrounds-filterChips' }, [
+        link('form', form, 'GitHub form'),
+        link('mail', mail, 'E-mail'),
+        jsx('button', {
+          key: 'copy', type: 'button', 'aria-label': `${label}: Copy address`,
+          className: 'DynamicBackgrounds-filterChip', onClick: copy
+        }, 'Copy address')
+      ])
+    ]);
+  }
 
-  /** Schalter mit Beschriftung und optionaler Notiz. */
+  function HelpSection({ settings }) {
+    return jsx(SettingsSection, {
+      id: 'help', title: 'Help and feedback', settings,
+      hint: 'Nothing is sent by the plugin itself. The GitHub form needs an account and is public, an e-mail is private.'
+    }, [
+      jsx(ContactRow, { key: 'bug', label: 'Report a bug', note: 'Something does not work as it should.', template: 'bug_report.yml', address: 'peaches@sluttysophie.de' }),
+      jsx(ContactRow, { key: 'idea', label: 'Ideas and feedback', note: 'Suggestions, questions and everything else.', template: 'feature_request.yml', address: 'lewdelle@sluttysophie.de' })
+    ]);
+  }
+
   function SwitchRow({ label, note, checked, onChange, disabled }) {
     return jsx('div', { className: 'DynamicBackgrounds-row' + (disabled ? ' is-disabled' : '') }, [
       jsx('div', { key: 't', className: 'DynamicBackgrounds-rowText' }, [
@@ -7575,16 +6879,13 @@ module.exports = meta => {
     ]);
   }
 
-  /* Regler mit Zahlenfeld. Beim Ziehen wirkt onLive sofort (nur anzeigen), gespeichert
-     wird einmal nach einer kurzen Pause, beim Loslassen im Feld und beim Verlassen der
-     Ansicht, damit nicht jeder Zwischenschritt auf die Platte geschrieben wird. */
-  function SliderRow({ label, value, min, max, step = 1, suffix = '', standard, disabled, onLive, onCommit }) {
+  function SliderRow({ label, value, min, max, step = 1, suffix = '', standard, disabled, onLive, onCommit, freiesFeld = false }) {
     const nachkomma = (String(step).split('.')[1] || '').length;
     const runde = v => Number(Math.min(max, Math.max(min, v)).toFixed(nachkomma));
     const [live, setLive] = useState(value);
     const [text, setText] = useState(String(value));
     const timer = useRef(0);
-    const offen = useRef(null);   // Wert, der noch nicht gespeichert ist
+    const offen = useRef(null);
     const commitRef = useRef(onCommit);
     commitRef.current = onCommit;
     const speichere = useCallback(() => {
@@ -7595,7 +6896,6 @@ module.exports = meta => {
       offen.current = null;
       commitRef.current(v);
     }, []);
-    // Ein Wert von aussen (Zuruecksetzen, andere Oberflaeche) gilt, solange hier nichts offen ist.
     useEffect(() => {
       if (offen.current !== null) return;
       setLive(value);
@@ -7603,7 +6903,6 @@ module.exports = meta => {
     }, [value]);
     useEffect(() => speichere, []);
     const setze = v => {
-      v = runde(v);
       setLive(v);
       setText(String(v));
       onLive?.(v);
@@ -7611,17 +6910,14 @@ module.exports = meta => {
       clearTimeout(timer.current);
       timer.current = setTimeout(speichere, 300);
     };
+    const ausFeld = n => freiesFeld ? Math.max(min, n) : runde(n);
     const uebernimmText = () => {
       const n = text.trim() === '' ? NaN : Number(text);
       if (!Number.isFinite(n)) return setText(String(live));
-      // Nichts Neues eingegeben: nicht noch einmal schreiben (etwa nach dem Zuruecksetzen mit Fokus im Feld)
-      if (offen.current === null && runde(n) === value) return setText(String(value));
-      setze(n);
+      if (offen.current === null && ausFeld(n) === value) return setText(String(value));
+      setze(ausFeld(n));
       speichere();
     };
-    /* Setzt genau diesen Wert auf die Voreinstellung: sofort und einmal. Ein noch
-       offener Reglerwert wird verworfen, damit er nicht nach dem Zuruecksetzen
-       gespeichert wird. */
     const hatStandard = standard !== undefined;
     const aufStandard = hatStandard && runde(live) === runde(standard);
     const zuruecksetzen = () => {
@@ -7635,7 +6931,7 @@ module.exports = meta => {
       onLive?.(v);
       commitRef.current(v);
     };
-    const anteil = max > min ? (live - min) / (max - min) * 100 : 0;
+    const anteil = max > min ? Math.min(100, (live - min) / (max - min) * 100) : 0;
     return jsx('div', { className: 'DynamicBackgrounds-row slider' + (disabled ? ' is-disabled' : '') }, [
       jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, label),
       jsx('input', {
@@ -7646,7 +6942,7 @@ module.exports = meta => {
         min, max, step, disabled,
         value: live,
         style: { '--fill': anteil + '%' },
-        onChange: e => setze(Number(e.target.value)),
+        onChange: e => setze(runde(Number(e.target.value))),
         onPointerUp: speichere,
         onBlur: speichere
       }),
@@ -7656,13 +6952,14 @@ module.exports = meta => {
           type: 'number',
           className: 'DynamicBackgrounds-numField',
           'aria-label': label + ' value',
-          min, max, step, disabled,
+          min, disabled,
+          max: freiesFeld ? undefined : max,
+          step: freiesFeld ? 'any' : step,
           value: text,
           onChange: e => setText(e.target.value),
           onBlur: uebernimmText,
           onKeyDown: e => { if (e.key === 'Enter') e.target.blur(); }
         }),
-        // Die Einheit steht immer da (auch leer), damit Feld und Knopf in allen Zeilen untereinander sitzen
         jsx('span', { key: 's', className: 'DynamicBackgrounds-rowUnit' }, suffix.trim())
       ]),
       hatStandard ? jsx('button', {
@@ -7672,20 +6969,19 @@ module.exports = meta => {
         disabled: disabled || aufStandard,
         title: aufStandard ? 'Already the default' : 'Reset to default (' + runde(standard) + suffix + ')',
         'aria-label': 'Reset ' + label + ' to default',
-        // Kein Fokuswechsel: Sonst wuerde der Regler beim Anklicken noch seinen offenen Wert speichern.
+        // Kein Fokuswechsel, sonst speichert der Regler noch seinen offenen Wert.
         onMouseDown: e => e.preventDefault(),
         onClick: zuruecksetzen
       }, jsx('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, jsx('path', { d: BAR_ICONS.reset }))) : jsx('span', { key: 'x', 'aria-hidden': 'true' })
     ]);
   }
 
-  /** Ein Bereich der Ansicht mit eigenem Zuruecksetzen auf die Voreinstellung. */
   function SettingsSection({ id, title, hint, bereich, settings, children }) {
-    const geaendert = bereichGeaendert(settings, bereich, defaultSettings);
+    const geaendert = !!bereich && bereichGeaendert(settings, bereich, defaultSettings);
     return jsx('section', { className: 'DynamicBackgrounds-settingsSection', 'aria-labelledby': 'DynamicBackgrounds-sec-' + id }, [
       jsx('header', { key: 'h', className: 'DynamicBackgrounds-sectionHead' }, [
         jsx('h3', { key: 't', id: 'DynamicBackgrounds-sec-' + id, className: 'DynamicBackgrounds-sectionTitle' }, title),
-        jsx('button', {
+        bereich && jsx('button', {
           key: 'r',
           type: 'button',
           className: 'DynamicBackgrounds-sectionReset',
@@ -7703,7 +6999,6 @@ module.exports = meta => {
     ]);
   }
 
-  /* Die sechs Stuecke der Shatter-Kachel: Umriss (Prozent der Kachel), Weg in Pixeln, Drehung in Grad, Drehpunkt. */
   const SCHERBEN_KACHEL = [
     ['0 0, 40% 0, 46% 48%', -10, 22, -24, '20% 16%'],
     ['0 0, 46% 48%, 0 60%', -14, 30, 18, '12% 40%'],
@@ -7713,18 +7008,12 @@ module.exports = meta => {
     ['0 60%, 46% 48%, 60% 100%, 0 100%', -8, 42, -20, '25% 80%']
   ];
 
-  /* Kachel mit kleiner Vorschau. Die Vorschau steht im Ruhezustand und laeuft,
-     solange die Maus ueber der Kachel liegt, der Fokus per Tastatur darauf steht
-     oder die Kachel gerade gewaehlt wurde (dann einmal kurz). Die Bewegung
-     steckt im CSS, hier wird nur der Zustand als Klasse gesetzt. */
   function EffectTile({ kind, name, label, selected, onSelect }) {
     const [frisch, setFrisch] = useState(false);
     const [fokus, setFokus] = useState(false);
-    // Zaehlt hoch, wenn die Wahl ausgespielt ist; ein neues Vorschauelement steht wieder auf dem Ruhebild.
     const [lauf, setLauf] = useState(0);
     const timer = useRef(0);
     useEffect(() => () => clearTimeout(timer.current), []);
-    // Die Vorschau zeigt die echten Texturen; sie leben, solange die Kachel steht.
     useEffect(() => {
       const namen = kind === 'transition' ? UEBERGANG_TEXTUREN[name] : kind === 'atmosphere' ? ATMOSPHERE_TEXTUREN[name] : null;
       return namen ? texturen.nimm(namen) : undefined;
@@ -7737,9 +7026,6 @@ module.exports = meta => {
     };
     const [maus, setMaus] = useState(false);
     const an = frisch || fokus || maus;
-    /* Die Vorschau eines Hover-Effekts blaettert drei Karten in Dauerschleife, mit
-       demselben Plan und denselben Keyframes wie der echte Stapel. Endet die
-       Vorschau, kehren die Karten ins Ruhebild zurueck. */
     const [stapel, setStapel] = useState({ offset: 0, rot: false });
     useEffect(() => {
       if (kind !== 'hover' || name === HOVER_RANDOM || !an || prefersReducedMotion()) return undefined;
@@ -7754,7 +7040,6 @@ module.exports = meta => {
     }, [an, kind, name]);
     let vorschau;
     if (kind === 'hover' && name !== HOVER_RANDOM) {
-      // Derselbe Aufbau wie ein echter Stapel, damit die Regeln dieselben sind.
       vorschau = jsx('div', { className: 'DynamicBackgrounds-categoryStack DynamicBackgrounds-fxStack' + (an ? ' is-fresh' : ''), 'data-hover': name },
         jsx('div', { className: 'DynamicBackgrounds-stackFan' },
           stapelPlan(3, stapel.offset, stapel.rot).map(k => jsx('div', {
@@ -7789,7 +7074,6 @@ module.exports = meta => {
       jsx('span', {
         key: 's' + (kind === 'hover' ? '' : lauf),
         className: 'DynamicBackgrounds-fxStage',
-        // Name der Keyframes der Vorschau; Dauereffekte animieren das Bild (pv) oder die Ueberlagerung (pvo).
         style: kind === 'transition' ? { '--pv': 'DynamicBackgrounds-pv-' + name }
           : kind === 'ambient' ? {
               '--pv': ['kenburns', 'drift', 'pulse', 'glitch', 'sway', 'dream'].includes(name) ? 'DynamicBackgrounds-pva-' + name : 'none',
@@ -7802,7 +7086,6 @@ module.exports = meta => {
     ]);
   }
 
-  /** Kachel eines Extras aus den Erfolgen, das sich nicht waehlen laesst: ausgegraut, mit Schloss und dem Hinweis (Bedingung, "Secret achievement" oder "Coming soon"). Ohne Vorschau, denn es gibt nichts zu zeigen. */
   function LockedTile({ kind, name, label, hinweis }) {
     return jsx('button', {
       type: 'button', role: 'radio', 'aria-checked': false, 'aria-disabled': true, disabled: true, title: hinweis,
@@ -7814,7 +7097,6 @@ module.exports = meta => {
     ]);
   }
 
-  /** gesperrt: Extras aus den Erfolgen, die hinter den vorhandenen Effekten stehen, siehe gesperrteExtras. */
   function EffectGrid({ label, kind, effects, value, onSelect, gesperrt }) {
     return jsx('div', { className: 'DynamicBackgrounds-fxGrid', role: 'radiogroup', 'aria-label': label }, [
       ...effects.map(([name, text]) => jsx(EffectTile, { key: name, kind, name, label: text, selected: value === name, onSelect })),
@@ -7822,7 +7104,6 @@ module.exports = meta => {
     ]);
   }
 
-  /** Auswahl eines Extras aus den Erfolgen als Reihe von Knoepfen: der neutrale Wert, die freien Extras und die gesperrten ausgegraut mit Schloss und Hinweis. Titel stehen einzeln darin. */
   function ExtraAuswahl({ label, art, neutral, belohnungen, titel, settings }) {
     const eintraege = belohnungen.filter(b => b.art === art && b.feld);
     if (!eintraege.length) return null;
@@ -7851,15 +7132,12 @@ module.exports = meta => {
     ]);
   }
 
-  /* Zeile fuer eine Taste: zeigt sie an, nimmt eine neue auf (Klick, dann die
-     Taste druecken), leert sie oder setzt sie auf die Voreinstellung. Waehrend
-     der Aufnahme bleibt der Zuhoerer der Tasten still, sonst wuerde die
-     aufgenommene Taste ihre Funktion ausloesen. */
+  // Während der Aufnahme bleibt der Zuhörer der Tasten still, sonst löst die Taste ihre Funktion
+  // aus.
   function KeyRow({ label, name, note, schluessel, anderer }) {
     const [settings] = useSettings();
     const wert = settings[schluessel] ?? '';
     const standard = TASTEN_STANDARD[schluessel];
-    // Es nimmt immer nur die zuletzt angeklickte Zeile auf; der Stand liegt bei den Tasten, nicht in der Zeile.
     const [aktiv, setAktiv] = useState(tasten.zeile());
     useEffect(() => { setAktiv(tasten.zeile()); return tasten.abonniereZeile(() => setAktiv(tasten.zeile())); }, []);
     const nimmtAuf = aktiv === schluessel;
@@ -7877,7 +7155,7 @@ module.exports = meta => {
         if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) return setNimmtAuf(false);
         const kombi = tastenKombi(e);
         if (!kombi) return;
-        const urteil = pruefeTaste(kombi, constants.settings[anderer]);
+        const urteil = pruefeTaste(kombi, runtime.settings[anderer]);
         if (!urteil.ok) { setFehler(urteil.grund); return setNimmtAuf(false); }
         setFehler('');
         setzeEinstellung(null, schluessel, kombi);
@@ -7924,7 +7202,7 @@ module.exports = meta => {
           title: wert === standard ? 'Already the default' : 'Reset to default (' + tastenText(standard) + ')',
           'aria-label': 'Reset the ' + name + ' key to default',
           onClick: () => {
-            const urteil = pruefeTaste(standard, constants.settings[anderer]);
+            const urteil = pruefeTaste(standard, runtime.settings[anderer]);
             if (!urteil.ok) return setFehler(urteil.grund);
             setzeWert(standard);
           }
@@ -7934,7 +7212,6 @@ module.exports = meta => {
   }
 
   const LEERES_LEVEL = { level: 0, punkte: 0, bisNaechstes: 5, von: 0, bis: 5 };
-  /** Karten, Level, Extras und Titel der Erfolge, neu gelesen beim Einhaengen und bei jeder Aenderung des Stands (neue Stufe, Zuruecksetzen, Ein- und Ausschalten). */
   function useErfolge() {
     const lies = () => {
       try { return { karten: erfolge.karten(), level: erfolge.level(), belohnungen: erfolge.belohnungen(), titel: erfolge.titel() }; }
@@ -7948,7 +7225,6 @@ module.exports = meta => {
     return daten;
   }
 
-  /** Die Extras des Managers (Rahmen, Glanz, Schema) fuer die data-Attribute; liest neu, sobald der Stand steht oder sich aendert. */
   function useManagerExtras() {
     const [settings] = useSettings();
     useErfolge();
@@ -7957,7 +7233,6 @@ module.exports = meta => {
 
   const symbol = (pfad, groesse, key) => jsx('svg', { key, className: 'DynamicBackgrounds-miniIcon', width: groesse, height: groesse, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, jsx('path', { d: pfad }));
 
-  /** Knopf der Werkzeugleiste mit dem Pokal-Level; ohne eingeschaltete Erfolge gibt es ihn nicht. */
   function TrophyButton({ onClick }) {
     const { level, titel } = useErfolge(), [settings] = useSettings();
     const stufe = level.level, name = gewaehlterTitel(titel, settings.achievements?.title);
@@ -7966,7 +7241,6 @@ module.exports = meta => {
       tooltip: (stufe ? 'Achievements (level ' + stufe + ')' : 'Achievements') + (name ? ', ' + name : ''),
       path: BAR_ICONS.trophy,
       badge: stufe || null,
-      // Der Titel steht klein unter dem Knopf; ohne Wahl gibt es nichts.
       sub: name,
       onClick
     });
@@ -7990,11 +7264,9 @@ module.exports = meta => {
       return () => document.removeEventListener('keydown', onKey);
     }, [onBack]);
 
-    // Teure Effekte pro Karte gibt es nicht: Rahmen und Fortschritt sind schlichte Flaechen, der Glanz hat nur der Hover und nur erreichte Karten (CSS).
     const karte = k => jsx('div', {
       key: k.id,
       className: 'DynamicBackgrounds-trophyCard' + (k.verdeckt ? ' secret' : ''),
-      // Nur erreichte Karten tragen eine Stufe und damit Rahmenfarbe und Glanz.
       'data-tier': k.stufeName || undefined,
       ...(k.stufe ? trophyTilt : {})
     }, [
@@ -8019,7 +7291,7 @@ module.exports = meta => {
         ]),
         jsx('h2', { key: 'h', className: 'DynamicBackgrounds-settingsHeading' }, 'Achievements')
       ]),
-      jsx('div', { key: 'body', className: ['DynamicBackgrounds-settingsBody', constants.scrollbar?.thin].filter(Boolean).join(' ') }, kopf.gesamt ? [
+      jsx('div', { key: 'body', className: ['DynamicBackgrounds-settingsBody', runtime.scrollbar?.thin].filter(Boolean).join(' ') }, kopf.gesamt ? [
         jsx('div', { key: 'head', className: 'DynamicBackgrounds-settingsSection DynamicBackgrounds-trophyHeader' }, [
           jsx('div', { key: 'lv', className: 'DynamicBackgrounds-trophyLevel' }, [
             jsx('span', { key: 'n', className: 'DynamicBackgrounds-trophyLevelNum' }, 'Level ' + kopf.level),
@@ -8036,7 +7308,6 @@ module.exports = meta => {
             jsx('span', { key: 'x' }, [jsx('strong', { key: 'n' }, kopf.extras), ' of ' + kopf.extrasGesamt + ' extras unlocked'])
           ])
         ]),
-        // Das Feld bricht um, statt ueber die Breite des Managers hinauszulaufen.
         jsx('div', { key: 'tabs', role: 'tablist', 'aria-label': 'Achievement groups', className: 'DynamicBackgrounds-trophyTabs' }, seite.reiter.map(r => jsx('button', {
           key: r.id, type: 'button', role: 'tab', 'aria-selected': r.id === seite.aktiv,
           className: 'DynamicBackgrounds-trophyTab' + (r.id === seite.aktiv ? ' active' : ''),
@@ -8051,7 +7322,6 @@ module.exports = meta => {
           jsx('input', {
             key: 's', type: 'search', className: 'DynamicBackgrounds-trophySearch', placeholder: 'Search by name', 'aria-label': 'Search achievements by name', value: suche,
             onChange: e => setSuche(e.target.value),
-            // Esc leert zuerst die Suche; erst ein zweiter Druck geht zurueck.
             onKeyDown: e => { if (e.key === 'Escape' && suche) { e.stopPropagation(); setSuche(''); } }
           })
         ]),
@@ -8063,7 +7333,6 @@ module.exports = meta => {
     ]);
   }
 
-  /** Die Rewards-Liste: alle Extras nach Art; freie lassen sich hier anwenden oder wieder abwaehlen. */
   function belohnungsAnsicht(belohnungen, titel, settings) {
     const statusText = e => e.status === 'free' ? 'Unlocked' : e.status === 'soon' ? 'Unlocked, coming soon' : 'Locked';
     const eintrag = e => jsx('div', { key: e.id, className: 'DynamicBackgrounds-rewardItem' + (e.gewaehlt ? ' on' : ''), 'data-status': e.status }, [
@@ -8098,7 +7367,6 @@ module.exports = meta => {
     const funken = (() => { const b = (belohnungen || []).find(x => x.id === 'ember-sparks'); return { status: b?.status || 'locked', hinweis: b ? extraHinweis(b) : '' }; })();
     const filter = diashowKategorien(sl);
 
-    // Esc geht einen Schritt zurueck; das Schliessen des Managers ueberspringt es, solange diese Ansicht offen ist.
     useEffect(() => {
       const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); onBack(); } };
       document.addEventListener('keydown', onKey);
@@ -8138,10 +7406,10 @@ module.exports = meta => {
         ]),
         jsx('h2', { key: 'h', className: 'DynamicBackgrounds-settingsHeading' }, 'Settings')
       ]),
-      jsx('div', { key: 'body', className: ['DynamicBackgrounds-settingsBody', constants.scrollbar?.thin].filter(Boolean).join(' ') }, [
+      jsx('div', { key: 'body', className: ['DynamicBackgrounds-settingsBody', runtime.scrollbar?.thin].filter(Boolean).join(' ') }, [
         jsx(SettingsSection, { key: 'playback', id: 'playback', title: 'Playback', bereich: 'playback', settings }, [
           jsx(SwitchRow, { key: 'on', label: 'Slideshow', note: 'Changes the background on its own.', checked: !!sl.enabled, onChange: v => setzeEinstellung('slideshow', 'enabled', v) }),
-          jsx(SliderRow, { key: 'int', label: 'Interval', value: (sl.interval ?? defaultSettings.slideshow.interval) / 1000, min: 1, max: 600, suffix: ' s', standard: defaultSettings.slideshow.interval / 1000, onCommit: v => setzeEinstellung('slideshow', 'interval', v * 1000) }),
+          jsx(SliderRow, { key: 'int', label: 'Interval', value: (sl.interval ?? defaultSettings.slideshow.interval) / 1000, min: 1, max: 600, suffix: ' s', freiesFeld: true, standard: defaultSettings.slideshow.interval / 1000, onCommit: v => setzeEinstellung('slideshow', 'interval', v * 1000) }),
           jsx(SwitchRow, { key: 'shuf', label: 'Shuffle', note: 'Picks random images instead of following the collection order.', checked: !!sl.shuffle, onChange: v => setzeEinstellung('slideshow', 'shuffle', v) }),
           jsx(SwitchRow, { key: 'fav', label: 'Favorites only', note: 'Uses all images while none is marked as favorite.', checked: !!sl.favoritesOnly, onChange: v => setzeEinstellung('slideshow', 'favoritesOnly', v) }),
           jsx('div', { key: 'cat', className: 'DynamicBackgrounds-row stacked' }, [
@@ -8163,9 +7431,9 @@ module.exports = meta => {
           jsx(SliderRow, {
             key: 'speed', label: 'Speed', value: tr.ambientSpeed ?? defaultSettings.transition.ambientSpeed, min: 10, max: 600, step: 5, suffix: ' %', standard: defaultSettings.transition.ambientSpeed,
             disabled: (tr.ambient || 'none') === 'none',
-            /* Beim Ziehen nur die CSS-Variable: Die Keyframes des Glitch-Effekts neu zu
-               schreiben wuerde die laufende Animation ununterbrochen neu starten. */
-            onLive: v => viewTransition.bgContainer()?.style.setProperty('--BgManager-ambient-factor', String(100 / (v || 100))),
+            // Beim Ziehen nur die CSS-Variable: Neue Keyframes würden die Glitch-Animation ständig neu
+            // starten.
+            onLive: v => backgroundLayer.bgContainer()?.style.setProperty('--dynbg-ambient-factor', String(100 / (v || 100))),
             onCommit: v => setzeEinstellung('transition', 'ambientSpeed', v)
           }),
           jsx('div', { key: 'atl', className: 'DynamicBackgrounds-row stacked' }, jsx('span', { className: 'DynamicBackgrounds-rowLabel' }, 'Atmosphere')),
@@ -8198,7 +7466,6 @@ module.exports = meta => {
           jsx(SwitchRow, { key: 'on', label: 'Show ember and smoke', checked: settings.ember.enabled, onChange: v => setzeEinstellung('ember', 'enabled', v) }),
           jsx(SwitchRow, { key: 'gl', label: 'Ember', note: 'Off: smoke is only exhaled, no ember glows or smokes.', checked: settings.ember.glow, disabled: !settings.ember.enabled, onChange: v => setzeEinstellung('ember', 'glow', v) }),
           jsx(SwitchRow, { key: 'ex', label: 'Exhale', note: 'Off: only the ember glows and smokes, nobody blows out smoke.', checked: settings.ember.exhale, disabled: !settings.ember.enabled, onChange: v => setzeEinstellung('ember', 'exhale', v) }),
-          // Funken aus den Erfolgen: gesperrt zeigt der Schalter die Bedingung und laesst sich nicht setzen.
           jsx(SwitchRow, { key: 'sp0', label: 'Sparks', note: funken.status === 'free' ? 'Tiny sparks now and then lift off the ember, more when it is drawn on.' : 'Locked: ' + funken.hinweis, checked: settings.ember.sparks === true && funken.status === 'free', disabled: !settings.ember.enabled || !settings.ember.glow || funken.status !== 'free', onChange: v => setzeEinstellung('ember', 'sparks', v) }),
           jsx('div', { key: 'weg', className: 'DynamicBackgrounds-row' }, [
             jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, 'Points of all images'),
@@ -8240,31 +7507,29 @@ module.exports = meta => {
             jsx('span', { key: 'l', className: 'DynamicBackgrounds-rowLabel' }, 'Progress'),
             jsx(ResetErfolgeKnopf, { key: 'k', disabled: !ach.enabled })
           ])
-        ])
+        ]),
+        jsx(HelpSection, { key: 'help', settings })
       ])
     ]);
   }
 
-  /** Schaltet die Erfolge ein oder aus; ein Fehler beim Starten bleibt in der Konsole. */
   function schalteErfolge(an) {
-    return Promise.resolve().then(() => erfolge.schalte(an)).catch(err => console.error('%c[DynamicBackgrounds] %cAchievements could not be switched:', "color:#DBDCA6;font-weight:bold", "", err));
+    return Promise.resolve().then(() => erfolge.schalte(an)).catch(err => console.error('[DynamicBackgrounds] Achievements could not be switched:', err));
   }
 
-  /** Setzt den Stand der Erfolge zurueck und meldet es. */
   function setzeErfolgeZurueck() {
     try {
       erfolge.zuruecksetzen();
       UI.showToast('Achievements reset.', { type: 'success' });
       return true;
     } catch (err) {
-      console.error('%c[DynamicBackgrounds] %cAchievements could not be reset:', "color:#DBDCA6;font-weight:bold", "", err);
+      console.error('[DynamicBackgrounds] Achievements could not be reset:', err);
       UI.showToast('Achievements could not be reset.', { type: 'error' });
       return false;
     }
   }
 
-  /* Die Rueckfrage steckt im Knopf selbst: Discords Fenster lagen hinter dem Manager. Ohne zweiten Klick
-     nimmt er sich nach ein paar Sekunden oder beim Verlassen des Fokus zurueck. */
+  // Rückfrage im Knopf, weil Discords Dialoge hinter dem Manager liegen.
   function ResetErfolgeKnopf({ disabled }) {
     const [sicher, setSicher] = useState(false);
     useEffect(() => {
@@ -8284,191 +7549,228 @@ module.exports = meta => {
     }, sicher ? 'Sure? Click again' : 'Reset achievements');
   }
 
-  // Patching functions
-  /** Context menu un-/patcher */
-  const contextMenuPatcher = function () {
-    let cleanupImage, cleanupMessage;
-    function patch() {
-      if (!cleanupImage) {
-        // image modal
-        cleanupImage = ContextMenu.patch('image-context', (menu, context) => {
-          if (context.target.tagName === 'IMG') {
-            menu.props.children.splice(menu.props.children.length, 0, BuildMenuItem(context.src));
-          }
-        });
-      }
-      if (!cleanupMessage) {
-        cleanupMessage = ContextMenu.patch('message', (menu, context) => {
-          let embed;
-          if (
-            context.target.classList.contains(constants.originalLink?.originalLink) &&
-            context.target.dataset.role === 'img' &&
-            Array.isArray(menu?.props?.children?.props?.children)
-          ) {
-            if (context.mediaItem?.contentType?.startsWith('image')) {
-              // uploaded image
-              menu.props.children.props.children.splice(-1, 0, BuildMenuItem(context.mediaItem.url))
-            } else if ((embed = context.message.embeds?.find(e => e.image?.url === context.target.href))) {
-              // linked image
-              menu.props.children.props.children.splice(-1, 0, BuildMenuItem(embed.image.proxyURL))
-            } else if ((embed = context.message.messageSnapshots?.[0]?.message?.embeds?.find(e => e.image?.url === context.target.href))) {
-              // forwarded linked image (messageSnapshots gibt es nur bei weitergeleiteten Nachrichten, sonst fehlt es)
-              menu.props.children.props.children.splice(-1, 0, BuildMenuItem(embed.image.proxyURL))
-            } else if ((embed = context.message.messageSnapshots?.[0]?.message?.attachments?.find(e => e.url === context.target.href))) {
-              // forwarded uploaded image
-              menu.props.children.props.children.splice(-1, 0, BuildMenuItem(embed.proxy_url))
-            }
-          }
-        })
-      }
-    }
-    function unpatch() {
-      cleanupImage?.();
-      cleanupImage = null;
-      cleanupMessage?.();
-      cleanupMessage = null;
-    }
-    function BuildMenuItem(src) {
-      return jsx(ContextMenu.Group, null, jsx(ContextMenu.Item, {
-        id: 'add-Manager',
-        label: 'Add to DynamicBackgrounds',
-        action: async () => {
-          let mediaURL = function (src) {
-            let safeURL = function (url) { try { return new URL(url) } catch (e) { return null } }(src);
-            return null == safeURL || safeURL.host === "cdn.discordapp.com" ? src : safeURL.origin === "https://media.discordapp.net" ? (safeURL.host = "cdn.discordapp.com",
-              ["size", "width", "height", "quality", "format"].forEach(param => safeURL.searchParams.delete(param)),
-              safeURL.toString()) : (safeURL.searchParams.delete("width"),
-                safeURL.searchParams.delete("height"),
-                safeURL.toString())
-          }(src);
-          try {
-            const response = await fetch(new Request(mediaURL, { method: "GET", mode: "cors" }));
-            if (!response.ok) throw new Error(response.status);
-            if (!response.headers.get('Content-Type').startsWith('image/')) throw new Error('Item is not an image.');
-            const blub = await response.blob();
-            // Derselbe Weg wie beim Hinzufuegen im Manager; mit dem Namen aus der Adresse als Originalname.
-            let datei = blub;
-            try { datei = new File([blub], decodeURIComponent(new URL(mediaURL).pathname.split('/').pop() || 'image'), { type: blub.type }); } catch (e) { /* ohne Namen weiter */ }
-            if (await handleFileTransfer(datei, { herkunft: 'chat' })) UI.showToast("Successfully added to DynamicBackgrounds", { type: 'success' });
-            else UI.showToast("Could not add. The image could not be read or the collection is not loaded.", { type: 'error' });
-          } catch (err) {
-            console.error('Status ', err)
-            UI.showToast("Could not add. Status " + err, { type: 'error' });
-          };
-        }, icon: s => jsx('svg', {
-          className: s.className,
-          'aria-hidden': 'true',
-          role: 'img',
-          xmlns: "http://www.w3.org/2000/svg",
-          width: "16",
-          height: "16",
-          viewBox: "0 0 24 24",
-          children: jsx('path', {
-            fill: "currentColor",
-            d: "M19 10v7h-12v-12h7v-2h-7c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2v-7zM10.5 12.67l1.69 2.26 2.48-3.1 3.33 4.17h-10zM1 7v14c0 1.1.9 2 2 2h14v-2H4V7zM21 3v-3h-2v3h-3c.01.01 0 2 0 2h3v2.99c.01.01 2 0 2 0v-2.99h3v-2z"
-          })
-        })
-      }))
-    }
+  const imageMenu = (() => {
+    let removers = [];
 
-    return { patch, unpatch }
-  }();
+    // Als Text gefiltert, weil eine Neukodierung signierte Adressen ungültig machen kann.
+    const originalUrl = (address) => {
+      let url;
+      try {
+        url = new URL(address);
+      } catch {
+        return address;
+      }
+      const isMediaServer = url.hostname === "media.discordapp.net";
+      if (url.hostname === "cdn.discordapp.com") return address;
 
-  /** Patches the button to the HeaderBar */
-  function addButton() {
-    if (constants.settings.addContextMenu) contextMenuPatcher.patch();
-    try {
-      // patch image Modal to be able to show blobs as well
-      const filter2 = m => m instanceof Function && (str => ['"disable-adaptive-theme":'].every(s => str.includes(s)))(m.toString());
-      const getSrcModule = Webpack.getModule(m => Object.values(m).some(filter2));
-      if (!getSrcModule) throw new Error("Cannot find src module");
-      const getSrcKey = Object.keys(getSrcModule).find(key => filter2(getSrcModule[key]));
-      if (!getSrcKey) throw new Error("Cannot find src module key");
-      Patcher.after(meta.slug, getSrcModule, getSrcKey, (_, args) => {
-        if (args[0]?.src?.startsWith?.('blob:'))
-          return args[0].src;
+      const dropped = isMediaServer ? ["size", "width", "height", "quality", "format"] : ["width", "height"];
+      const parts = url.search.slice(1).split("&");
+      const kept = parts.filter((part) => !dropped.includes(part.split("=")[0]));
+      if (!isMediaServer && kept.length === parts.length) return address;
+
+      if (isMediaServer) url.hostname = "cdn.discordapp.com";
+      url.search = kept.join("&");
+      return url.href;
+    };
+
+    const fileName = (address) => {
+      const segment = new URL(address).pathname.split("/").filter(Boolean).pop() || "image";
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    };
+
+    const addImage = async (source) => {
+      try {
+        const address = originalUrl(source);
+        const response = await fetch(address);
+        if (!response.ok) throw new Error(`Download failed (HTTP ${response.status})`);
+
+        const blob = await response.blob();
+        const head = new Uint8Array(await blob.slice(0, IMAGE_HEAD_BYTES).arrayBuffer());
+        const type = detectImageType(head);
+        if (!type) throw new Error("The file is not a supported image");
+
+        const file = new File([blob], fileName(address), { type });
+        if (!await importImage(file, { herkunft: "chat" })) {
+          throw new Error("The image could not be read or the collection is not loaded");
+        }
+        UI.showToast("Image added to DynamicBackgrounds", { type: "success" });
+      } catch (error) {
+        console.error("[DynamicBackgrounds] Adding the image failed:", error);
+        UI.showToast(`Could not add the image: ${error?.message || error}`, { type: "error" });
+      }
+    };
+
+    const messageSource = ({ target, mediaItem, message }) => {
+      if (mediaItem?.url && mediaItem.contentType) {
+        return mediaItem.contentType.startsWith("image/") ? mediaItem.url : null;
+      }
+      if (target?.getAttribute?.("data-role") !== "img") return null;
+
+      const href = target.getAttribute("href");
+      if (!href) return null;
+      const clicked = originalUrl(href);
+      const isClicked = (address) => Boolean(address) && originalUrl(address) === clicked;
+
+      for (const part of [message, message?.messageSnapshots?.[0]?.message]) {
+        const embed = part?.embeds?.find(({ image }) => isClicked(image?.url) || isClicked(image?.proxyURL));
+        if (embed) return embed.image.proxyURL || null;
+
+        const attachments = Array.from(part?.attachments ?? []);
+        const attachment = attachments.find((file) => isClicked(file.url) || isClicked(file.proxy_url));
+        if (attachment) return attachment.url || attachment.proxy_url;
+      }
+      return null;
+    };
+
+    const icon = ({ className }) => jsx(
+      "svg",
+      {
+        className,
+        width: 18,
+        height: 18,
+        viewBox: "0 0 24 24",
+        fill: "none",
+        stroke: "currentColor",
+        strokeWidth: 2,
+        strokeLinecap: "round",
+        strokeLinejoin: "round",
+        "aria-hidden": true
+      },
+      jsx("path", { d: "M12 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6" }),
+      jsx("path", { d: "M3 17l5-5 7 8M13 16l2-2 4 4" }),
+      jsx("path", { d: "M19 2v6M16 5h6" })
+    );
+
+    const menuEntry = (source) => jsx(
+      ContextMenu.Group,
+      { key: "DynamicBackgrounds-group" },
+      jsx(ContextMenu.Item, {
+        id: "DynamicBackgrounds-add-image",
+        label: "Add to DynamicBackgrounds",
+        icon,
+        action: () => addImage(source)
       })
-    } catch (e) {
-      console.error('%c[DynamicBackgrounds]%c ', e, "color:#DBDCA6;font-weight:bold", "")
-    }
-    // patch headerbar
-    try {
-      const filter = module => module?.Icon && module.Title && module.toString().includes('section');
-      const HeaderBarModule = Webpack.getModule(m => Object.values(m).some(filter));
-      if (!HeaderBarModule) throw new Error("Cannot find toolbar module");
-      const headerBarKey = Object.keys(HeaderBarModule).find(key => filter(HeaderBarModule[key]));
-      if (!headerBarKey) throw new Error("Cannot find toolbar module key");
-      Patcher.before(meta.slug, HeaderBarModule, headerBarKey, (_, args) => {
-        // Check if toolbar children exists and if its an Array. Also, check if our component is already there.
-        if (Array.isArray(args[0]?.toolbar?.props?.children) && !args[0].toolbar.props.children.some?.(e => e?.key === meta.slug))
-          // Render the component behind the search bar.
-          args[0].toolbar.props.children.splice(-2, 0, jsx(ErrorBoundary, {
-            children: jsx(PopoutComponent), key: meta.slug
-          }));
-      })
-    } catch (e) {
-      console.error('%c[DynamicBackgrounds] %cCould not patch the HeaderBar - the toolbar icon will not appear, but the rest of the plugin still works. Discord likely changed the internal toolbar module.', "color:#DBDCA6;font-weight:bold", "", e);
-    }
-    forceRerenderElement('.' + constants.toolbarClasses?.toolbar);
+    );
+
+    // Ein Fehler im Patch würde Discords ganzes Menü mitreißen.
+    const guarded = (patch) => (tree, props) => {
+      try {
+        patch(tree, props);
+      } catch (error) {
+        console.error("[DynamicBackgrounds] Extending the context menu failed:", error);
+      }
+    };
+
+    const patchImageMenu = guarded((tree, props) => {
+      const items = tree?.props?.children;
+      if (props?.src && Array.isArray(items)) items.push(menuEntry(props.src));
+    });
+
+    const patchMessageMenu = guarded((tree, props) => {
+      const items = tree?.props?.children?.props?.children;
+      if (!Array.isArray(items)) return;
+      const source = messageSource(props);
+      if (source) items.splice(-1, 0, menuEntry(source));
+    });
+
+    return {
+      enable() {
+        if (removers.length) return;
+        removers = [
+          ContextMenu.patch("image-context", patchImageMenu),
+          ContextMenu.patch("message", patchMessageMenu)
+        ];
+      },
+      disable() {
+        removers.forEach((remove) => remove());
+        removers = [];
+      }
+    };
+  })();
+
+  function planeUpdatePruefung() {
+    nachFehlstart = false;
+    clearTimeout(updateTimer);
+    updateTimer = setTimeout(() => { pruefeAufUpdates(); }, UPDATE_VERZOEGERUNG);
   }
 
-  /** Cleanup when plugin is disabled */
-  function stop() {
-    // Sonst schlaegt die Update-Pruefung noch zu, nachdem das Plugin aus ist.
+  function stoppeUpdatePruefung() {
+    // Nach einem Fehlstart muss eine reparierte Fassung noch angeboten werden.
+    if (nachFehlstart) {
+      nachFehlstart = false;
+      return;
+    }
     clearTimeout(updateTimer);
     updateTimer = null;
+  }
 
-    pluginLaeuft = false;
-    // Photo Mode endet, sein Attribut verschwindet, alle Zuhoerer auf Store, Fenster und Dokument gehen.
-    fotoModus.stoppe();
-    tasten.stop();
-    privacy.stop();
-    // Atmosphaere, Parallax und Texturen: Ebene, Listener und Objekt-URLs gehen mit.
-    atmosphaere.stoppe();
-    parallax.stoppe();
-    bildRauch.stoppe();
-    scherben.leere();
-    glut.stoppe();
-    emberEditor.schliesse();
-    uebergangsTextur.stoppe();
-    texturen.alleFrei();
-    // Ein geplanter Lauf der Sicherung faellt weg; beim naechsten Start gleicht sie sich mit der Sammlung ab.
-    sicherung.stopp();
-    // Schreibt den Stand der Erfolge ein letztes Mal und haelt den Takt an.
-    try { erfolgePopup.stoppe(); } catch (err) { console.error(err); }
-    try { erfolge.stoppe(); } catch (err) { console.error('%c[DynamicBackgrounds] %cAchievements could not stop cleanly:', "color:#DBDCA6;font-weight:bold", "", err); }
-    // destroy any slideshows, mutation observer and image containers
-    slideShowManager.stop();
-    themeObserver.stop();
-    viewTransition.destroy();
-    // remove the icon
-    constants.toolbarClasses?.toolbar && forceRerenderElement('.' + constants.toolbarClasses?.toolbar);
-    // unpatch contextmenu
-    contextMenuPatcher.unpatch();
-    // unpatch the toolbar
-    Patcher.unpatchAll(meta.slug);
-    // remove styles
-    DOM.removeStyle(meta.slug + '-style');
-    DOM.removeStyle(meta.slug + '-glitch');
-    DOM.removeStyle('DynamicBackgrounds-background');
-    DOM.removeStyle('DynamicBackgrounds-accent');
-    DOM.removeStyle('DynamicBackgrounds-surfaces');
-    /* Die Schluessel sind Objekt-URLs, die beim Abschalten widerrufen werden.
-       Nach einem Neustart zeigen sie ins Leere, also hier leeren. */
+  function ladeEinstellungen() {
+    const configs = Data.load(meta.slug, 'settings');
+    if (configs?.transition) configs.transition = migrateTransition(configs.transition);
+    const migrationen = Data.load(meta.slug, 'migrationen') || {};
+    const standardOffen = !migrationen.standardKategorie;
+    const umbenannt = name => name === LEGACY_FALLBACK_CATEGORY ? FALLBACK_CATEGORY : name;
+    const slideshow = configs?.slideshow;
+    if (standardOffen) {
+      if (Array.isArray(configs?.categories) && configs.categories.includes(LEGACY_FALLBACK_CATEGORY)) {
+        configs.categories = [...new Set(configs.categories.map(umbenannt))];
+      }
+      if (configs?.selectedCategory === LEGACY_FALLBACK_CATEGORY) configs.selectedCategory = FALLBACK_CATEGORY;
+      if (Array.isArray(slideshow?.categoryFilters)) slideshow.categoryFilters = slideshow.categoryFilters.map(umbenannt);
+      if (slideshow?.categoryFilter === LEGACY_FALLBACK_CATEGORY) slideshow.categoryFilter = FALLBACK_CATEGORY;
+    }
+    if (slideshow && slideshow.categoryFilter && !slideshow.categoryFilters) slideshow.categoryFilters = [slideshow.categoryFilter];
+    return {
+      settings: bereinigeExtras(bereinigeEffekte(bereinigeDatenschutz(mergeSettings(configs)))),
+      vorhanden: !!configs,
+      migrationen,
+      standardOffen
+    };
+  }
+
+  async function ladeSammlung({ vorhanden, migrationen, standardOffen }, nochAktuell) {
+    sicherung.entsperren();
+    speicher.abmelden();
+    try {
+      const { records, verschoben, migrationGeschrieben } = await speicher.lade({ standard: standardOffen });
+      if (!nochAktuell()) return false;
+      records.forEach(e => {
+        clearObjectURL(e);
+        e.src = e.selected && !privacy.sperre(e.category || FALLBACK_CATEGORY) ? ensureObjectURL(e) : null;
+      });
+      runtime._cachedImages = records;
+      if (verschoben) console.log('[DynamicBackgrounds] ' + verschoben + ' image(s) moved from "' + LEGACY_FALLBACK_CATEGORY + '" to "' + FALLBACK_CATEGORY + '".');
+      // Merker auch bei gescheitertem Schreiben setzen: Die Umstellung darf nie ein zweites Mal über
+      // eine selbst angelegte Kategorie 'Standard' laufen.
+      if (standardOffen) {
+        Data.save(meta.slug, 'migrationen', { ...migrationen, standardKategorie: true });
+        if (vorhanden) Data.save(meta.slug, 'settings', { ...runtime.settings });
+        if (!migrationGeschrieben) speicher.schreiben(() => runtime._cachedImages);
+      }
+      sicherung.beimStart();
+      return true;
+    } catch (err) {
+      if (nochAktuell()) speicher.meldeLadefehler(err);
+      return false;
+    }
+  }
+
+  function gibBildadressenFrei() {
     accentCache.clear();
     letzteAccentQuelle = null;
     quellenNetz.gibAlleFrei();
-    /* Zwischengespeicherte Zustaende freigeben. _cachedImages haelt sonst alle
-       Bilddaten im Speicher, obwohl das Plugin aus ist. */
-    constants._cachedImages?.forEach(e => { releaseSlideSrc(e); clearObjectURL(e); });
-    constants._cachedImages = null;
+    // Sonst bleiben alle Bilddaten im Speicher, obwohl das Plugin aus ist.
+    runtime._cachedImages?.forEach(e => { releaseSlideSrc(e); clearObjectURL(e); });
+    runtime._cachedImages = null;
+    abgeloesteQuellen.forEach(url => URL.revokeObjectURL(url));
+    abgeloesteQuellen.clear();
   }
 
-  /* ---- Eingebauter ZIP-Schreiber ----
-     Keine Fremdbibliothek: die BD-Richtlinien verbieten zur Laufzeit geladene
-     Bibliotheken. Kurz bleibt es, weil KEINE Komprimierung noetig ist - Bilder
-     sind als WebP, JPEG oder PNG bereits komprimiert. Uebrig bleibt der reine
-     Container. Unterordner entstehen durch Schraegstriche im Dateinamen. */
+  // Eigener ZIP-Schreiber, weil die BD-Richtlinien nachgeladene Bibliotheken verbieten.
 
   const CRC_TABLE = (() => {
     const table = new Uint32Array(256);
@@ -8486,19 +7788,14 @@ module.exports = meta => {
     return (c ^ 0xFFFFFFFF) >>> 0;
   }
 
-  /**
-   * @param {{name: string, data: Uint8Array}[]} entries
-   * @returns {Blob} ZIP-Datei, unkomprimiert gespeichert (Methode 0)
-   */
   function createZipBlob(entries) {
     const encoder = new TextEncoder();
-    const parts = [];      // Nutzdaten in Reihenfolge
-    const central = [];    // Eintraege des Zentralverzeichnisses
+    const parts = [];
+    const central = [];
     let offset = 0;
 
     if (entries.length > ZIP_MAX_EINTRAEGE) throw new Error('A ZIP file without ZIP64 holds at most ' + ZIP_MAX_EINTRAEGE + ' entries');
 
-    // MS-DOS-Zeitstempel der aktuellen Zeit
     const now = new Date();
     const dosTime = ((now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() / 2)) & 0xFFFF;
     const dosDate = (((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate()) & 0xFFFF;
@@ -8506,29 +7803,28 @@ module.exports = meta => {
     for (const entry of entries) {
       const nameBytes = encoder.encode(entry.name);
       const data = entry.data;
-      // Groesse und Position stehen als 32 Bit im Kopf; ein groesserer Wert wuerde abgeschnitten und die Datei waere kaputt.
       if (data.length > ZIP_MAX_BYTES || offset + 30 + nameBytes.length + data.length > ZIP_MAX_BYTES)
         throw new Error('The export is larger than 4 GiB, which the ZIP format used here cannot hold');
       const crc = crc32(data);
 
       const local = new DataView(new ArrayBuffer(30));
-      local.setUint32(0, 0x04034b50, true);   // Signatur
-      local.setUint16(4, 20, true);           // benoetigte Version
-      local.setUint16(6, 0x0800, true);       // Bit 11: Dateiname ist UTF-8
-      local.setUint16(8, 0, true);            // Methode 0 = gespeichert
+      local.setUint32(0, 0x04034b50, true);
+      local.setUint16(4, 20, true);
+      local.setUint16(6, 0x0800, true);
+      local.setUint16(8, 0, true);
       local.setUint16(10, dosTime, true);
       local.setUint16(12, dosDate, true);
       local.setUint32(14, crc, true);
-      local.setUint32(18, data.length, true); // komprimierte Groesse
-      local.setUint32(22, data.length, true); // Originalgroesse
+      local.setUint32(18, data.length, true);
+      local.setUint32(22, data.length, true);
       local.setUint16(26, nameBytes.length, true);
-      local.setUint16(28, 0, true);           // keine Zusatzfelder
+      local.setUint16(28, 0, true);
 
       parts.push(new Uint8Array(local.buffer), nameBytes, data);
 
       const dir = new DataView(new ArrayBuffer(46));
       dir.setUint32(0, 0x02014b50, true);
-      dir.setUint16(4, 20, true);             // erzeugende Version
+      dir.setUint16(4, 20, true);
       dir.setUint16(6, 20, true);
       dir.setUint16(8, 0x0800, true);
       dir.setUint16(10, 0, true);
@@ -8538,7 +7834,7 @@ module.exports = meta => {
       dir.setUint32(20, data.length, true);
       dir.setUint32(24, data.length, true);
       dir.setUint16(28, nameBytes.length, true);
-      dir.setUint32(42, offset, true);        // Position des Dateikopfs
+      dir.setUint32(42, offset, true);
       central.push(new Uint8Array(dir.buffer), nameBytes);
 
       offset += 30 + nameBytes.length + data.length;
@@ -8547,26 +7843,18 @@ module.exports = meta => {
     const centralSize = central.reduce((sum, part) => sum + part.length, 0);
     const end = new DataView(new ArrayBuffer(22));
     end.setUint32(0, 0x06054b50, true);
-    end.setUint16(8, entries.length, true);   // Eintraege auf diesem Datentraeger
-    end.setUint16(10, entries.length, true);  // Eintraege insgesamt
+    end.setUint16(8, entries.length, true);
+    end.setUint16(10, entries.length, true);
     end.setUint32(12, centralSize, true);
-    end.setUint32(16, offset, true);          // Beginn des Zentralverzeichnisses
+    end.setUint32(16, offset, true);
 
     return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: 'application/zip' });
   }
 
-  /**
-   * Liest das Zentralverzeichnis einer ZIP-Datei. Der Inhalt wird erst von read()
-   * entpackt, damit nie mehr als ein Bild gleichzeitig im Speicher liegt.
-   * Unterstuetzt Methode 0 (gespeichert) und 8 (deflate); ZIP64 und Verschluesselung nicht.
-   * @param {Uint8Array} bytes
-   * @returns {{name: string, method: number, read: () => Promise<Uint8Array>}[]} nur Dateien, keine Ordnereintraege
-   */
   function readZipEntries(bytes) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const decoder = new TextDecoder();
 
-    // Ende-Satz suchen: steht am Schluss, dahinter hoechstens ein Kommentar von 65535 Bytes
     let end = -1;
     for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 22 - 65535); i--) {
       if (view.getUint32(i, true) === 0x06054b50) { end = i; break; }
@@ -8607,7 +7895,7 @@ module.exports = meta => {
             return raw;
           }
           if (method !== 8) throw new Error('Unsupported compression method ' + method);
-          // Streamen und abbrechen, sobald mehr ankommt als angegeben; ein Aufruf von arrayBuffer() wuerde erst alles entpacken
+          // Streamen und abbrechen, arrayBuffer() würde erst alles entpacken.
           const reader = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
           const out = new Uint8Array(size);
           let got = 0;
@@ -8629,27 +7917,13 @@ module.exports = meta => {
     return entries;
   }
 
-  // utility
-
-  /** Wie lange ein einzelner Glitch-Ausbruch dauert - unabhaengig vom Abstand. */
   const GLITCH_BURST_MS = 450;
-  /** Grundabstand zwischen zwei Ausbruechen bei Tempo 100%. */
   const GLITCH_BASE_PERIOD_MS = 6000;
 
-  /**
-   * Erzeugt die bm-glitch-Keyframes so, dass der Ausbruch immer gleich lang
-   * bleibt und sich nur der Abstand davor aendert.
-   *
-   * Der Trick: Die Animation laeuft ueber die volle Periode, aber der Ausbruch
-   * belegt davon nur den hinteren Teil - und zwar genau so viel Prozent, wie
-   * GLITCH_BURST_MS an der aktuellen Periode ausmacht. Wird die Periode
-   * kuerzer, waechst dieser Prozentanteil entsprechend mit, sodass der
-   * Ausbruch in Sekunden gemessen gleich lang bleibt.
-   */
+  // Keyframe-Marken sind Anteile der Periode, deshalb neu erzeugt: So bleibt der Ausbruch gleich
+  // lang.
   function updateGlitchKeyframes(speed) {
     const periodMs = GLITCH_BASE_PERIOD_MS * (100 / (speed || 100));
-    // Bei sehr kurzen Perioden nicht mehr als 60% belegen, sonst geht die
-    // Ruhephase verloren und es zuckt durchgehend.
     const burstPct = Math.min(60, Math.max(0.2, (GLITCH_BURST_MS / periodMs) * 100));
     const start = 100 - burstPct;
     const at = fraction => (start + burstPct * fraction).toFixed(3);
@@ -8664,46 +7938,39 @@ module.exports = meta => {
 }`);
   }
 
-  /** Setzt Tempo-Variable und passende Glitch-Keyframes in einem Rutsch. */
   function applyAmbientSpeed(speed) {
     const value = speed || 100;
-    viewTransition.bgContainer()?.style.setProperty('--BgManager-ambient-factor', String(100 / value));
+    backgroundLayer.bgContainer()?.style.setProperty('--dynbg-ambient-factor', String(100 / value));
     updateGlitchKeyframes(value);
   }
 
-  /** Generates the main CSS for the plugin */
-  function generateCSS() {
+  function addStyles() {
     DOM.removeStyle(meta.slug + '-style');
     const herz = herzBeschnitt();
-    const herzVorschau = herzEndgroesse(400, 96);   // Kachel: breiter als jede Kachel hoch
-    // Ink: dieselbe Zeile fuer jeden Fleck, ohne sie sechsmal von Hand zu schreiben
+    const herzVorschau = herzEndgroesse(400, 96);
     const tinteReihe = (f, trenn = ', ') => Array.from({ length: TINTE_FLECKEN }, (_, i) => f(i + 1)).join(trenn);
-    const tinteDauer = 'var(--BgManager-transition-duration, 0ms)', tinteZeit = 'cubic-bezier(0.3, 0.15, 0.55, 0.9)';
+    const tinteDauer = 'var(--dynbg-transition-duration, 0ms)', tinteZeit = 'cubic-bezier(0.3, 0.15, 0.55, 0.9)';
     const tinteMaske = `mask-image: ${TINTE_TEXTUREN.map(n => 'var(--bm-tex-' + n + ')').join(', ')};
   mask-repeat: no-repeat;
   mask-size: ${tinteReihe(i => `var(--bm-ink${i}) var(--bm-ink${i})`)};
   mask-position: ${tinteReihe(i => `calc(var(--bm-ix${i}, 50vw) - var(--bm-ink${i}) / 2) calc(var(--bm-iy${i}, 50vh) - var(--bm-ink${i}) / 2)`)};`;
     DOM.addStyle(meta.slug + '-style', `
-/* Gliederung: Variablen, Grundflaeche, Kopf, Werkzeugleiste, Raster und Stapel,
-   Kacheln, Zustaende, Overlays, Einstellungen, Bewegung, danach die
-   Hintergrundebene des Plugins (gehoert nicht zum Manager). */
 
-/* ==========================================================================
-   VARIABLEN
-   ======================================================================== */
-
-/* Die Akzentfarben sind als <color> registriert, nur dann kann eine Transition
-   sie zwischen zwei Bildern ueberblenden. Eine unregistrierte Variable ist fuer
-   den Browser Text und wechselt hart. */
 @property --dbm-accent { syntax: '<color>'; inherits: true; initial-value: #ff4f9a; }
 @property --dbm-accent-2 { syntax: '<color>'; inherits: true; initial-value: #8b5cf6; }
 @property --dbm-on-accent { syntax: '<color>'; inherits: true; initial-value: #020204; }
 
-/* Feste Farben, keine var(--background-*): das Plugin setzt Discords
-   Hintergrundvariablen auf transparent, ein Rueckfallwert greift dann nicht.
-   Ein Theme darf diese Variablen am Wurzelelement ueberschreiben. BetterDiscords
-   Einstellungsseite liegt ausserhalb des Managers und bekommt sie an ihrer
-   eigenen Wurzel. */
+:where(#DynamicBackgrounds) {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+/* Feste Farben: Das Plugin macht Discords Hintergrundvariablen transparent, ein Fallback in var()
+   greift dann nicht. */
 .DynamicBackgrounds-popoutWrap,
 .DynamicBackgrounds-settings {
   --dbm-surface: hsl(232 24% 7%);
@@ -8717,13 +7984,11 @@ module.exports = meta => {
   --dbm-radius-md: 12px;
   --dbm-radius-full: 999px;
 
-  /* Die Fallbacks gelten, solange noch kein Bild ausgewertet wurde. */
+  --dbm-danger: #e0626b;
   --dbm-accent: var(--db-accent-1, #ff4f9a);
   --dbm-accent-2: var(--db-accent-2, #8b5cf6);
   --dbm-on-accent: var(--db-accent-1-contrast, #020204);
 
-  /* Federnd mit leichtem Ueberschwingen fuer Hover und Klick, weich
-     auslaufend fuer Ein- und Ausblenden. */
   --dbm-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   --dbm-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --dbm-dur-fast: 180ms;
@@ -8732,35 +7997,22 @@ module.exports = meta => {
   transition: --dbm-accent 1.2s ease, --dbm-accent-2 1.2s ease, --dbm-on-accent 1.2s ease;
 }
 
-/* ==========================================================================
-   GRUNDFLAECHE
-   ======================================================================== */
-
 .DynamicBackgrounds-popoutWrap {
   display: flex;
   align-items: flex-start;
-  /* align to the right to match the Popout's align:'right' anchoring instead of centering,
-     which was fighting the actual anchor position and causing the backdrop to render off to one side */
   justify-content: flex-end;
   padding: 12px 12px 8px 12px;
-  /* Only the visible card (.DynamicBackgrounds-popoutInner) should catch clicks. The wrap itself
-     can end up overlapping the toolbar icon above it; making it click-through here means the icon
-     stays clickable (to close the popout) even where the wrap's invisible bounding box covers it. */
+  /* Nur die sichtbare Karte fängt Klicks, sonst verdeckt die Hülle das Symbol in der Toolbar. */
   pointer-events: none;
   background: none;
   box-shadow: none;
 }
-/* Safety net: Discord's own messagesPopoutWrap-xxxx class (still applied alongside ours for
-   positioning/behavior compatibility) may carry its own background/shadow/backdrop-filter that
-   would otherwise show through unpredictably. Force it off so only our own card renders visually. */
 .DynamicBackgrounds-popoutWrap[class*="messagesPopoutWrap"] {
   background: none !important;
   box-shadow: none !important;
   backdrop-filter: none !important;
-  /* Discords Klasse legt die Huelle auf 420px fest, der Manager ist breiter.
-     Das Popout haengt mit der rechten Kante am Knopf; ist die Huelle schmaler
-     als ihr Inhalt, ragt der Rest rechts aus dem Fenster. So breit wie der
-     Inhalt waechst sie stattdessen nach links. */
+  /* Discords Klasse legt die Hülle auf 420px fest, ohne max-content ragt der Manager rechts aus dem
+     Fenster. */
   width: max-content;
   max-width: calc(100vw - 16px);
 }
@@ -8769,9 +8021,7 @@ module.exports = meta => {
   position: relative;
   width: min(760px, 92vw);
   max-height: min(calc(100vh - 96px), 80vh);
-  /* Farbschein von oben links und schwaecher von unten rechts auf fester
-     Grundfarbe. Kein backdrop-filter: bei laufendem Dauereffekt wuerde er in
-     jedem Frame neu rechnen. */
+  /* Kein backdrop-filter, er würde bei laufendem Dauereffekt in jedem Frame neu rechnen. */
   background:
     radial-gradient(ellipse 110% 90% at 0% 0%, color-mix(in srgb, var(--dbm-accent) 18%, transparent), transparent 56%),
     radial-gradient(ellipse 100% 80% at 100% 100%, color-mix(in srgb, var(--dbm-accent-2) 10%, transparent), transparent 56%),
@@ -8780,14 +8030,12 @@ module.exports = meta => {
   border-radius: var(--dbm-radius-lg);
   padding: 0 10px 18px 10px;
   box-shadow: 0 0 0 1px var(--dbm-line), 0 28px 64px -10px rgba(0, 0, 0, 0.72);
-  overflow: visible; /* popout itself stays fixed; gallery will scroll */
+  overflow: visible;
   display: flex;
   flex-direction: column;
   pointer-events: auto;
 }
 
-/* Helle Innenkante oben. Sie liegt auf einem eigenen Element ueber dem Kopf,
-   weil ein inset-Schatten am Fenster vom Kopfbild verdeckt wuerde. */
 .DynamicBackgrounds-popoutInner::before {
   content: '';
   position: absolute;
@@ -8798,25 +8046,15 @@ module.exports = meta => {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
-/* Inhalt unter dem Kopf. Der Selektor ist doppelt, weil Discords Klassen am
-   selben Element sonst gleichauf liegen. overflow bleibt sichtbar, damit die
-   Kategorie-Liste ueber das Raster hinausragen darf; gescrollt wird im Raster. */
+/* Selektor doppelt, weil Discords Klassen sonst gleichauf liegen. */
 .DynamicBackgrounds-popoutInner .DynamicBackgrounds-content {
   display: flex;
   flex-direction: column;
   overflow: visible;
   border: 0;
-  /* Discords Klasse malt hier eine eigene Flaeche; die Grundfarbe des
-     Fensters soll durchscheinen. */
   background: none;
 }
 
-/* ==========================================================================
-   KOPF
-   ======================================================================== */
-
-/* Die Buehne: aktuelles Bild als weichgezeichneter Streifen. Das Bild wird
-   einmal gezeichnet und steht dann still, es gibt keine Daueranimation. */
 .DynamicBackgrounds-popoutInner .DynamicBackgrounds-head {
   position: relative;
   flex: 0 0 auto;
@@ -8835,11 +8073,7 @@ module.exports = meta => {
   padding-bottom: 20px;
 }
 
-/* Zwei Bildebenen fuer die Ueberblendung. Die vordere (.on) blendet ueber der
-   hinteren ein; die hintere bleibt dabei voll sichtbar und wird erst nach der
-   Ueberblendung ausgeschaltet. Blenden beide gleichzeitig, wird es in der
-   Mitte dunkel. inset negativ, damit der Rand der Weichzeichnung
-   ausserhalb des Kopfes liegt. */
+/* Die hintere Ebene bleibt während der Blende sichtbar, sonst wird es in der Mitte dunkel. */
 .DynamicBackgrounds-headBg {
   position: absolute;
   inset: -40px;
@@ -8853,9 +8087,6 @@ module.exports = meta => {
   z-index: 1;
   opacity: 1;
 }
-/* Ausgeteilt: Das neue Bild kommt von rechts, leicht gedreht, und legt sich federnd
-   ab; das alte wird nach links geschoben und blendet aus. Beide Animationen enden
-   im Grundzustand (die Ebene ohne .on ist unsichtbar), es bleibt nichts stehen. */
 .DynamicBackgrounds-headBg.deal,
 .DynamicBackgrounds-headCard.deal { animation: DynamicBackgrounds-dealIn 640ms var(--dbm-ease-spring); }
 .DynamicBackgrounds-headBg.out,
@@ -8868,7 +8099,6 @@ module.exports = meta => {
   to { opacity: 0; transform: translateX(-70px) rotate(-4deg) scale(0.97); }
 }
 
-/* Kleine scharfe Vorschau des laufenden Bildes links neben dem Titel. */
 .DynamicBackgrounds-popoutInner .DynamicBackgrounds-head.hasCard { padding-left: 154px; }
 .DynamicBackgrounds-headCards {
   position: absolute;
@@ -8895,13 +8125,6 @@ module.exports = meta => {
   from { opacity: 0; transform: translateX(150px) rotate(16deg) scale(0.8); }
 }
 
-/* ==========================================================================
-   FENSTER-SPIELEREIEN
-   ========================================================================== */
-
-/* Entfalten: Das Fenster waechst federnd aus der Ecke, in der der Knopf sitzt.
-   Kopf, Leiste und die ersten Stapel steigen gestaffelt nach. Alle Keyframes
-   haben nur einen Startwert, danach gilt wieder der normale Stil. */
 .DynamicBackgrounds-popoutInner {
   isolation: isolate;
   transform-origin: 100% 0;
@@ -8930,8 +8153,6 @@ module.exports = meta => {
   from { opacity: 0; translate: 0 14px; }
 }
 
-/* Farbwelle: ein Ring in der neuen Akzentfarbe, vom Abspielknopf aus. Er liegt
-   in einer beschnittenen Ebene ueber dem Fenster und wird danach entfernt. */
 .DynamicBackgrounds-wave {
   position: absolute;
   inset: 0;
@@ -8959,8 +8180,6 @@ module.exports = meta => {
   to { transform: scale(1); opacity: 0; }
 }
 
-/* Lichtschein unter der Maus. Die Klammer beschneidet an den Fensterecken, der
-   Schein darin wandert nur per transform. */
 .DynamicBackgrounds-glowClip {
   position: absolute;
   inset: 0;
@@ -8983,7 +8202,6 @@ module.exports = meta => {
   from { opacity: 0; }
 }
 
-/* Magnetische Knoepfe: translate folgt der Maus, beim Loslassen federt es zurueck. */
 .DynamicBackgrounds-playWrap { transition: translate 320ms var(--dbm-ease-spring); }
 .DynamicBackgrounds-headControls > .DynamicBackgrounds-headBtn { transition: transform var(--dbm-dur-fast) var(--dbm-ease-spring), background-color var(--dbm-dur-fast) ease, color var(--dbm-dur-fast) ease, translate 320ms var(--dbm-ease-spring); }
 
@@ -9075,8 +8293,6 @@ module.exports = meta => {
 }
 .DynamicBackgrounds-headBtn.play:hover { transform: scale(1.08); background: var(--dbm-accent); }
 
-/* Der Ring sitzt auf einem Rahmen um den Knopf, damit Hover und Druck nur den
-   Knopf skalieren und der Ring ruhig bleibt. */
 .DynamicBackgrounds-playWrap {
   position: relative;
   width: 72px;
@@ -9104,8 +8320,6 @@ module.exports = meta => {
   stroke-dasharray: 1 1;
   stroke-dashoffset: var(--ring-from, 1);
 }
-/* Nur im laufenden Zustand animiert. Die Startposition und Restdauer kommen
-   aus der Diashow, der Ring zeigt also die echte Zeit bis zum Wechsel. */
 .DynamicBackgrounds-ringBar.running {
   animation: DynamicBackgrounds-ring var(--ring-ms, 10000ms) linear forwards;
 }
@@ -9118,8 +8332,6 @@ module.exports = meta => {
   .DynamicBackgrounds-headBtn { transition: none; }
   .DynamicBackgrounds-headBtn:hover,
   .DynamicBackgrounds-headBtn:active { transform: none; }
-  /* Entfalten wird ein kurzes Einblenden, Austeilen ein Ueberblenden; keine
-     Welle (wird nicht erzeugt), kein Magnet, kein Schein (beide werden nicht angemeldet). */
   .DynamicBackgrounds-popoutInner { animation: DynamicBackgrounds-fadeIn 150ms linear backwards; }
   .DynamicBackgrounds-popoutInner .DynamicBackgrounds-head,
   .DynamicBackgrounds-popoutInner .DynamicBackgrounds-toolbar,
@@ -9134,13 +8346,6 @@ module.exports = meta => {
 @keyframes DynamicBackgrounds-fadeIn { from { opacity: 0; } }
 @keyframes DynamicBackgrounds-fadeOut { to { opacity: 0; } }
 
-/* ==========================================================================
-   WERKZEUGLEISTE
-   ======================================================================== */
-
-/* Eine Reihe direkt unter dem Kopf. Flaechen werden beim Ueberfahren eine
-   Stufe heller, runde Knoepfe federn. Keine Trennlinie: die Leiste setzt sich
-   durch Abstand und gefuellte Flaechen vom Raster ab. */
 .DynamicBackgrounds-toolbar {
   display: flex;
   align-items: center;
@@ -9148,9 +8353,6 @@ module.exports = meta => {
   margin: 4px 12px 16px 2px;
 }
 
-/* Segmentschalter: Spur als Pille, der Daumen in Akzentfarbe gleitet zum
-   gewaehlten Segment. Beide Segmente sind gleich breit, damit der Daumen sich
-   ueber eine reine Verschiebung um seine eigene Breite bewegen kann. */
 .DynamicBackgrounds-seg {
   position: relative;
   flex: 0 0 auto;
@@ -9200,7 +8402,6 @@ module.exports = meta => {
 .DynamicBackgrounds-segBtn.on,
 .DynamicBackgrounds-segBtn.on:hover { color: var(--dbm-on-accent); }
 
-/* Kategorie-Feld: Pille mit Ordnersymbol, Beschriftung und Pfeil. */
 .DynamicBackgrounds-quickWrap {
   position: relative;
   flex: 1 1 0;
@@ -9243,8 +8444,6 @@ module.exports = meta => {
 }
 .DynamicBackgrounds-field.open .DynamicBackgrounds-fieldArrow { transform: rotate(180deg); }
 
-/* Liste: erhoehte dunkle Flaeche, sanftes Aufklappen aus opacity und
-   transform. Die Animation startet beim Einhaengen, also nur nach einem Klick. */
 .DynamicBackgrounds-quickMenu {
   position: absolute;
   top: calc(100% + 8px);
@@ -9289,9 +8488,6 @@ module.exports = meta => {
 .DynamicBackgrounds-quickMenuItem.on { color: var(--dbm-accent); font-weight: 700; }
 .DynamicBackgrounds-quickMenuItem.on .DynamicBackgrounds-quickCheck { opacity: 1; }
 
-/* Menue der drei Punkte: eigene Flaeche wie die Kategorieliste, rechtsbuendig am
-   Knopf. Hoehe und Breite begrenzt das Skript auf den Manager, lange Listen
-   scrollen. Feste Farben, damit weder Discord noch ein Theme es umfaerbt. */
 .DynamicBackgrounds-moreWrap { position: relative; display: inline-flex; }
 .DynamicBackgrounds-barBtn.open { background: var(--dbm-surface-hover); color: var(--dbm-text); }
 .DynamicBackgrounds-moreMenu {
@@ -9347,7 +8543,6 @@ module.exports = meta => {
 .DynamicBackgrounds-moreItem.disabled .DynamicBackgrounds-moreIcon { color: rgba(244, 245, 250, 0.6); }
 .DynamicBackgrounds-moreSep { height: 1px; margin: 6px 8px; background: rgba(255, 255, 255, 0.07); }
 
-/* Rechts die runden Knoepfe. Der erste (Bilder hinzufuegen) ist gefuellt. */
 .DynamicBackgrounds-toolEnd {
   display: flex;
   align-items: center;
@@ -9382,7 +8577,6 @@ module.exports = meta => {
   box-shadow: 0 4px 14px -4px var(--dbm-accent);
 }
 .DynamicBackgrounds-barBtn.primary:hover { filter: brightness(1.12); }
-/* Der gewaehlte Titel steht klein unter dem Pokal-Knopf, in dem Rand unter der Leiste. */
 .DynamicBackgrounds-barSub {
   position: absolute;
   top: calc(100% + 2px);
@@ -9398,7 +8592,6 @@ module.exports = meta => {
   white-space: nowrap;
   pointer-events: none;
 }
-/* Abzeichen am Pokal: die Summe der erreichten Stufen. */
 .DynamicBackgrounds-barBtn { position: relative; }
 .DynamicBackgrounds-barBadge {
   position: absolute;
@@ -9418,7 +8611,6 @@ module.exports = meta => {
   pointer-events: none;
 }
 
-/* Sichtbarer Fokus fuer alle Bedienelemente der Leiste */
 .DynamicBackgrounds-barBtn:focus-visible,
 .DynamicBackgrounds-field:focus-visible,
 .DynamicBackgrounds-segBtn:focus-visible,
@@ -9428,7 +8620,6 @@ module.exports = meta => {
   outline-offset: 2px;
 }
 
-/* Zeile innerhalb einer Kategorie: zurueck und loeschen */
 .DynamicBackgrounds-chip {
   display: inline-flex;
   align-items: center;
@@ -9452,8 +8643,6 @@ module.exports = meta => {
   background: var(--dbm-surface-hover);
   transform: translateX(-2px);
 }
-/* Loeschen: am rechten Rand, im Ruhezustand neutral, rot erst beim Ueberfahren
-   (feste Farben wie beim Loeschknopf der Kachel). */
 .DynamicBackgrounds-chip.delete {
   margin-left: auto;
 }
@@ -9464,7 +8653,6 @@ module.exports = meta => {
   transform: none;
 }
 
-/* Private-Schalter der Kategorie: aus neutral, an in der Akzentfarbe */
 .DynamicBackgrounds-chip.private[aria-pressed="true"] {
   background: var(--dbm-accent);
   color: var(--dbm-on-accent);
@@ -9525,28 +8713,26 @@ module.exports = meta => {
 }
 
 
-/* ==========================================================================
-   RASTER UND STAPEL
-   ======================================================================== */
-
 .DynamicBackgrounds-gridWrapper {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-content: start;
   gap: 12px;
-  flex: 1 1 auto;
-  overflow: auto; /* gallery/groups area scrolls */
-  max-height: min(calc(100vh - 216px), 60vh); /* leave space for header and controls, scaled with viewport instead of a fixed offset */
   padding: 12px;
   margin-bottom: 0.5rem;
-  box-sizing: border-box;
-  align-content: start;
-  transform: translateZ(0); /* promote layer to reduce scroll jank */
-  scroll-behavior: smooth;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: min(60vh, calc(100vh - 216px));
+  overflow-y: auto;
   scrollbar-gutter: stable;
-  mask-image: linear-gradient(#0000, #000 0.5rem, #000 calc(100% - 0.5rem), #0000 100%), linear-gradient(to left, #000 0.75rem, #0000 0.75rem);
+  scroll-behavior: smooth;
+  transform: translateZ(0);
+  mask-image: linear-gradient(to bottom, transparent, #000 12px, #000 calc(100% - 12px), transparent), linear-gradient(#000, #000);
+  mask-size: calc(100% - 10px) 100%, 10px 100%;
+  mask-position: left top, right top;
+  mask-repeat: no-repeat;
 }
 
-/* Jedes direkte Kind (Stapel oder Bildkachel) bekommt dieselbe Huelle. */
 .DynamicBackgrounds-gridWrapper > * {
   padding: 6px;
   box-sizing: border-box;
@@ -9570,31 +8756,22 @@ module.exports = meta => {
   background: rgba(255,255,255,0.12);
 }
 
-/* Kachel hebt sich beim Ueberfahren leicht an (siehe Zustaende). Bewegung
-   erzeugt mehr Wertigkeit als jeder Schein - und transform kostet nichts,
-   weil es ausschliesslich auf der GPU laeuft. Steht nach der Huelle oben,
-   damit min-height: 0 dort gewinnt. */
 .DynamicBackgrounds-categoryStack {
   position: relative;
-  overflow: visible;   /* die Faecherung darf seitlich ueberstehen */
+  overflow: visible;
   min-height: 0;
   cursor: pointer;
   border-radius: 10px;
   transition: transform 180ms cubic-bezier(0.22,0.61,0.36,1), background-color 180ms ease;
 }
 
-/* Die Faecherflaeche der Karten. Klicks sollen die Kachel treffen, nicht das
-   Einzelbild, daher pointer-events: none (die Karten schalten es wieder ein). */
 .DynamicBackgrounds-stackFan {
   position: relative;
   display: block;
   height: 176px;
   box-sizing: border-box;
   pointer-events: none;
-  /* Neigung zur Maus: --tilt-x/--tilt-y setzt das Skript auf dem Stapel. Der
-     Faecher traegt sie, nicht die Karten, damit deren transform und Keyframes
-     unberuehrt bleiben. Beim Verlassen federt er zurueck. */
-  transform: perspective(760px) rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
+  transform: perspective(760px) rotateX(0deg) rotateY(0deg);
   transform-origin: 50% 85%;
   transition: transform 620ms var(--dbm-ease-spring);
 }
@@ -9602,7 +8779,6 @@ module.exports = meta => {
   position: absolute;
   inset: 0;
 }
-/* Gegenstueck je Karte, das nur den Rahmen aus den Erfolgen traegt (siehe dort); ohne Rahmen aus. */
 .DynamicBackgrounds-stackRing {
   display: none;
   position: absolute;
@@ -9621,8 +8797,6 @@ module.exports = meta => {
   transition: transform 140ms var(--dbm-ease-out);
 }
 
-/* Lichtschein unter dem Stapel. Statisch (Verlauf statt Filter); beim Hover
-   werden nur opacity und transform uebergeblendet. */
 .DynamicBackgrounds-stackFan::before {
   content: '';
   position: absolute;
@@ -9643,7 +8817,6 @@ module.exports = meta => {
   transform: scale(1);
 }
 
-/* Plakette mit der Bildanzahl an der oberen rechten Ecke des Stapels. */
 .DynamicBackgrounds-stackBadge {
   position: absolute;
   top: -6px;
@@ -9671,8 +8844,6 @@ module.exports = meta => {
   color: var(--dbm-on-accent);
 }
 
-/* Position, Drehung, Tiefe, Deckkraft und Bewegung je Karte kommen als
-   Inline-Style aus dem JSX, weil sie pro Karte berechnet werden. */
 .DynamicBackgrounds-stackCard {
   position: absolute;
   left: 50%;
@@ -9687,8 +8858,6 @@ module.exports = meta => {
   backface-visibility: hidden;
   transform-style: preserve-3d;
 }
-/* Die Karte ist ein Element mit dem Bild darin; Glanz (::after) und Now-Rahmen
-   liegen in ihr und bewegen sich dadurch mit, ohne eigene Transformationen. */
 .DynamicBackgrounds-stackImg {
   display: block;
   width: 100%;
@@ -9696,14 +8865,12 @@ module.exports = meta => {
   box-sizing: border-box;
   object-fit: cover;
   border-radius: inherit;
-  /* Deutlich sichtbar, sonst verschwimmen aehnliche Bilder zu Streifen */
   border: 1px solid rgba(255,255,255,0.13);
 }
 .DynamicBackgrounds-stackCard.is-queued {
   box-shadow: 0 4px 12px rgba(0,0,0,0.3);
 }
 
-/* Name und Anzahl unter dem Stapel, dauerhaft sichtbar. */
 .DynamicBackgrounds-categoryLabel {
   display: flex;
   align-items: baseline;
@@ -9724,35 +8891,26 @@ module.exports = meta => {
   white-space: nowrap;
 }
 
-/* ==========================================================================
-   KACHELN
-   ======================================================================== */
-
 .DynamicBackgrounds-imageWrapper {
-  display: inline-flex;
+  position: relative;
+  display: flex;
   align-items: center;
   justify-content: center;
-  position: relative;
-  border-radius: var(--dbm-radius-md);
-  background-color: #0000;
-  flex: 0 0 calc(50% - 0.25rem);
   aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: var(--dbm-radius-md);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
   outline: 2px solid transparent;
   outline-offset: 0;
-  overflow: hidden;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-  /* Die Neigung (transform) gibt es nur beim Hover; translate ist eine eigene
-     Eigenschaft und hebt die Kachel, ohne die Neigung zu stoeren. */
-  transition: outline-color 400ms cubic-bezier(0.4, 0, 0.2, 1),
-              box-shadow 300ms ease,
-              translate 360ms var(--dbm-ease-spring),
-              transform 620ms var(--dbm-ease-spring);
   cursor: grab;
+  transform: perspective(700px) rotateX(0deg) rotateY(0deg);
+  transition: outline-color 400ms, box-shadow 300ms, translate 360ms var(--dbm-ease-spring), transform 620ms var(--dbm-ease-spring);
 }
+
 .DynamicBackgrounds-imageWrapper:active {
   cursor: grabbing;
 }
-/* Feine helle Innenkante, ueber dem Bild */
+
 .DynamicBackgrounds-imageWrapper::before {
   content: '';
   position: absolute;
@@ -9764,39 +8922,160 @@ module.exports = meta => {
 }
 
 .DynamicBackgrounds-image {
-  display: block;
   width: 100%;
-  height: 110px;
+  height: 100%;
   object-fit: cover;
-  min-height: 100%;
-  min-width: 100%;
-}
-.DynamicBackgrounds-image.late {
-  animation: fade-in 250ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-/* Infos am unteren Rand: nur bei Hover und Fokus, als Pillen ueber einem
-   weichen Verlauf. Oben liegen Herz, Marke und Loeschen, es gibt also keine
-   Ueberlagerung. */
+.DynamicBackgrounds-image.late {
+  animation: DynamicBackgrounds-imageFadeIn 250ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@keyframes DynamicBackgrounds-imageFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.DynamicBackgrounds-imageWrapper:hover {
+  translate: 0 -3px;
+  transform: perspective(700px) rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
+  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.55);
+  transition: outline-color 400ms, box-shadow 300ms, translate 360ms var(--dbm-ease-spring), transform 140ms var(--dbm-ease-out);
+}
+
+.DynamicBackgrounds-imageWrapper.selected {
+  outline-color: var(--dbm-accent);
+  outline-offset: 2px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3), 0 0 14px 1px color-mix(in srgb, var(--dbm-accent) 35%, transparent);
+}
+
+.DynamicBackgrounds-imageWrapper.selected:hover {
+  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.55), 0 0 14px 1px color-mix(in srgb, var(--dbm-accent) 35%, transparent);
+}
+
+.DynamicBackgrounds-imageWrapper:focus-visible {
+  outline-color: #fff;
+  outline-offset: 2px;
+}
+
+.DynamicBackgrounds-imageWrapper.dragging {
+  opacity: 0.5;
+  scale: 0.95;
+}
+
+.DynamicBackgrounds-imageWrapper.drag-over {
+  outline-color: var(--green-430, #43b581);
+  scale: 1.02;
+}
+
+.DynamicBackgrounds-imageWrapper .DynamicBackgrounds-favoriteButton,
+.DynamicBackgrounds-imageWrapper .DynamicBackgrounds-deleteButton {
+  position: absolute;
+  top: 8px;
+  z-index: 3;
+  display: flex;
+  padding: 4px;
+  border: none;
+  border-radius: var(--dbm-radius-full);
+  color: #fff;
+  cursor: pointer;
+  opacity: 0;
+  transition: background-color var(--dbm-dur-fast), color var(--dbm-dur-fast), opacity var(--dbm-dur) var(--dbm-ease-out), scale var(--dbm-dur) var(--dbm-ease-spring);
+}
+
+.DynamicBackgrounds-imageWrapper .DynamicBackgrounds-favoriteButton {
+  left: 8px;
+  background-color: rgba(8, 9, 18, 0.62);
+}
+
+.DynamicBackgrounds-imageWrapper .DynamicBackgrounds-deleteButton {
+  right: 8px;
+  background-color: var(--dbm-danger);
+}
+
+.DynamicBackgrounds-imageWrapper:hover .DynamicBackgrounds-favoriteButton,
+.DynamicBackgrounds-imageWrapper:hover .DynamicBackgrounds-deleteButton,
+.DynamicBackgrounds-imageWrapper:focus-within .DynamicBackgrounds-favoriteButton,
+.DynamicBackgrounds-imageWrapper:focus-within .DynamicBackgrounds-deleteButton,
+.DynamicBackgrounds-imageWrapper .DynamicBackgrounds-favoriteButton:focus-visible,
+.DynamicBackgrounds-imageWrapper .DynamicBackgrounds-deleteButton:focus-visible {
+  opacity: 1;
+}
+
+.DynamicBackgrounds-imageWrapper .DynamicBackgrounds-favoriteButton.active {
+  opacity: 1;
+  background-color: rgba(8, 9, 18, 0.78);
+  color: var(--dbm-accent);
+}
+
+.DynamicBackgrounds-imageWrapper .DynamicBackgrounds-favoriteButton.active svg {
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--dbm-accent) 70%, transparent));
+}
+
+.DynamicBackgrounds-imageWrapper .DynamicBackgrounds-favoriteButton:hover,
+.DynamicBackgrounds-imageWrapper .DynamicBackgrounds-favoriteButton:focus-visible {
+  scale: 1.12;
+  background-color: rgba(8, 9, 18, 0.88);
+  color: var(--dbm-accent);
+}
+
+.DynamicBackgrounds-imageWrapper .DynamicBackgrounds-deleteButton:hover,
+.DynamicBackgrounds-imageWrapper .DynamicBackgrounds-deleteButton:focus-visible {
+  scale: 1.12;
+  background-color: color-mix(in srgb, var(--dbm-danger) 82%, #000);
+}
+
+.DynamicBackgrounds-imageWrapper .DynamicBackgrounds-favoriteButton:focus-visible,
+.DynamicBackgrounds-imageWrapper .DynamicBackgrounds-deleteButton:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
+}
+
+.DynamicBackgrounds-imageWrapper.confirming .DynamicBackgrounds-favoriteButton,
+.DynamicBackgrounds-imageWrapper.confirming .DynamicBackgrounds-deleteButton {
+  visibility: hidden;
+}
+
+.DynamicBackgrounds-nowBadge {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  translate: -50% 0;
+  z-index: 3;
+  padding: 2px 9px;
+  border-radius: var(--dbm-radius-full);
+  background-color: var(--dbm-accent);
+  color: var(--dbm-on-accent);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 16px;
+  pointer-events: none;
+}
+
 .DynamicBackgrounds-imageData {
   position: absolute;
-  inset: auto 0 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
   z-index: 1;
   display: flex;
   align-items: flex-end;
   gap: 4px;
   padding: 24px 8px 8px;
-  background: linear-gradient(transparent, rgba(6, 7, 14, 0.72));
+  background: linear-gradient(to bottom, rgba(6, 7, 14, 0), rgba(6, 7, 14, 0.72));
   opacity: 0;
   transform: translateY(5px);
   pointer-events: none;
-  transition: opacity var(--dbm-dur-fast) ease, transform var(--dbm-dur-fast) var(--dbm-ease-out);
+  transition: opacity var(--dbm-dur-fast), transform var(--dbm-dur-fast) var(--dbm-ease-out);
 }
-.DynamicBackgrounds-imageWrapper:is(:hover, :focus-visible, :focus-within) .DynamicBackgrounds-imageData {
+
+.DynamicBackgrounds-imageWrapper:hover .DynamicBackgrounds-imageData,
+.DynamicBackgrounds-imageWrapper:focus-within .DynamicBackgrounds-imageData {
   opacity: 1;
-  transform: none;
+  transform: translateY(0);
 }
-.DynamicBackgrounds-imageData > span {
+
+.DynamicBackgrounds-imageData span {
   padding: 1px 8px;
   border-radius: var(--dbm-radius-full);
   background: color-mix(in srgb, var(--dbm-surface) 90%, transparent);
@@ -9808,8 +9087,6 @@ module.exports = meta => {
   font-variant-numeric: tabular-nums;
 }
 
-/* Laden: dunkler Platzhalter mit einem einzigen Schimmer je Ladevorgang.
-   Danach bleibt er ruhig; ein endloses Schimmern waere Dauerbewegung. */
 .DynamicBackgrounds-imageSkeleton {
   position: absolute;
   inset: 0;
@@ -9828,7 +9105,6 @@ module.exports = meta => {
   to { transform: translateX(100%); }
 }
 
-/* Bildfehler: gestaltete Kachel statt rohem Text */
 .DynamicBackgrounds-imageError {
   position: absolute;
   inset: 0;
@@ -9844,47 +9120,6 @@ module.exports = meta => {
 }
 .DynamicBackgrounds-imageError svg { opacity: 0.7; }
 
-.DynamicBackgrounds-favoriteButton,
-.DynamicBackgrounds-deleteButton {
-  display: flex;
-  position: absolute;
-  z-index: 3;
-  top: 8px;
-  border: 0;
-  padding: 4px;
-  border-radius: var(--dbm-radius-full);
-  color: #fff;
-  opacity: 0;
-  cursor: pointer;
-  transition: background-color 150ms ease, opacity 250ms cubic-bezier(0.4, 0, 0.2, 1), color 150ms ease, transform var(--dbm-dur) var(--dbm-ease-spring);
-}
-.DynamicBackgrounds-favoriteButton {
-  left: 8px;
-  background-color: rgba(8, 9, 18, 0.62);
-}
-.DynamicBackgrounds-deleteButton {
-  right: 8px;
-  background-color: #c62828;
-}
-/* Marke fuer das Bild, das gerade als Hintergrund laeuft */
-.DynamicBackgrounds-nowBadge {
-  position: absolute;
-  z-index: 3;
-  top: 8px;
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 2px 9px;
-  border-radius: var(--dbm-radius-full);
-  background: var(--dbm-accent);
-  color: var(--dbm-on-accent);
-  font-size: 11px;
-  font-weight: 800;
-  line-height: 16px;
-  letter-spacing: 0.02em;
-  pointer-events: none;
-}
-
-/* Rueckfrage an der Kachel selbst */
 .DynamicBackgrounds-confirm {
   position: absolute;
   inset: 0;
@@ -9940,10 +9175,6 @@ module.exports = meta => {
   to { opacity: 1; }
 }
 
-/* ==========================================================================
-   ZUSTAENDE
-   ======================================================================== */
-
 .DynamicBackgrounds-categoryStack:hover {
   transform: translateY(-3px);
 }
@@ -9952,16 +9183,11 @@ module.exports = meta => {
   color: var(--dbm-text);
 }
 
-/* Beim Ueberfahren leuchten alle Karten des Stapels, auch die verdeckten. */
 .DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackCard {
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45),
               0 0 16px 0 color-mix(in srgb, var(--dbm-accent) 30%, transparent);
 }
 
-/* Die Kategorie, aus der das aktuell laufende Bild stammt: Rahmen in der
-   Akzentfarbe und die Marke "Now" auf der Karte dieses Bildes, wie bei der
-   Kachel in der Kategorie. Der Rahmen ist Kind der Karte und liegt ueber ihrer
-   ganzen Flaeche; er blendet ein, wenn das Bild zum laufenden wird. */
 .DynamicBackgrounds-stackNow {
   position: absolute;
   inset: 0;
@@ -9978,15 +9204,6 @@ module.exports = meta => {
   from { opacity: 0; transform: scale(1.05); }
 }
 
-/* HOVER-EFFEKTE DER STAPEL
-   Jedes Ueberfahren blaettert einen Stapel um ein Bild weiter (rotateStack). Der
-   Effekt (data-hover am Stapel, stapelBewegung im Skript) bestimmt nur die Reise
-   der obersten Karte nach hinten, die Keyframes DynamicBackgrounds-cardToBack-<effekt>
-   weiter unten, und das Nachruecken der uebrigen, das inline als transition an den
-   Karten steht. Nach der Bewegung liegen alle Karten in ihren Slot-Positionen.
-   Im Ruhezustand laeuft nichts. */
-
-/* Jelly: Zusaetzlich zur Reise der Karte wackelt der ganze Stapel einmal. */
 .DynamicBackgrounds-categoryStack[data-hover="jelly"]:is(:hover, .is-fresh) > .DynamicBackgrounds-stackFan {
   animation: DynamicBackgrounds-jelly 780ms var(--dbm-ease-out);
 }
@@ -9998,7 +9215,6 @@ module.exports = meta => {
   72%      { scale: 0.99 1.01; }
 }
 
-/* Ein einziges Bild: nichts zu blaettern, die Karte reagiert nur kurz. */
 @keyframes DynamicBackgrounds-cardBump {
   0%, 100% { scale: 1; rotate: 0deg; }
   35%      { scale: 1.05; rotate: -1.6deg; }
@@ -10014,87 +9230,11 @@ module.exports = meta => {
   }
 }
 
-/* Make stacks keyboard-focusable and show label on focus */
 .DynamicBackgrounds-categoryStack:focus {
   outline: 2px solid var(--focus-primary, rgba(0,170,255,0.9));
   outline-offset: 2px;
 }
 
-/* Hover: federnd anheben, kraeftigerer Schatten, Neigung zur Maus (Variablen
-   setzt das Skript). Die kurze Uebergangsdauer fuer transform laesst die
-   Neigung der Maus folgen; beim Verlassen federt sie zurueck. */
-.DynamicBackgrounds-imageWrapper:hover {
-  translate: 0 -3px;
-  transform: perspective(700px) rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
-  transition: outline-color 400ms cubic-bezier(0.4, 0, 0.2, 1),
-              box-shadow 300ms ease,
-              translate 360ms var(--dbm-ease-spring),
-              transform 140ms var(--dbm-ease-out);
-  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.55);
-}
-.DynamicBackgrounds-imageWrapper.dragging {
-  opacity: 0.5;
-  transform: scale(0.95);
-}
-.DynamicBackgrounds-imageWrapper.drag-over {
-  outline-color: var(--green-430, #43b581);
-  transform: scale(1.02);
-}
-/* Das aktive Bild: Ring in der Akzentfarbe. Statisch, ohne Daueranimation. */
-.DynamicBackgrounds-imageWrapper.selected {
-  outline-color: var(--dbm-accent);
-  outline-offset: 2px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3), 0 0 14px 1px color-mix(in srgb, var(--dbm-accent) 35%, transparent);
-}
-.DynamicBackgrounds-imageWrapper.selected:hover {
-  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.55), 0 0 14px 1px color-mix(in srgb, var(--dbm-accent) 35%, transparent);
-}
-.DynamicBackgrounds-imageWrapper:focus-visible {
-  outline-color: #fff;
-  outline-offset: 2px;
-}
-
-/* Knoepfe: bei Hover und bei Tastaturfokus auf der Kachel oder einem ihrer Knoepfe */
-.DynamicBackgrounds-imageWrapper:is(:hover, :focus-within) > .DynamicBackgrounds-favoriteButton,
-.DynamicBackgrounds-imageWrapper:is(:hover, :focus-within) > .DynamicBackgrounds-deleteButton,
-.DynamicBackgrounds-favoriteButton:focus-visible,
-.DynamicBackgrounds-deleteButton:focus-visible {
-  opacity: 1;
-}
-.DynamicBackgrounds-imageWrapper.confirming > .DynamicBackgrounds-favoriteButton,
-.DynamicBackgrounds-imageWrapper.confirming > .DynamicBackgrounds-deleteButton {
-  visibility: hidden;
-}
-.DynamicBackgrounds-favoriteButton:is(:hover, :focus-visible),
-.DynamicBackgrounds-deleteButton:is(:hover, :focus-visible) {
-  transform: scale(1.12);
-}
-.DynamicBackgrounds-favoriteButton:focus-visible,
-.DynamicBackgrounds-deleteButton:focus-visible {
-  outline: 2px solid #fff;
-  outline-offset: 1px;
-}
-.DynamicBackgrounds-deleteButton:is(:hover, :focus-visible) {
-  background-color: #d15353;
-}
-.DynamicBackgrounds-favoriteButton.active {
-  opacity: 1;
-  color: var(--dbm-accent);
-  background-color: rgba(8, 9, 18, 0.78);
-}
-.DynamicBackgrounds-favoriteButton:is(:hover, :focus-visible) {
-  background-color: rgba(8, 9, 18, 0.88);
-  color: var(--dbm-accent);
-}
-.DynamicBackgrounds-favoriteButton.active svg {
-  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--dbm-accent) 70%, transparent));
-}
-
-/* Holo-Glanz: weicher Lichtfleck an der Mausposition plus schwacher
-   diagonaler Regenbogenschimmer, beide als Verlaeufe. Das Overlay existiert
-   nur beim Hover (content: none sonst), im Ruhezustand gibt es keine Ebene.
-   Ohne mix-blend-mode: geringe Deckkraft reicht. Beim Stapel ist es das
-   ::after der obersten und der wandernden Karte und bewegt sich mit ihr. */
 .DynamicBackgrounds-imageWrapper:hover::after,
 .DynamicBackgrounds-trophyCard[data-tier]:hover::after,
 .DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackCard:is(.is-top, .is-travel)::after {
@@ -10119,12 +9259,6 @@ module.exports = meta => {
   .DynamicBackgrounds-imageWrapper:hover { translate: none; }
 }
 
-/* BELOHNUNGEN DER ERFOLGE im Manager: Kachelrahmen, Glanz und Farbschema.
-   Alles haengt an data-Attributen der Manager-Wurzel (frame, shine, scheme). Sie stehen nur, wenn das Extra frei und
-   gewaehlt ist; ohne Attribut greift keine dieser Regeln. Kein :has(), kein Filter und keine Dauer-Animation auf den Kacheln. */
-
-/* Rahmen: ein Ring auf dem ::before der Kachel (dort lag die helle Innenkante), per Maske auf 2px begrenzt.
-   Ohne mask-composite wuerde das Pseudoelement das Bild verdecken, deshalb nur mit dessen Unterstuetzung. */
 @supports (mask-composite: exclude) {
   .DynamicBackgrounds-popoutWrap[data-frame] .DynamicBackgrounds-imageWrapper::before {
     padding: 2px;
@@ -10136,13 +9270,9 @@ module.exports = meta => {
   .DynamicBackgrounds-popoutWrap[data-frame="golden"] .DynamicBackgrounds-imageWrapper::before {
     background: linear-gradient(135deg, #fff1b3 0%, #ffd166 22%, #a8741a 48%, #ffd166 74%, #fff1b3 100%);
   }
-  /* Der Regenbogen steht still und laeuft nur auf der Kachel unter der Maus und auf dem aktiven Bild: eine laufende
-     Flaeche auf jeder Kachel waere bei grossen Sammlungen eine Dauerlast. Erste und letzte Farbe sind gleich, der
-     Verlauf wandert um genau eine Bildbreite, die Schleife ist nahtlos. */
   .DynamicBackgrounds-popoutWrap[data-frame="rainbow"] .DynamicBackgrounds-imageWrapper::before {
     background: linear-gradient(90deg, #ff5e7e, #ffd166, #5eead4, #7c8cff, #ff5e7e) 0 0 / 200% 100% repeat-x;
   }
-  /* Feste Neonfarben statt der Bildfarbe: Bei dunklen Bildern war der Ring in der Akzentfarbe kaum zu sehen. */
   .DynamicBackgrounds-popoutWrap[data-frame="neon"] .DynamicBackgrounds-imageWrapper::before {
     background: linear-gradient(135deg, #3cf4ff, #b46bff 50%, #ff3fd2);
   }
@@ -10158,8 +9288,6 @@ module.exports = meta => {
   from { background-position: 0 0; }
   to { background-position: 200% 0; }
 }
-/* Das Leuchten liegt auf der Kachel selbst, weil die Maske des Rings es abschneiden wuerde. Beide Zustaende haben
-   gleich viele Schatten, damit der Uebergang interpolierbar bleibt. */
 .DynamicBackgrounds-popoutWrap[data-frame="neon"] .DynamicBackgrounds-imageWrapper {
   box-shadow: -3px -3px 12px 0 rgba(60, 244, 255, 0.55), 3px 3px 12px 0 rgba(255, 63, 210, 0.55), 0 4px 12px rgba(0, 0, 0, 0.3);
 }
@@ -10167,16 +9295,11 @@ module.exports = meta => {
   box-shadow: -4px -4px 20px 1px rgba(60, 244, 255, 0.75), 4px 4px 20px 1px rgba(255, 63, 210, 0.75), 0 14px 28px rgba(0, 0, 0, 0.55);
 }
 
-/* Rahmen um den ganzen Stapel: Die Ringe (je Karte ein leeres Gegenstueck unter allen Karten, siehe JSX) tragen versetzte
-   Schatten ohne Weichzeichnung, je Richtung in einer Farbe. Zusammen folgen sie dem Umriss aller sichtbaren Karten, auch
-   der gedrehten, und zwischen den Karten bleibt nichts zu sehen, weil die Karten die Ringe verdecken. Ein Filter auf den
-   Stapeln sah gleich aus, kostete aber im Leerlauf und beim Ueberfahren mehr als die Haelfte der GPU-Zeit. */
+/* Ringe mit Schatten statt Filter: Der Filter kostete über die Hälfte der GPU-Zeit. */
 .DynamicBackgrounds-popoutWrap[data-frame] .DynamicBackgrounds-stackRing {
   display: block;
   box-shadow: var(--ring-umriss), 0 10px 26px rgba(0, 0, 0, 0.45), var(--ring-glow, 0 0 0 0 transparent);
 }
-/* Die Ringe liegen unter allen Karten. Ein eigener Schatten der Karten wuerde den 2px-Umriss zudecken, deshalb tragen bei
-   gewaehltem Rahmen die Ringe auch den Tiefenschatten und das Leuchten beim Ueberfahren, und die Karten verlieren ihren. */
 .DynamicBackgrounds-popoutWrap[data-frame] .DynamicBackgrounds-stackCard,
 .DynamicBackgrounds-popoutWrap[data-frame] .DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackCard {
   box-shadow: none;
@@ -10194,7 +9317,6 @@ module.exports = meta => {
   --ring-umriss: -2px -2px 0 #3cf4ff, 2px 2px 0 #ff3fd2, -3px -3px 8px rgba(60, 244, 255, 0.5), 3px 3px 8px rgba(255, 63, 210, 0.5);
 }
 
-/* Glanz: Varianten des Holo-Glanzes, ebenfalls nur beim Ueberfahren und mit derselben Position (--holo-x, --holo-y). */
 .DynamicBackgrounds-popoutWrap[data-shine="glitter"] .DynamicBackgrounds-imageWrapper:hover::after,
 .DynamicBackgrounds-popoutWrap[data-shine="glitter"] .DynamicBackgrounds-categoryStack:hover .DynamicBackgrounds-stackCard:is(.is-top, .is-travel)::after {
   background:
@@ -10226,8 +9348,6 @@ module.exports = meta => {
   background-position: 0 0, var(--holo-x, 50%) var(--holo-y, 50%);
 }
 
-/* Farbschema: ueberschreibt nur die Farben des Managers, an dessen Wurzel. --db-accent-* wird hier lokal gesetzt, damit
-   auch das, was die Akzentfarbe des Bildes direkt liest, im Schema bleibt; Discord und das Theme sehen davon nichts. */
 .DynamicBackgrounds-popoutWrap[data-scheme="midnight"] {
   --dbm-surface: hsl(224 52% 6%);
   --dbm-surface-raised: hsl(224 42% 10%);
@@ -10263,12 +9383,6 @@ module.exports = meta => {
 }
 
 
-/* ==========================================================================
-   OVERLAYS
-   ======================================================================== */
-
-/* Hinzufuegen-Kachel am Ende des Rasters. Gestrichelter Rand und Plus; beim
-   Ueberfahren wechseln beide auf die Akzentfarbe und die Kachel hebt sich. */
 .DynamicBackgrounds-gridWrapper > .DynamicBackgrounds-addTile {
   display: block;
   position: relative;
@@ -10302,9 +9416,6 @@ module.exports = meta => {
   border-color: var(--dbm-accent);
   background: color-mix(in srgb, var(--dbm-accent) 8%, transparent);
 }
-/* In der Uebersicht hat die Kachel die Groesse eines Stapels: ein leerer
-   Umriss in Kartengroesse und dahinter zwei schwache Umrisse, die einen
-   Stapel andeuten. */
 .DynamicBackgrounds-addTile .DynamicBackgrounds-addFace.stack,
 .DynamicBackgrounds-categoryStack.is-empty .DynamicBackgrounds-addFace.stack {
   position: absolute;
@@ -10334,9 +9445,6 @@ module.exports = meta => {
   border-color: color-mix(in srgb, var(--dbm-accent) 55%, transparent);
 }
 .DynamicBackgrounds-addTile .DynamicBackgrounds-categoryName { color: inherit; }
-/* Leere Sammlung und leere Kategorie: eine Ansicht ueber die ganze
-   Rasterbreite. Die drei Umrisse haben die Form der Stapelkarten; im Ruhezustand
-   steht alles still, beim Ueberfahren faechern sie sich auf. */
 .DynamicBackgrounds-gridWrapper > .DynamicBackgrounds-empty {
   grid-column: 1 / -1;
   display: flex;
@@ -10400,8 +9508,6 @@ module.exports = meta => {
   outline-offset: 2px;
 }
 
-/* Abdeckung beim Ziehen von Dateien ueber den Manager. Sie liegt im Fluss
-   unsichtbar, faengt aber nur Ereignisse, solange sie an ist. */
 .DynamicBackgrounds-popoutInner .DynamicBackgrounds-content { position: relative; }
 .DynamicBackgrounds-dropOverlay {
   position: absolute;
@@ -10486,8 +9592,6 @@ module.exports = meta => {
   .DynamicBackgrounds-dropOverlay.on .DynamicBackgrounds-dropPlus { animation: none; }
 }
 
-/* Export: Ansicht ueber dem ganzen Manager, in der Grundflaeche des Managers.
-   Der Akzent steht nur auf dem Hauptknopf und dem Fortschrittsbalken. */
 .DynamicBackgrounds-exportOverlay {
   position: absolute;
   inset: 0;
@@ -10542,8 +9646,6 @@ module.exports = meta => {
   background: var(--dbm-accent);
   color: var(--dbm-on-accent);
 }
-/* Fortschritt: die Fuellung wird per transform gestreckt, das laeuft auf der
-   Grafikkarte und gleitet zwischen den Schritten. */
 .DynamicBackgrounds-exportNote {
   margin: 8px 0 0;
   color: var(--dbm-text-muted);
@@ -10608,147 +9710,52 @@ module.exports = meta => {
   width: 100%;
 }
 
-/* ==========================================================================
-   EINSTELLUNGEN (BetterDiscords Einstellungsseite und die Ansicht im Manager)
-   ======================================================================== */
+.DynamicBackgrounds-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
 
-.DynamicBackgrounds-ResetButton {
-  flex: 0 0 auto;
-  width: 20px;
-  height: 20px;
-  margin-left: 4px;
+.DynamicBackgrounds-settings-lock {
+  min-width: 0;
+  margin: 0;
   padding: 0;
-  display: inline-flex;
+  border: 0;
+}
+
+.DynamicBackgrounds-settings-lock:disabled {
+  opacity: 0.5;
+}
+
+.DynamicBackgrounds-settings-interval {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  font-size: 13px;
-  line-height: 1;
+  gap: 6px;
+}
+
+.DynamicBackgrounds-settings-interval .DynamicBackgrounds-numField {
+  width: 9ch;
+}
+
+.DynamicBackgrounds-settings-danger {
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--status-danger, #da373c);
+  color: #fff;
+  font: inherit;
   cursor: pointer;
-  border: none;
-  border-radius: var(--dbm-radius-full);
-  background: transparent;
-  color: var(--dbm-text-muted);
-  transition: color 120ms ease, background-color 120ms ease;
 }
-.DynamicBackgrounds-ResetButton:hover {
-  color: var(--dbm-accent);
-  background: color-mix(in srgb, var(--dbm-accent) 14%, transparent);
-}
-.DynamicBackgrounds-ResetButton:disabled {
-  opacity: 0.4;
+
+.DynamicBackgrounds-settings-danger:disabled {
+  opacity: 0.5;
   cursor: default;
 }
-.DynamicBackgrounds-NumberInput::-webkit-scrollbar {
-  display: none;
-}
-.DynamicBackgrounds-FormSwitch {
-  display: grid;
-  grid-template-columns: 1fr auto auto auto;
-  align-items: center;
-  gap: 4px 16px;
-  margin-bottom: 20px;
-  & label {
-    display: contents;
-    cursor: pointer;
-  }
-  &:has([disabled]) {
-    opacity: 0.5;
-    pointer-events: none;
-  }
-}
-.DynamicBackgrounds-FormNumberInput {
-  display: grid;
-  grid-template-columns: 1fr 100px auto;
-  align-items: center;
-  gap: 4px;
-  margin-bottom: 20px;
-  &:has([disabled]) {
-    opacity: 0.5;
-  }
-}
-.DynamicBackgrounds-FormSelect {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  gap: 4px 16px;
-  margin-bottom: 20px;
-  &:has([disabled]) {
-    opacity: 0.5;
-    pointer-events: none;
-  }
-}
-.DynamicBackgrounds-Select {
-  padding: 8px 12px;
-  border-radius: var(--dbm-radius-md);
-  background-color: var(--dbm-surface-raised);
-  color: var(--dbm-text);
-  border: none;
-  cursor: pointer;
-  font-size: 14px;
-  min-width: 150px;
-  appearance: none;
-  -webkit-appearance: none;
-  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
-  background-position: calc(100% - 18px) calc(1em + 2px), calc(100% - 13px) calc(1em + 2px);
-  background-size: 5px 5px, 5px 5px;
-  background-repeat: no-repeat;
-}
-.DynamicBackgrounds-Select:hover {
-  background-color: var(--dbm-surface-hover);
-}
-.DynamicBackgrounds-Select:focus-visible {
-  outline: 2px solid var(--dbm-accent);
-}
-.DynamicBackgrounds-Select option {
-  background-color: var(--dbm-surface-raised) !important;
-  color: var(--dbm-text) !important;
-}
-.DynamicBackgrounds-NumberInput {
-  white-space: nowrap;
-  padding-block: 0.25rem;
-  text-align: right;
+
+.DynamicBackgrounds-settings-problem {
+  color: var(--text-danger, #f23f43);
 }
 
-/* Ersatz fuer Discords Eingabefeld und Regler, falls dessen Modul fehlt. Die
-   Selektoren sind mit dem Elementnamen verstaerkt, damit sie gegen
-   .DynamicBackgrounds-NumberInput und Discords Klassen gewinnen. */
-input.DynamicBackgrounds-fallbackInput {
-  background: var(--dbm-surface);
-  color: var(--dbm-text);
-  border: 1px solid var(--dbm-line);
-  border-radius: var(--dbm-radius-md);
-  padding: 2px 8px;
-  box-sizing: border-box;
-}
-input.DynamicBackgrounds-fallbackInput:focus-visible {
-  outline: 2px solid var(--dbm-accent);
-  outline-offset: -1px;
-}
-input.DynamicBackgrounds-fallbackInput.compact {
-  width: 4rem;
-  text-align: right;
-  font-size: 14px;
-}
-input.DynamicBackgrounds-fallbackSlider {
-  width: 100%;
-  accent-color: var(--dbm-accent);
-}
-
-/* Aktive Schalter in der Einstellungsseite in der Akzentfarbe. */
-.DynamicBackgrounds-settings .bd-switch.bd-switch-checked .bd-switch-body {
-  background-color: var(--dbm-accent);
-}
-.DynamicBackgrounds-settings .bd-switch.bd-switch-checked .bd-switch-handle {
-  fill: var(--dbm-on-accent);
-}
-
-.DynamicBackgrounds-FormNote { color: var(--dbm-text-muted); }
-.DynamicBackgrounds-settingsSeparator { margin-bottom: 1rem; }
-.DynamicBackgrounds-settingsFooter { display: flex; justify-content: flex-end; }
-
-/* Kategorie-Filter der Diashow */
-.DynamicBackgrounds-filterGroup { margin-bottom: 0.75rem; }
-.DynamicBackgrounds-filterLabel { margin-bottom: 6px; }
 .DynamicBackgrounds-filterChips {
   display: flex;
   flex-wrap: wrap;
@@ -10766,6 +9773,7 @@ input.DynamicBackgrounds-fallbackSlider {
   cursor: pointer;
   transition: background-color var(--dbm-dur-fast) ease, color var(--dbm-dur-fast) ease, border-color var(--dbm-dur-fast) ease;
 }
+a.DynamicBackgrounds-filterChip { text-decoration: none; }
 .DynamicBackgrounds-filterChip:hover {
   background: var(--dbm-surface-hover);
   color: var(--dbm-text);
@@ -10784,8 +9792,6 @@ input.DynamicBackgrounds-fallbackSlider {
   cursor: default;
 }
 
-/* Trophaeenseite: Karten je Bereich in einem Raster. Der Rahmen kommt von der Stufe
-   (data-tier, nur auf erreichten Karten), der Glanz von der Regel der Bildkacheln. */
 .DynamicBackgrounds-trophySummary {
   display: flex;
   flex-wrap: wrap;
@@ -10866,7 +9872,6 @@ input.DynamicBackgrounds-fallbackSlider {
 }
 .DynamicBackgrounds-trophyCard:is(:hover, :focus-within) { z-index: 3; }
 
-/* Kopf der Trophaeenseite, Reiter, Filter und Suche. Die Reiter brechen um, damit das Feld nie breiter wird als der Manager. */
 .DynamicBackgrounds-trophyHeader {
   display: flex;
   flex-direction: column;
@@ -10943,8 +9948,6 @@ input.DynamicBackgrounds-fallbackSlider {
   outline-offset: 2px;
 }
 
-/* Geschenk-Symbol an Karten mit Belohnung. Der Text steht im data-tip und erscheint nur beim Ueberfahren oder mit Tastaturfokus;
-   feste Hintergrundfarbe, weil das Theme die Variablen durchsichtig macht. */
 .DynamicBackgrounds-trophyGift {
   position: relative;
   display: inline-flex;
@@ -10981,7 +9984,6 @@ input.DynamicBackgrounds-fallbackSlider {
 }
 .DynamicBackgrounds-trophyGift:is(:hover, :focus-visible)::after { visibility: visible; }
 
-/* Rewards-Liste */
 .DynamicBackgrounds-rewardGrid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
@@ -11026,7 +10028,6 @@ input.DynamicBackgrounds-fallbackSlider {
 }
 .DynamicBackgrounds-miniIcon { flex: none; }
 
-/* Gesperrte Extras in den Auswahlen der Einstellungen */
 .DynamicBackgrounds-filterChip.locked {
   display: inline-flex;
   flex-direction: column;
@@ -11051,8 +10052,6 @@ input.DynamicBackgrounds-fallbackSlider {
   align-content: flex-start;
 }
 
-/* Einstellungsansicht im Manager: Bereiche als dunkle Karten, Regler und Kacheln
-   in der Akzentfarbe. Wie der Rest des Managers steht sie im Ruhezustand still. */
 .DynamicBackgrounds-settingsView {
   display: flex;
   flex-direction: column;
@@ -11148,7 +10147,6 @@ input.DynamicBackgrounds-fallbackSlider {
 .DynamicBackgrounds-rowNote { color: var(--dbm-text-muted); font-size: 12px; line-height: 1.35; }
 .DynamicBackgrounds-rowValue { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .DynamicBackgrounds-rowUnit { flex: 0 0 22px; width: 22px; color: var(--dbm-text-muted); font-size: 12px; }
-/* Zuruecksetzen eines einzelnen Werts, in der vierten Spalte jeder Reglerzeile */
 .DynamicBackgrounds-valueReset {
   display: inline-flex;
   align-items: center;
@@ -11168,7 +10166,6 @@ input.DynamicBackgrounds-fallbackSlider {
 .DynamicBackgrounds-valueReset:disabled { opacity: 0.3; cursor: default; }
 .DynamicBackgrounds-valueReset:focus-visible { outline: 2px solid var(--dbm-accent); outline-offset: 2px; }
 
-/* Zeile einer Taste: Anzeige/Aufnahme, Leeren, Zuruecksetzen */
 .DynamicBackgrounds-keyControls { display: flex; align-items: center; gap: 8px; flex: none; }
 .DynamicBackgrounds-keyBtn,
 .DynamicBackgrounds-keyClear {
@@ -11193,7 +10190,6 @@ input.DynamicBackgrounds-fallbackSlider {
 .DynamicBackgrounds-keyBtn:focus-visible,
 .DynamicBackgrounds-keyClear:focus-visible { outline: 2px solid var(--dbm-accent); outline-offset: 2px; }
 
-/* Schalter: Spur und Knopf, bei "an" in der Akzentfarbe. */
 .DynamicBackgrounds-switch {
   position: relative;
   flex: none;
@@ -11222,7 +10218,6 @@ input.DynamicBackgrounds-fallbackSlider {
 }
 .DynamicBackgrounds-switch.on .DynamicBackgrounds-switchKnob { transform: translateX(18px); }
 
-/* Regler: gefuellte Spur bis zum Wert (--fill setzt die Komponente), runder Knopf. */
 input.DynamicBackgrounds-range {
   -webkit-appearance: none;
   appearance: none;
@@ -11273,8 +10268,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   outline-offset: 2px;
 }
 
-/* Effektkacheln mit kleiner Vorschau. Die Vorschau steht still und bewegt sich
-   nur bei Maus, Tastaturfokus und kurz nach der Wahl (Klasse is-fresh). */
 .DynamicBackgrounds-fxGrid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
@@ -11312,7 +10305,6 @@ input.DynamicBackgrounds-numField:focus-visible {
 }
 .DynamicBackgrounds-fxTile[data-kind="hover"] .DynamicBackgrounds-fxStage { height: 96px; }
 .DynamicBackgrounds-fxLabel { padding: 0 4px; font-size: 12.5px; font-weight: 700; }
-/* Gesperrte oder noch nicht gebaute Extras: ohne Vorschau, ausgegraut, nicht waehlbar */
 .DynamicBackgrounds-fxTile.locked { opacity: 0.55; cursor: default; color: var(--dbm-text); }
 .DynamicBackgrounds-fxTile.locked:hover { transform: none; background: var(--dbm-surface); }
 .DynamicBackgrounds-fxLocked {
@@ -11338,9 +10330,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   color: var(--dbm-on-accent);
 }
 
-/* Vorschau von Uebergang und Dauereffekt: zwei kleine "Bilder". Die Animation
-   steht angehalten auf einem Zwischenbild (negative Verzoegerung) und laeuft
-   nur, solange die Kachel aktiv ist. alternate spielt sie vor und zurueck. */
 .DynamicBackgrounds-pv { position: absolute; inset: 0; display: block; }
 .DynamicBackgrounds-pv.a {
   background: radial-gradient(circle at 72% 30%, rgba(255, 255, 255, 0.9) 0 6%, transparent 7%), linear-gradient(135deg, #3b2a7a, #12123a 72%);
@@ -11361,7 +10350,6 @@ input.DynamicBackgrounds-numField:focus-visible {
 .DynamicBackgrounds-fxTile:is(:hover, :focus-visible, .is-fresh) .DynamicBackgrounds-pv {
   animation-play-state: running !important;
 }
-/* Ueberlagerungen der Dauereffekte Koernung und Scanlines */
 .DynamicBackgrounds-fxTile[data-fx="grain"] .DynamicBackgrounds-pv.over {
   background-image: radial-gradient(rgba(255, 255, 255, 0.8) 0.7px, transparent 0.8px), radial-gradient(rgba(0, 0, 0, 0.7) 0.7px, transparent 0.8px);
   background-size: 4px 4px, 5px 5px;
@@ -11385,9 +10373,7 @@ input.DynamicBackgrounds-numField:focus-visible {
 @keyframes DynamicBackgrounds-pv-iris     { 0%, 8% { opacity: 0; clip-path: circle(0% at 50% 50%); } 70%, 100% { opacity: 1; clip-path: circle(80% at 50% 50%); } }
 @keyframes DynamicBackgrounds-pv-heart    { 0%, 8% { opacity: 1; clip-path: ${herz.zu}; } 70%, 100% { opacity: 1; clip-path: ${herz.voll}; } }
 @keyframes DynamicBackgrounds-pv-smoke    { 0%, 8% { mask-position: 0 0; } 70%, 100% { mask-position: 0 100%; } }
-/* Herz: die Kachel gibt die Endgroesse vor. Rauch: Das alte Bild (a) liegt oben und loest sich auf, das neue (b) steht darunter. */
 .DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="heart"] .DynamicBackgrounds-fxStage { --bm-herz-r: ${herzVorschau}px; }
-/* Das Ruhebild zeigt das Herz; mit der gemeinsamen Verzoegerung waere es schon ueber die Kachel hinausgewachsen. */
 .DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="heart"] .DynamicBackgrounds-pv.b { animation-delay: -320ms; }
 .DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="smoke"] .DynamicBackgrounds-pv.b { opacity: 1; animation: none; }
 .DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="smoke"] .DynamicBackgrounds-pv.a {
@@ -11397,7 +10383,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   mask-repeat: no-repeat;
   animation: DynamicBackgrounds-pv-smoke 1400ms ease-in-out -560ms infinite alternate both paused;
 }
-/* Pixel: wie Rauch, nur springt die Maske in Schritten durch die Bildfolge; die Kachel hat grobe Bloecke (2px je Texel). */
 .DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="pixel"] .DynamicBackgrounds-pv.b { opacity: 1; animation: none; }
 .DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="pixel"] .DynamicBackgrounds-pv.a {
   z-index: 1;
@@ -11408,7 +10393,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   animation: DynamicBackgrounds-pv-pixel 1400ms steps(${PIXEL_BILDER - 1}, end) -560ms infinite alternate both paused;
 }
 @keyframes DynamicBackgrounds-pv-pixel { 0%, 8% { mask-position: 50% 0; } 70%, 100% { mask-position: 50% -${PIXEL_H * (PIXEL_BILDER - 1) * 2}px; } }
-/* Ink: Das neue Bild (b) liegt oben und steht in drei wachsenden Flecken. */
 .DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="ink"] .DynamicBackgrounds-pv.b {
   opacity: 1;
   z-index: 1;
@@ -11419,7 +10403,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   mask-position: calc(26px - var(--bm-ink1) / 2) calc(20px - var(--bm-ink1) / 2), calc(78px - var(--bm-ink2) / 2) calc(54px - var(--bm-ink2) / 2), calc(52px - var(--bm-ink3) / 2) calc(40px - var(--bm-ink3) / 2);
 }
 @keyframes DynamicBackgrounds-pv-ink { 0%, 8% { --bm-ink1: 0px; --bm-ink2: 0px; --bm-ink3: 0px; } 70%, 100% { --bm-ink1: 440px; --bm-ink2: 440px; --bm-ink3: 440px; } }
-/* Shatter: Das neue Bild (b) steht unten, das alte (a) liegt darueber in sechs Stuecken, die sich drehen und fallen (spans der Kachel, Umriss und Weg stehen am Stueck). */
 .DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="shatter"] .DynamicBackgrounds-pv.b { opacity: 1; animation: none; }
 .DynamicBackgrounds-fxTile[data-kind="transition"][data-fx="shatter"] .DynamicBackgrounds-pv.a {
   z-index: 1;
@@ -11427,7 +10410,6 @@ input.DynamicBackgrounds-numField:focus-visible {
 }
 @keyframes DynamicBackgrounds-pv-shatter { 0%, 8% { opacity: 1; transform: none; } 70%, 100% { opacity: 0; transform: translate(var(--tx), var(--ty)) rotate(var(--tr)); } }
 
-/* Vorschau der Atmosphaere: dunkles Bild (a) und eine Ueberlagerung (over) aus denselben Texturen. */
 .DynamicBackgrounds-fxTile[data-kind="atmosphere"] .DynamicBackgrounds-pv.over { background-repeat: no-repeat; animation: var(--pvo, none) 2600ms ease-in-out -900ms infinite alternate both paused; }
 .DynamicBackgrounds-fxTile[data-fx="smoke"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-smoke; background-image: var(--bm-tex-rauchBild); background-size: 100% 100%; }
 .DynamicBackgrounds-fxTile[data-fx="glitter"][data-kind="atmosphere"] .DynamicBackgrounds-pv.over { --pvo: DynamicBackgrounds-pva-glitter; background-image: var(--bm-tex-glitzerC), var(--bm-tex-glitzerB); background-size: 320% auto, 320% auto; background-position: 30% 40%, 70% 60%; animation-duration: 1500ms; }
@@ -11460,9 +10442,6 @@ input.DynamicBackgrounds-numField:focus-visible {
 @keyframes DynamicBackgrounds-pva-grain    { 0% { background-position: 0 0, 1px 2px; } 100% { background-position: 9px 6px, 4px 8px; } }
 @keyframes DynamicBackgrounds-pva-scanlines { 0% { background-position-y: 0; } 100% { background-position-y: 6px; } }
 
-/* Vorschau der Hover-Effekte: derselbe Aufbau wie ein Stapel in der Uebersicht, damit
-   die Regeln der Effekte dieselben sind. Der Stapel fuellt die ganze Kachel, die Karten
-   laufen ueber denselben Plan und dieselben Keyframes und sind verkleinert. */
 .DynamicBackgrounds-fxStack {
   position: absolute;
   inset: 0;
@@ -11474,7 +10453,6 @@ input.DynamicBackgrounds-numField:focus-visible {
 .DynamicBackgrounds-fxStack:hover { transform: none; }
 .DynamicBackgrounds-fxStack .DynamicBackgrounds-stackFan { zoom: 0.46; margin-top: 12px; }
 .DynamicBackgrounds-fxCard {
-  /* Lage, Tiefe und Bewegung stehen inline (stapelKartenStil), wie am echten Stapel */
   background: #2a2c3a;
 }
 .DynamicBackgrounds-fxCard.c0 { background: linear-gradient(135deg, var(--dbm-accent), var(--dbm-accent-2)); }
@@ -11505,51 +10483,26 @@ input.DynamicBackgrounds-numField:focus-visible {
   input.DynamicBackgrounds-range::-webkit-slider-thumb { transition: none; }
 }
 
-/* ==========================================================================
-   BEWEGUNG
-   ======================================================================== */
-
-@keyframes fade-in {
-  0% { opacity: 0; }
-  100% { opacity: 1; }
+/* z-index als eigene Animation: In den Keyframes der Reise liefe auch transform im Hauptthread und
+   stockte. */
+@keyframes DynamicBackgrounds-cardFront {
+  from, to { z-index: 400; }
 }
-
-/* Die Karte, die von vorn nach hinten wandert.
-   Eine normale transition kann nur GERADLINIG zwischen zwei Punkten
-   interpolieren - damit gibt es kein Anheben und kein Herumfuehren. Deshalb
-   hier echte Keyframes mit Zwischenstationen. Die Start- und Zielkoordinaten
-   kommen per CSS-Variable aus dem JSX, weil sie von der Stapelgroesse
-   abhaengen.
-
-     0%   vorn oben, volle Deckkraft
-     34%  angehoben, noch vorne  -> "Karte aus dem Faecher nehmen"
-     66%  hinten angekommen, etwas zu tief; 82% leicht darueber (Nachfedern)
-     100% unten eingereiht, blendet aus
-
-   Ausgeblendet wird erst ab 82%, damit der Weg wirklich sichtbar ist. */
+@keyframes DynamicBackgrounds-cardBehind {
+  from, to { z-index: 1; }
+}
 @keyframes DynamicBackgrounds-cardToBack-shuffle {
   0% {
     transform: translate3d(calc(-50% + var(--bm-x-from)), var(--bm-y-from), 0) rotate(0deg) scale(1);
     opacity: 1;
-    z-index: 400;
     animation-timing-function: cubic-bezier(0.16, 0.9, 0.3, 1);
   }
   34% {
-    /* Angehoben und noch VORN. Der z-index bleibt bis hierher oben: faellt er
-       schon bei 0%, liegt die Karte sofort hinter allen anderen, das zweite
-       Bild springt frei und es sieht aus, als wuerde die Karte aus der Mitte
-       hochgezogen. */
     transform: translate3d(calc(-50% + var(--bm-x-from) + 16px), calc(var(--bm-y-from) - 74px), 0) rotate(6deg) scale(1.07);
     opacity: 1;
-    z-index: 400;
     animation-timing-function: cubic-bezier(0.55, 0, 0.35, 1);
   }
-  36% {
-    /* Erst jetzt hinter den Stapel; die Karte schwebt hier schon ueber den anderen. */
-    z-index: 1;
-  }
   66% {
-    /* Hinten angekommen, ein Stueck zu tief: das Nachfedern beginnt */
     transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to) + 9px), 0) rotate(calc(var(--bm-rot-to, 0deg) - 1.5deg)) scale(0.96);
     opacity: 1;
     animation-timing-function: ease-out;
@@ -11561,29 +10514,20 @@ input.DynamicBackgrounds-numField:focus-visible {
   }
   100% {
     transform: translate3d(calc(-50% + var(--bm-x-to)), var(--bm-y-to), 0) rotate(var(--bm-rot-to, 0deg)) scale(1);
-    /* 0 wenn die Karte aus dem Fenster faellt, 1 wenn sie sichtbar unten
-       wieder einreiht (Kategorien mit hoechstens 5 Bildern). */
     opacity: var(--bm-op-end, 0);
-    z-index: 1;
   }
 }
 
-/* Swing out (720 ms): Die oberste Karte schwingt seitlich hinaus und dreht dabei auf, wird bei 32 Prozent hinter den Stapel genommen und schwenkt gegen die Drehung von unten zurueck. */
 @keyframes DynamicBackgrounds-cardToBack-fan {
   0% {
     transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from)), 0) rotate(0deg) scale(1);
     opacity: 1;
-    z-index: 400;
     animation-timing-function: cubic-bezier(0.2, 0.8, 0.3, 1);
   }
   30% {
     transform: translate3d(calc(-50% + var(--bm-x-from) + 84px), calc(var(--bm-y-from) + -14px), 0) rotate(24deg) scale(1.03);
     opacity: 1;
-    z-index: 400;
     animation-timing-function: ease-in-out;
-  }
-  32% {
-    z-index: 1;
   }
   70% {
     transform: translate3d(calc(-50% + var(--bm-x-to) + 34px), calc(var(--bm-y-to) + 6px), 0) rotate(calc(var(--bm-rot-to, 0deg) + 12deg)) scale(0.97);
@@ -11597,26 +10541,19 @@ input.DynamicBackgrounds-numField:focus-visible {
   100% {
     transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to)), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(1);
     opacity: var(--bm-op-end, 0);
-    z-index: 1;
   }
 }
 
-/* Slide (600 ms): Die Karte gleitet ohne Drehung nach rechts unten vom Stapel, gibt den Blick auf die dahinter frei und schiebt sich flach unter den Stapel. */
 @keyframes DynamicBackgrounds-cardToBack-peek {
   0% {
     transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from)), 0) rotate(0deg) scale(1);
     opacity: 1;
-    z-index: 400;
     animation-timing-function: cubic-bezier(0.3, 0, 0.3, 1);
   }
   40% {
     transform: translate3d(calc(-50% + var(--bm-x-from) + 66px), calc(var(--bm-y-from) + 44px), 0) rotate(3deg) scale(1);
     opacity: 1;
-    z-index: 400;
     animation-timing-function: ease-in-out;
-  }
-  42% {
-    z-index: 1;
   }
   75% {
     transform: translate3d(calc(-50% + var(--bm-x-to) + -6px), calc(var(--bm-y-to)), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(0.98);
@@ -11630,32 +10567,24 @@ input.DynamicBackgrounds-numField:focus-visible {
   100% {
     transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to)), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(1);
     opacity: var(--bm-op-end, 0);
-    z-index: 1;
   }
 }
 
-/* Spotlight (900 ms): Die Karte steigt senkrecht auf und waechst, haelt einen Moment im Licht (30 bis 36 Prozent), sinkt dann schrumpfend hinter den Stapel. */
 @keyframes DynamicBackgrounds-cardToBack-spotlight {
   0% {
     transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from)), 0) rotate(0deg) scale(1);
     opacity: 1;
-    z-index: 400;
     animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
   }
   30% {
     transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from) + -84px), 0) rotate(0deg) scale(1.18);
     opacity: 1;
-    z-index: 400;
     animation-timing-function: linear;
   }
   36% {
     transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from) + -84px), 0) rotate(0deg) scale(1.18);
     opacity: 1;
-    z-index: 400;
     animation-timing-function: cubic-bezier(0.55, 0, 0.35, 1);
-  }
-  38% {
-    z-index: 1;
   }
   70% {
     transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to) + 6px), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(0.92);
@@ -11669,26 +10598,19 @@ input.DynamicBackgrounds-numField:focus-visible {
   100% {
     transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to)), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(1);
     opacity: var(--bm-op-end, 0);
-    z-index: 1;
   }
 }
 
-/* Hop (640 ms): Ein schneller Sprung senkrecht nach oben, bei 24 Prozent hinter den Stapel, dort landet die Karte gestaucht und federt zweimal nach. */
 @keyframes DynamicBackgrounds-cardToBack-hop {
   0% {
     transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from)), 0) rotate(0deg) scale(1);
     opacity: 1;
-    z-index: 400;
     animation-timing-function: cubic-bezier(0.2, 0.8, 0.4, 1);
   }
   22% {
     transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from) + -72px), 0) rotate(-4deg) scale(1.02);
     opacity: 1;
-    z-index: 400;
     animation-timing-function: cubic-bezier(0.6, 0, 0.9, 0.5);
-  }
-  24% {
-    z-index: 1;
   }
   58% {
     transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to) + 8px), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(1.06, 0.9);
@@ -11708,32 +10630,24 @@ input.DynamicBackgrounds-numField:focus-visible {
   100% {
     transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to)), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(1);
     opacity: var(--bm-op-end, 0);
-    z-index: 1;
   }
 }
 
-/* Jelly (900 ms): Die Karte duckt sich gestaucht, schnellt gestreckt und verdreht nach oben (30 Prozent hinter den Stapel) und wackelt hinten in mehreren Schwingungen aus. */
 @keyframes DynamicBackgrounds-cardToBack-jelly {
   0% {
     transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from)), 0) rotate(0deg) scale(1);
     opacity: 1;
-    z-index: 400;
     animation-timing-function: ease-out;
   }
   10% {
     transform: translate3d(calc(-50% + var(--bm-x-from)), calc(var(--bm-y-from) + 8px), 0) rotate(0deg) scale(1.14, 0.86);
     opacity: 1;
-    z-index: 400;
     animation-timing-function: cubic-bezier(0.2, 0.8, 0.3, 1);
   }
   28% {
     transform: translate3d(calc(-50% + var(--bm-x-from) + -10px), calc(var(--bm-y-from) + -96px), 0) rotate(-8deg) scale(0.86, 1.2);
     opacity: 1;
-    z-index: 400;
     animation-timing-function: ease-in-out;
-  }
-  30% {
-    z-index: 1;
   }
   56% {
     transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to) + 14px), 0) rotate(calc(var(--bm-rot-to, 0deg) + 4deg)) scale(1.14, 0.84);
@@ -11753,138 +10667,75 @@ input.DynamicBackgrounds-numField:focus-visible {
   100% {
     transform: translate3d(calc(-50% + var(--bm-x-to)), calc(var(--bm-y-to)), 0) rotate(calc(var(--bm-rot-to, 0deg))) scale(1);
     opacity: var(--bm-op-end, 0);
-    z-index: 1;
   }
 }
 
-/* ==========================================================================
-   HINTERGRUNDEBENE DES PLUGINS (nicht Teil des Managers)
-   ======================================================================== */
-
-/* overflow: hidden beschneidet die Hintergrundebene aufs Fenster.
-
-   Die Dauereffekte vergroessern den Container per transform: scale (1.02 bis
-   1.14, siehe die bm-*-Keyframes weiter unten). Der Ueberstand ist Absicht,
-   sonst tauchen beim Schwenken die Raender auf - aber ein transformiertes
-   Element zaehlt mit seinem vergroesserten Kasten zur scrollbaren Flaeche
-   ALLER Vorfahren. Der Container liegt absolut, also wuchs die App ueber die
-   Fensterhoehe hinaus: gemessen 1626px bei 1610px Fenster.
-
-   appMount hat overflow: hidden und laesst sich trotzdem scrollen. Die Hoehe
-   pendelte im Takt der Animation, der Browser rueckte scrollTop nach, und der
-   gesamte Inhalt sprang alle paar Sekunden um 16px hoch und zurueck. Sichtbar
-   wurde es vor allem oben, weil die Kopfzeile dann ueber der Fensterkante lag.
-
-   Beschnitten wird hier statt am Container selbst: Der Container IST das
-   vergroesserte Element, sein eigener Kasten ragt also weiter heraus, egal was
-   er mit seinen Kindern macht. Optisch aendert sich nichts, der Ueberstand war
-   nie zu sehen. */
-#app-mount .${constants.baseLayer.bg} {
-  isolation: isolate;
+/* Hier beschneiden: Die skalierten Dauereffekte machen sonst die App scrollbar, und der Inhalt
+   springt. */
+#app-mount .${runtime.baseLayer.bg} {
   display: block;
+  isolation: isolate;
   overflow: hidden;
 }
-.DynamicBackgrounds-bgContainer {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  isolation: isolate;
-}
-/* Filter und Weichzeichnung haengen an data-Attributen, statt immer zu gelten.
-
-   Vorher standen sie fest in der Regel und griffen auch dann, wenn alle Werte
-   neutral waren - grayscale(0%) contrast(100%) saturate(100%) und blur(0px)
-   bewirken nichts, kosten aber trotzdem: Der Browser legt fuer jeden Filter
-   eine eigene Compositing-Ebene an und liest bei backdrop-filter zusaetzlich
-   den Hintergrund aus. Auf zwei bildschirmfuellenden Elementen ist das die
-   teuerste Dauerlast im Plugin, fuer null sichtbaren Effekt.
-
-   Die Attribute setzt setFxFlags(), sobald sich eine Einstellung aendert. */
-.DynamicBackgrounds-bgContainer::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-}
-.DynamicBackgrounds-bgContainer[data-blur]::after {
-  backdrop-filter: blur(var(--BgManager-blur, 0px));
-}
-/* PHOTO MODE. Waehrend des Modus tragen die Vorfahren der Bildebene ein
-   Attribut: "bild" die Ebene, in der der Container liegt, "kette" jeder
-   Vorfahr darueber. Alles, was in einem Kettenglied liegt und nicht selbst
-   markiert ist, wird ausgeblendet. Kein Klassenname von Discord, und neu
-   auftauchende Elemente sind miterfasst. opacity statt visibility, damit ein
-   fokussiertes Eingabefeld seinen Fokus behaelt; ohne Uebergang, damit Ein-
-   und Ausblenden gleich schnell sind. Abdunklung und Blur gehen aus (die
-   Abdunklung steht als Variable im Bild, !important schlaegt den Wert, den
-   das Plugin am Container setzt); alle anderen Regler und Effekte bleiben. */
+/* opacity statt visibility, damit ein Eingabefeld den Fokus behält. */
 [data-db-photo="kette"] > :not([data-db-photo]) {
   opacity: 0 !important;
   pointer-events: none !important;
   transition: none !important;
 }
-[data-db-photo="bild"] > .DynamicBackgrounds-bgContainer { --BgManager-dimming: 0 !important; }
+[data-db-photo="bild"] > .DynamicBackgrounds-bgContainer { --dynbg-dimming: 0 !important; }
 [data-db-photo="bild"] > .DynamicBackgrounds-bgContainer::after { backdrop-filter: none !important; }
+.DynamicBackgrounds-bgContainer {
+  --dynbg-filter: grayscale(var(--dynbg-grayscale, 0%)) contrast(var(--dynbg-contrast, 100%)) saturate(var(--dynbg-saturation, 100%));
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  isolation: isolate;
+}
+
+.DynamicBackgrounds-bgContainer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.DynamicBackgrounds-bgContainer[data-blur]::after {
+  backdrop-filter: blur(var(--dynbg-blur, 0px));
+}
+
 .DynamicBackgrounds-bg {
   position: absolute;
   inset: 0;
   opacity: 0;
-  /* Bewusst OHNE background-attachment: fixed.
-
-     fixed nimmt den Hintergrund von der Auslagerung auf die Grafikkarte aus und
-     erzwingt bei jedem Scrollvorgang ein Neuzeichnen der gesamten Flaeche - hier
-     rund zwei Millionen Pixel, bei jeder Bewegung in Kanalliste, DM-Liste oder
-     Chat. Das war die mit Abstand groesste Bremse im Plugin.
-
-     Gebraucht wird es ohnehin nicht: Das Element liegt absolut und formatfuellend,
-     es scrollt gar nicht mit. Und sobald ein Dauereffekt laeuft, macht dessen
-     transform den Container zum Bezugsrahmen, womit fixed sich ohnehin wie
-     scroll verhaelt. */
-  background: calc(50% - var(--BgManager-position-x, 0%)) calc(50% - var(--BgManager-position-y, 0%)) / cover no-repeat;
-  /* Nur der Bildwechsel (opacity, transform) laeuft ueber die eingestellte Dauer.
-     filter hat Dauer 0, damit die Bildregler sofort wirken statt ueber die
-     Uebergangsdauer (3 s liessen Grayscale und Co. so lange nachlaufen). Die
-     Position steht in background und hat keinen Uebergang, weil background-position
-     hier nicht in der Liste steht. Der Blur-Uebergang holt sich filter unten
-     ausdruecklich zurueck. */
-  transition: opacity var(--BgManager-transition-duration, 0ms) ease-out, transform var(--BgManager-transition-duration, 0ms) ease-out, filter 0s;
-  transform: scale(1) translateX(0);
-}
-/* Beim Ziehen eines Reglers auch fuer den Blur-Uebergang ohne Nachlauf: Die
-   Filterkette dort enthaelt die Regler-Werte, und eine Aenderung von ihnen
-   liefe sonst ueber die Dauer des Uebergangs. Das Attribut setzt zeigeAnpassung
-   fuer eine Viertelsekunde. */
-.DynamicBackgrounds-bgContainer[data-adjusting] .DynamicBackgrounds-bg {
-  transition-duration: 0s;
-}
-.DynamicBackgrounds-bgContainer[data-fx] .DynamicBackgrounds-bg {
-  filter: grayscale(var(--BgManager-grayscale, 0%)) contrast(var(--BgManager-contrast, 100%)) saturate(var(--BgManager-saturation, 100%));
+  transform: translate(0, 0) scale(1);
+  background-size: cover;
+  background-repeat: no-repeat;
+  background-position: calc(50% - var(--dynbg-position-x, 0%)) calc(50% - var(--dynbg-position-y, 0%));
+  transition:
+    opacity var(--dynbg-transition-duration, 0ms) ease-out,
+    transform var(--dynbg-transition-duration, 0ms) ease-out,
+    filter 0s;
 }
 
-/* mix-blend-mode zwingt beide Ebenen in eigene Layer und wird nur waehrend
-   eines Bildwechsels gebraucht - dort sorgt es dafuer, dass die Ueberblendung
-   nicht durchhaengt. Im Ruhezustand liegt ohnehin nur eine Ebene sichtbar
-   uebereinander, dann ist es reine Last. */
-.DynamicBackgrounds-bgContainer[data-fading] .DynamicBackgrounds-bg {
-  mix-blend-mode: plus-lighter;
-}
-
-/* Die inaktive Ebene wird ausser waehrend eines Wechsels gar nicht gebraucht.
-   Bei opacity: 0 zeichnet der Browser sie zwar nicht, haelt aber Ebene und
-   Filter vor. visibility nimmt sie vollstaendig aus dem Rendering. */
-.DynamicBackgrounds-bgContainer:not([data-fading]) .DynamicBackgrounds-bg:not(.active) {
-  visibility: hidden;
-}
 .DynamicBackgrounds-bg.active {
   opacity: 1;
 }
-/* ============================================================================
-   ÜBERGÄNGE  (data-transition, laufen EINMAL beim Bildwechsel)
-   ----------------------------------------------------------------------------
-   Alle nutzen --BgManager-transition-duration, respektieren also die
-   eingestellte Dauer. Sie liegen auf .DynamicBackgrounds-bg, den beiden
-   Bildebenen. Dauereffekte liegen dagegen auf dem Container - so kommen sich
-   die beiden transform-Ketten nicht in die Quere.
-   ========================================================================= */
+
+.DynamicBackgrounds-bgContainer[data-adjusting] > .DynamicBackgrounds-bg {
+  transition-duration: 0s;
+}
+
+.DynamicBackgrounds-bgContainer[data-fx] > .DynamicBackgrounds-bg {
+  filter: var(--dynbg-filter);
+}
+
+.DynamicBackgrounds-bgContainer[data-fading] > .DynamicBackgrounds-bg {
+  mix-blend-mode: plus-lighter;
+}
+
+.DynamicBackgrounds-bgContainer:not([data-fading]) > .DynamicBackgrounds-bg:not(.active) {
+  display: none;
+}
 
 .DynamicBackgrounds-bgContainer[data-transition="fade"] .DynamicBackgrounds-bg {
   transition-property: opacity;
@@ -11892,16 +10743,32 @@ input.DynamicBackgrounds-numField:focus-visible {
 
 .DynamicBackgrounds-bgContainer[data-transition="slide"] .DynamicBackgrounds-bg {
   transform: translateX(-100%);
+  transition-property: transform;
 }
 .DynamicBackgrounds-bgContainer[data-transition="slide"] .DynamicBackgrounds-bg.active {
   transform: translateX(0);
 }
+.DynamicBackgrounds-bgContainer[data-transition="slide"][data-fading] .DynamicBackgrounds-bg[data-raus] {
+  inset: 0 -1px;
+  transform: translateX(calc(100% - 2px));
+}
 
 .DynamicBackgrounds-bgContainer[data-transition="slideup"] .DynamicBackgrounds-bg {
   transform: translateY(100%);
+  transition-property: transform;
 }
 .DynamicBackgrounds-bgContainer[data-transition="slideup"] .DynamicBackgrounds-bg.active {
   transform: translateY(0);
+}
+.DynamicBackgrounds-bgContainer[data-transition="slideup"][data-fading] .DynamicBackgrounds-bg[data-raus] {
+  inset: -1px 0;
+  transform: translateY(calc(-100% + 2px));
+}
+/* Deckend und 1px überlappend: Die Ebenen grenzen aneinander, sonst schiene der Grund durch. */
+.DynamicBackgrounds-bgContainer[data-transition="slide"][data-fading] .DynamicBackgrounds-bg,
+.DynamicBackgrounds-bgContainer[data-transition="slideup"][data-fading] .DynamicBackgrounds-bg {
+  opacity: 1;
+  mix-blend-mode: normal;
 }
 
 .DynamicBackgrounds-bgContainer[data-transition="zoom"] .DynamicBackgrounds-bg {
@@ -11918,20 +10785,15 @@ input.DynamicBackgrounds-numField:focus-visible {
   transform: scale(1);
 }
 
-/* Die Filter-Kette wird komplett neu geschrieben, weil filter keine einzelnen
-   Funktionen ueberschreiben kann. Die Regler-Variablen muessen deshalb mit. */
-/* Dieser Uebergang arbeitet selbst ueber filter und holt sich deshalb die
-   eingestellte Dauer fuer filter zurueck (Grundregel: filter 0s). */
+/* filter lässt sich nicht teilweise überschreiben, deshalb müssen die Regler-Variablen mit. */
 .DynamicBackgrounds-bgContainer[data-transition="blur"] .DynamicBackgrounds-bg {
-  filter: grayscale(var(--BgManager-grayscale, 0%)) contrast(var(--BgManager-contrast, 100%)) saturate(var(--BgManager-saturation, 100%)) blur(24px);
+  filter: var(--dynbg-filter) blur(24px);
   transition-property: opacity, filter;
 }
 .DynamicBackgrounds-bgContainer[data-transition="blur"] .DynamicBackgrounds-bg.active {
-  filter: grayscale(var(--BgManager-grayscale, 0%)) contrast(var(--BgManager-contrast, 100%)) saturate(var(--BgManager-saturation, 100%)) blur(0px);
+  filter: var(--dynbg-filter) blur(0px);
 }
 
-/* Drehen plus Zoom. Ein echter Wuerfel braeuchte zwei Flaechen mit
-   preserve-3d, es gibt aber nur eine Ebene. */
 .DynamicBackgrounds-bgContainer[data-transition="spin"] .DynamicBackgrounds-bg {
   transform: rotate(-14deg) scale(1.4);
 }
@@ -11939,8 +10801,7 @@ input.DynamicBackgrounds-numField:focus-visible {
   transform: rotate(0deg) scale(1);
 }
 
-/* Oeffnet aus der Mitte. transition-property muss opacity mitfuehren, sonst
-   verschwindet das alte Bild schlagartig. */
+/* transition-property muss opacity mitführen, sonst verschwindet das alte Bild schlagartig. */
 .DynamicBackgrounds-bgContainer[data-transition="curtain"] .DynamicBackgrounds-bg {
   clip-path: inset(0 50% 0 50%);
   transition-property: opacity, clip-path;
@@ -11949,7 +10810,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   clip-path: inset(0 0 0 0);
 }
 
-/* clip-path statt Maske: exakt, und nutzt die eingestellte Dauer. */
 .DynamicBackgrounds-bgContainer[data-transition="wipe"] .DynamicBackgrounds-bg {
   clip-path: inset(0 100% 0 0);
   transition-property: opacity, clip-path;
@@ -11958,7 +10818,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   clip-path: inset(0 0 0 0);
 }
 
-/* Neu: Blende, wie bei einer Kamera. */
 .DynamicBackgrounds-bgContainer[data-transition="iris"] .DynamicBackgrounds-bg {
   clip-path: circle(0% at 50% 50%);
   transition-property: opacity, clip-path;
@@ -11967,19 +10826,9 @@ input.DynamicBackgrounds-numField:focus-visible {
   clip-path: circle(80% at 50% 50%);
 }
 
-/* HERZ und RAUCH decken das alte Bild bis zum Ende ab und zeigen es unveraendert
-   (kein mix-blend-mode, sonst addierten sich beide Bilder). Beide halten das alte Bild
-   ueber eine verzoegerte Deckkraft: Sie springt erst nach der eingestellten Dauer
-   auf 0. Der Wechsel geschieht je Bildebene durch Transitions und nicht durch
-   Keyframes, weil eine Transition ihre Dauer behaelt, wenn danach die Variable
-   zurueckspringt (Vorschau, Dauer 0). data-fading steht genau waehrend des Wechsels;
-   im Ruhezustand traegt die sichtbare Ebene keinen Beschnitt und keine Maske. */
+/* Transitions statt Keyframes, weil sie ihre Dauer behalten, wenn die Variable danach auf 0
+   zurückspringt. */
 
-/* HERZ: Das neue Bild oeffnet sich als Herz aus der Mitte. Der Beschnitt ist ein
-   Polygon aus Vielfachen von --bm-herz-r (setImage setzt es je Wechsel aus der
-   Fenstergroesse), also in jedem Format unverzerrt. Den Start aus dem geschlossenen
-   Herz setzt herzStart in setImage; nur waehrend des Wechsels (data-fading) hat die
-   neue Ebene einen Beschnitt, im Ruhezustand keine. */
 .DynamicBackgrounds-bgContainer[data-transition="heart"] .DynamicBackgrounds-bg {
   z-index: -1;
   transition: none;
@@ -11992,34 +10841,19 @@ input.DynamicBackgrounds-numField:focus-visible {
 }
 .DynamicBackgrounds-bgContainer[data-transition="heart"][data-fading] .DynamicBackgrounds-bg.active {
   clip-path: ${herz.voll};
-  transition: clip-path var(--BgManager-transition-duration, 0ms) cubic-bezier(0.35, 0.05, 0.65, 0.95);
+  transition: clip-path var(--dynbg-transition-duration, 0ms) cubic-bezier(0.35, 0.05, 0.65, 0.95);
 }
-/* Die auslaufende Ebene behaelt einen Beschnitt: Kommt ein Wechsel mitten im Wachsen, spraenge
-   das halb offene Herz sonst ohne Beschnitt voll sichtbar hervor. Es waechst stattdessen kurz
-   zu Ende. Das Ziel ist ein groesseres Herz als das der aktiven Ebene, denn bei gleichem Ziel
-   liesse der Browser die begonnene lange Transition weiterlaufen und die Ecken blieben bis zu
-   deren Ende leer. */
+/* Größeres Ziel als bei der aktiven Ebene, sonst läuft die alte lange Transition weiter. */
 .DynamicBackgrounds-bgContainer[data-transition="heart"][data-fading] .DynamicBackgrounds-bg:not(.active) {
   clip-path: ${herz.voll.split('var(--bm-herz-r, 100vmax)').join('calc(var(--bm-herz-r, 100vmax) * 1.5)')};
-  transition: clip-path min(280ms, var(--BgManager-transition-duration, 0ms)) ease-out, opacity 0s linear var(--BgManager-transition-duration, 0ms);
+  transition: clip-path min(280ms, var(--dynbg-transition-duration, 0ms)) ease-out, opacity 0s linear var(--dynbg-transition-duration, 0ms);
 }
 
-/* RAUCH: Das alte Bild liegt oben und loest sich auf. Seine Maske ist eine im Code
-   gezeichnete Rauchtextur (rauchMaske), 3,7 mal so hoch wie das Fenster: oben deckend,
-   unten durchsichtig, dazwischen eine zerfetzte Kante. Der Uebergang schiebt die Textur
-   (mask-position), die Kante wandert dadurch von unten nach oben durchs Bild; dazu
-   steigt das alte Bild ein Stueck. Fehlt die Textur noch, bleibt das Bild bis zum
-   Ende stehen und verschwindet dann. */
 .DynamicBackgrounds-bgContainer[data-transition="smoke"] .DynamicBackgrounds-bg {
   z-index: -1;
   transform: none;
   transition: none;
   mask-repeat: no-repeat;
-  /* Die Textur ist 3,7 Ebenenhoehen hoch, in jedem Format. Gemessen an der Maske: Die
-     ersten Schwaden fehlen bei 10 Prozent der Dauer, bei 90 Prozent sind nur noch
-     wenige Reste da, danach nichts mehr. Die Breite ist die der Ebene, bei hochkantem
-     Fenster 1,3 Ebenenhoehen, damit sie nicht zu stark gestreckt wird (die Textur ist
-     1:3 und darf hier etwas gestaucht sein). */
   mask-size: max(100%, 130vh) 370%;
   mask-position: 50% 0;
 }
@@ -12033,13 +10867,9 @@ input.DynamicBackgrounds-numField:focus-visible {
   mask-image: var(--bm-tex-rauchMaske);
   mask-position: 50% 100%;
   transform: translate3d(0, -3%, 0) scale(1.05);
-  transition: mask-position var(--BgManager-transition-duration, 0ms) linear, transform var(--BgManager-transition-duration, 0ms) ease-in, opacity 0s linear var(--BgManager-transition-duration, 0ms);
+  transition: mask-position var(--dynbg-transition-duration, 0ms) linear, transform var(--dynbg-transition-duration, 0ms) ease-in, opacity 0s linear var(--dynbg-transition-duration, 0ms);
 }
 
-/* PIXEL DISSOLVE: Das alte Bild liegt oben, seine Maske ist die Bildfolge pixelMaske (PIXEL_BILDER Karten
-   untereinander). mask-position springt in Schritten von Karte zu Karte, die Bloecke fallen also in
-   zufaelliger Reihenfolge weg, erst grosse, dann feine. --bm-px-t ist die Texelgroesse (setImage); die
-   Karte deckt die Ebene wie cover. Fehlt die Textur noch, bleibt das alte Bild bis zum Ende stehen. */
 .DynamicBackgrounds-bgContainer[data-transition="pixel"] .DynamicBackgrounds-bg {
   z-index: -1;
   transform: none;
@@ -12061,11 +10891,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   transition: mask-position ${tinteDauer} steps(${PIXEL_BILDER - 1}, end), opacity 0s linear ${tinteDauer};
 }
 
-/* INK: Das neue Bild liegt oben und steht nur in sechs wachsenden Flecken (tinteA bis C als Maske). Jeder
-   Fleck waechst ueber eine eingetragene Laengen-Variable (--bm-inkN) um seine Mitte (--bm-ixN, --bm-iyN in
-   Pixeln, setImage setzt sie je Wechsel); die Flecken beginnen versetzt und enden zusammen. Die Endgroesse
-   deckt auch vom Rand aus die ganze Ebene. Im Ruhezustand stehen alle Variablen am Ende und es gibt keine
-   Maske. Die Ebene, die ein neuer Wechsel mitten im Wachsen ablost, waechst kurz zu Ende. */
 @property --bm-ink1 { syntax: '<length>'; inherits: false; initial-value: 0px; }
 @property --bm-ink2 { syntax: '<length>'; inherits: false; initial-value: 0px; }
 @property --bm-ink3 { syntax: '<length>'; inherits: false; initial-value: 0px; }
@@ -12095,11 +10920,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   transition: ${tinteReihe(i => `--bm-ink${i} min(280ms, ${tinteDauer}) ease-out`)}, opacity 0s linear ${tinteDauer};
 }
 
-/* SHATTER: Die Scherben sind echte Elemente (scherben im Plugin), die nur waehrend des Wechsels entstehen.
-   Jede zeigt den ihr zugehoerigen Ausschnitt des alten Bildes, ein Kind in voller Ebenengroesse hinter dem
-   Beschnitt der Scherbe, und faellt ueber transform und opacity (laeuft auf der Grafikkarte). Das neue Bild
-   steht von Anfang an darunter; die Ebenen wechseln solange ohne Uebergang. Ohne Scherben (Dauer 0,
-   reduzierte Bewegung, Fenster verborgen) bleibt es eine Ueberblendung. */
 .DynamicBackgrounds-bgContainer[data-transition="shatter"][data-scherben] .DynamicBackgrounds-bg {
   transition: none;
   mix-blend-mode: normal;
@@ -12111,7 +10931,7 @@ input.DynamicBackgrounds-numField:focus-visible {
   pointer-events: none;
 }
 .DynamicBackgrounds-bgContainer[data-fx] .DynamicBackgrounds-scherben {
-  filter: grayscale(var(--BgManager-grayscale, 0%)) contrast(var(--BgManager-contrast, 100%)) saturate(var(--BgManager-saturation, 100%));
+  filter: var(--dynbg-filter);
 }
 .DynamicBackgrounds-scherbe {
   position: absolute;
@@ -12124,7 +10944,7 @@ input.DynamicBackgrounds-numField:focus-visible {
   position: absolute;
   display: block;
   background-image: var(--bm-sch-bild);
-  background-position: calc(50% - var(--BgManager-position-x, 0%)) calc(50% - var(--BgManager-position-y, 0%));
+  background-position: calc(50% - var(--dynbg-position-x, 0%)) calc(50% - var(--dynbg-position-y, 0%));
   background-size: cover;
   background-repeat: no-repeat;
 }
@@ -12132,10 +10952,6 @@ input.DynamicBackgrounds-numField:focus-visible {
 @keyframes DynamicBackgrounds-scherbe-weg { 0%, 40% { opacity: 1; } 100% { opacity: 0; } }
 
 
-/* POPUP DER ERFOLGE: feste Hintergrundfarbe, weil das Theme Discords Variablen durchsichtig setzt.
-   Bewegung steht nur unter data-motion; ohne das Attribut (reduzierte Bewegung) steht alles still.
-   Der Regenbogenrahmen ist ein Verlauf mit gleicher erster und letzter Farbe, der um genau eine
-   Bildbreite wandert, sodass die Schleife nahtlos ist. */
 .DynamicBackgrounds-trophyToasts {
   position: fixed;
   top: 44px;
@@ -12216,7 +11032,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
-/* Der Glanz laeuft einmal ueber die Karte; das Element gibt es nur mit Bewegung. */
 .DynamicBackgrounds-trophyToastShine {
   position: absolute;
   inset: 0;
@@ -12238,8 +11053,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   to { background-position: 0 0, 200% 0; }
 }
 
-/* Popup-Designs: data-style steht nur, wenn das Design frei und gewaehlt ist; default hat kein Attribut. Alle haben eine
-   feste Hintergrundfarbe. Die Regeln tragen data-tier mit, damit sie die Stufenregeln (Regenbogenrahmen) uebertreffen. */
 .DynamicBackgrounds-trophyToast[data-style="holo"]::after {
   content: '';
   position: absolute;
@@ -12261,7 +11074,6 @@ input.DynamicBackgrounds-numField:focus-visible {
 }
 .DynamicBackgrounds-trophyToast[data-style="neon"][data-tier][data-motion] { animation: DynamicBackgrounds-toastIn 320ms ease-out backwards; }
 .DynamicBackgrounds-trophyToast[data-style="neon"] .DynamicBackgrounds-trophyToastName { text-shadow: 0 0 8px rgba(95, 243, 255, 0.6); }
-/* Retro: kantig, Rahmen mit abgestuften Ecken wie aus Pixeln, Blockbuchstaben, stufige Bewegung. Es gibt keinen Ton. */
 .DynamicBackgrounds-trophyToast[data-style="retro"][data-tier] {
   border: 4px solid var(--tc);
   border-radius: 0;
@@ -12280,8 +11092,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   box-shadow: none;
 }
 
-/* GLUT IM BILD: eine Flaeche ueber Bild und Uebergang, im Container, damit sie mit Dauereffekt
-   und Parallax mitgeht. */
 .DynamicBackgrounds-emberCanvas {
   position: absolute;
   inset: 0;
@@ -12297,7 +11107,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   display: flex;
   flex-direction: column;
   align-items: center;
-  /* Oben statt mittig: Sonst springt das Bild, sobald sich die Regler darunter aendern. */
   justify-content: flex-start;
   padding-top: 2.5vh;
   gap: 12px;
@@ -12312,8 +11121,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   box-shadow: 0 18px 60px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(244, 245, 250, 0.12);
 }
 .DynamicBackgrounds-emberStage.waiting { cursor: crosshair; }
-/* Zoom zum Platzieren: Bild, Rauch und Marken liegen in einer Ebene, die vergroessert und verschoben
-   wird; die Marken behalten ihre Groesse. */
 .DynamicBackgrounds-emberZoom {
   position: absolute;
   inset: 0;
@@ -12474,9 +11281,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   cursor: pointer;
 }
 
-/* Laeuft der Rauch als Stroemung (bildRauch), zeigt ihn eine Flaeche ueber den Ebenen und
-   die Maske entfaellt. data-rauch="wartet": Das alte Bild steht noch oben, bis die Flaeche
-   es wirklich zeigt; "laeuft": Darunter liegt nur noch das neue. */
 .DynamicBackgrounds-smokeCanvas {
   position: absolute;
   inset: 0;
@@ -12485,10 +11289,8 @@ input.DynamicBackgrounds-numField:focus-visible {
   z-index: 0;
   pointer-events: none;
 }
-/* Filter wie bei den Ebenen, nur solange Rauch zu sehen ist. Die Abdunklung steht nicht hier,
-   sondern im Motor: Sie gilt dem Bild, der Rauch bleibt weiss. */
 .DynamicBackgrounds-bgContainer[data-rauch="laeuft"] > .DynamicBackgrounds-smokeCanvas {
-  filter: grayscale(var(--BgManager-grayscale, 0%)) contrast(var(--BgManager-contrast, 100%)) saturate(var(--BgManager-saturation, 100%));
+  filter: var(--dynbg-filter);
 }
 .DynamicBackgrounds-bgContainer:not([data-rauch="laeuft"]) > .DynamicBackgrounds-smokeCanvas {
   visibility: hidden;
@@ -12503,21 +11305,8 @@ input.DynamicBackgrounds-numField:focus-visible {
   opacity: 0;
 }
 
-/* ============================================================================
-   DAUEREFFEKTE  (data-ambient, laufen DURCHGEHEND auf dem aktuellen Bild)
-   ----------------------------------------------------------------------------
-   Bewusst auf dem Container statt auf den Bildebenen: sonst wuerde ihr
-   transform mit dem des Uebergangs kollidieren. So laesst sich jeder
-   Dauereffekt frei mit jedem Uebergang kombinieren.
-   ========================================================================= */
-
-/* TEMPO: --BgManager-ambient-factor ist ein Multiplikator auf die Dauer.
-   Er wird aus dem Regler berechnet: Faktor = 100 / Tempo.
-   Also 100% = Grunddauer, 200% = doppelt so schnell, 50% = halb so schnell.
-   calc() darf <time> mit einer Zahl multiplizieren - so wirkt ein einziger
-   Regler auf alle Dauereffekte, ohne dass jeder eigene Werte braucht. */
 .DynamicBackgrounds-bgContainer[data-ambient="kenburns"] {
-  animation: bm-kenburns calc(40s * var(--BgManager-ambient-factor, 1)) ease-in-out infinite;
+  animation: bm-kenburns calc(40s * var(--dynbg-ambient-factor, 1)) ease-in-out infinite;
 }
 @keyframes bm-kenburns {
   0%   { transform: scale(1.06) translate3d(0, 0, 0); }
@@ -12525,10 +11314,8 @@ input.DynamicBackgrounds-numField:focus-visible {
   100% { transform: scale(1.06) translate3d(0, 0, 0); }
 }
 
-/* transform statt background-position: laesst die X/Y-Regler in Ruhe und
-   ist deutlich guenstiger. */
 .DynamicBackgrounds-bgContainer[data-ambient="drift"] {
-  animation: bm-drift calc(26s * var(--BgManager-ambient-factor, 1)) ease-in-out infinite;
+  animation: bm-drift calc(26s * var(--dynbg-ambient-factor, 1)) ease-in-out infinite;
 }
 @keyframes bm-drift {
   0%   { transform: scale(1.05) translate3d(-1.2%, 0, 0); }
@@ -12537,28 +11324,22 @@ input.DynamicBackgrounds-numField:focus-visible {
 }
 
 .DynamicBackgrounds-bgContainer[data-ambient="pulse"] {
-  animation: bm-pulse calc(14s * var(--BgManager-ambient-factor, 1)) ease-in-out infinite;
+  animation: bm-pulse calc(14s * var(--dynbg-ambient-factor, 1)) ease-in-out infinite;
 }
 @keyframes bm-pulse {
   0%, 100% { transform: scale(1.02); filter: brightness(1); }
   50%      { transform: scale(1.05); filter: brightness(1.08); }
 }
 
-/* Pendeln um zwei Grad. Die Vergroesserung von 10 Prozent deckt die Ecken beim Drehen: Bei zwei Grad
-   braucht ein Seitenverhaeltnis von 2,5 zu 1 rund 8,7 Prozent, ein schmaleres weniger. */
 .DynamicBackgrounds-bgContainer[data-ambient="sway"] {
-  animation: bm-sway calc(22s * var(--BgManager-ambient-factor, 1)) ease-in-out infinite;
+  animation: bm-sway calc(22s * var(--dynbg-ambient-factor, 1)) ease-in-out infinite;
 }
 @keyframes bm-sway {
   0%, 100% { transform: rotate(-2deg) scale(1.1); }
   50%      { transform: rotate(2deg) scale(1.1); }
 }
 
-/* Langsamer Farbwandel: ein breiter Farbverlauf liegt halbtransparent ueber dem Bild und dreht sich. Das
-   ist nur ein transform auf einer eigenen Ebene. Ein animierter filter: hue-rotate auf dem ganzen Container
-   waere eine Filterstufe ueber alle Bildpunkte in jedem Bild, und mix-blend-mode muesste zusaetzlich den
-   Hintergrund auslesen; beides bringt hier keinen Vorteil, gemessen war die Last nicht verschieden, also
-   gilt die Fassung ohne beides. Der Rand von 50 Prozent haelt die Flaeche auch beim Drehen deckend. */
+/* Nur transform: hue-rotate oder mix-blend-mode bringen hier keinen Vorteil. */
 .DynamicBackgrounds-bgContainer[data-ambient="dream"]::before {
   content: '';
   position: absolute;
@@ -12567,26 +11348,18 @@ input.DynamicBackgrounds-numField:focus-visible {
   pointer-events: none;
   opacity: 0.26;
   background: linear-gradient(135deg, #ff7ab8, #9b7bff 28%, #5ad1ff 52%, #7dffc6 74%, #ffd37a);
-  animation: bm-dream calc(70s * var(--BgManager-ambient-factor, 1)) linear infinite;
+  animation: bm-dream calc(70s * var(--dynbg-ambient-factor, 1)) linear infinite;
 }
 @keyframes bm-dream {
   to { transform: rotate(360deg); }
 }
 
-/* Gelegentlicher Ruck, kein Dauerzucken. */
 .DynamicBackgrounds-bgContainer[data-ambient="glitch"] {
-  animation: bm-glitch calc(6s * var(--BgManager-ambient-factor, 1)) steps(1) infinite;
+  animation: bm-glitch calc(6s * var(--dynbg-ambient-factor, 1)) steps(1) infinite;
 }
-/* Die Keyframes fuer bm-glitch stehen NICHT hier, sondern werden von
-   updateGlitchKeyframes() erzeugt und als eigenes <style> eingehaengt.
-   Grund: Keyframe-Marken sind Prozentwerte, also Anteile der Gesamtdauer.
-   Wird der Abstand zwischen zwei Glitches kuerzer, schrumpft damit auch der
-   Ausbruch selbst - er wird also schneller statt nur haeufiger. Genau das
-   soll nicht passieren. CSS kann Prozentwerte nicht aus einer Variablen
-   rechnen, deshalb macht es JavaScript. */
+/* Die Keyframes für bm-glitch erzeugt updateGlitchKeyframes(). */
 
-/* Koernung und Scanlines liegen auf ::before. ::after ist schon vom
-   Hintergrund-Blur belegt. z-index hebt sie ueber die Bildebenen. */
+/* ::after ist schon vom Hintergrund-Blur belegt. */
 .DynamicBackgrounds-bgContainer[data-ambient="grain"]::before,
 .DynamicBackgrounds-bgContainer[data-ambient="scanlines"]::before {
   content: '';
@@ -12596,7 +11369,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   pointer-events: none;
 }
 
-/* Deckkraft bewusst hoch genug, um wahrgenommen zu werden. */
 .DynamicBackgrounds-bgContainer[data-ambient="grain"]::before {
   background-image:
     radial-gradient(rgba(255,255,255,0.55) 0.5px, transparent 0.6px),
@@ -12605,7 +11377,7 @@ input.DynamicBackgrounds-numField:focus-visible {
   background-position: 0 0, 1px 2px;
   opacity: 0.16;
   mix-blend-mode: overlay;
-  animation: bm-grain calc(0.7s * var(--BgManager-ambient-factor, 1)) steps(4) infinite;
+  animation: bm-grain calc(0.7s * var(--dynbg-ambient-factor, 1)) steps(4) infinite;
 }
 @keyframes bm-grain {
   0%   { background-position: 0 0, 1px 2px; }
@@ -12622,14 +11394,13 @@ input.DynamicBackgrounds-numField:focus-visible {
     transparent 1px 3px
   );
   opacity: 0.5;
-  animation: bm-scanroll calc(8s * var(--BgManager-ambient-factor, 1)) linear infinite;
+  animation: bm-scanroll calc(8s * var(--dynbg-ambient-factor, 1)) linear infinite;
 }
 @keyframes bm-scanroll {
   0%   { background-position-y: 0; }
   100% { background-position-y: 3px; }
 }
 
-/* Wer Bewegung nicht mag, bekommt die Dauereffekte ohne Animation. */
 @media (prefers-reduced-motion: reduce) {
   .DynamicBackgrounds-bgContainer[data-ambient] { animation: none !important; }
   .DynamicBackgrounds-bgContainer[data-ambient]::before { animation: none !important; }
@@ -12639,20 +11410,10 @@ input.DynamicBackgrounds-numField:focus-visible {
   .DynamicBackgrounds-bgContainer[data-transition="ink"][data-fading] .DynamicBackgrounds-bg { transition: none !important; }
 }
 
-/* PARALLAX: translate und scale sind eigene Eigenschaften und liegen neben dem
-   transform der Dauereffekte. Der Browser glaettet die Mausbewegung selbst (Transition
-   auf dem Compositor), das Plugin schreibt nur bei Mausbewegung. */
 .DynamicBackgrounds-bgContainer[data-parallax] {
   transition: translate 0.7s cubic-bezier(0.2, 0.8, 0.2, 1), scale 0.4s ease-out;
 }
 
-/* ============================================================================
-   ATMOSPHAERE  (eine Ebene neben dem Container, ueber dem Bild, unter Discord)
-   ----------------------------------------------------------------------------
-   Nur transform und opacity bewegen sich. Staerke (--bm-atmo-st, 0 bis 1) und Tempo
-   (--bm-atmo-f, Multiplikator auf die Dauer) setzt atmosphaere.anwenden an der
-   Wurzel. Texturen kommen als --bm-tex-<name> aus dem Plugin.
-   ========================================================================= */
 .DynamicBackgrounds-atmo {
   position: absolute;
   inset: 0;
@@ -12668,11 +11429,8 @@ input.DynamicBackgrounds-numField:focus-visible {
   background-size: 100% 100%;
 }
 
-/* RAUCH: kommt aus rauchMotor, hier steht nur die Flaeche. */
 .DynamicBackgrounds-atmo[data-atmo="smoke"] .DynamicBackgrounds-atmoCanvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 
-/* GLITZER: vier Schichten Funken, jede mit eigener Textur (Punkte, Leuchtpunkte,
-   kleine und grosse Sterne), eigenem Funkelrhythmus und eigener Schwebebewegung. */
 .DynamicBackgrounds-atmo[data-atmo="glitter"] .DynamicBackgrounds-atmoLayer { inset: -3%; }
 .DynamicBackgrounds-atmo[data-atmo="glitter"] .l1 { background-image: var(--bm-tex-glitzerA); opacity: calc(var(--bm-atmo-st, 0.6) * 0.7); animation: bm-funkeln-1 calc(3.4s * var(--bm-atmo-f, 1)) ease-in-out infinite, bm-schweben-1 calc(46s * var(--bm-atmo-f, 1)) ease-in-out infinite alternate; }
 .DynamicBackgrounds-atmo[data-atmo="glitter"] .l2 { background-image: var(--bm-tex-glitzerB); opacity: calc(var(--bm-atmo-st, 0.6) * 0.7); animation: bm-funkeln-2 calc(4.7s * var(--bm-atmo-f, 1)) ease-in-out -1.9s infinite, bm-schweben-2 calc(38s * var(--bm-atmo-f, 1)) ease-in-out infinite alternate; }
@@ -12684,11 +11442,6 @@ input.DynamicBackgrounds-numField:focus-visible {
 @keyframes bm-schweben-1 { from { transform: translate3d(-0.8%, 1%, 0); } to { transform: translate3d(0.8%, -1.2%, 0); } }
 @keyframes bm-schweben-2 { from { transform: translate3d(1%, -0.6%, 0) scale(1); } to { transform: translate3d(-1%, 0.8%, 0) scale(1.02); } }
 
-/* SCHNEE: drei Tiefen. Jede Ebene ist 1,6 Fensterhoehen hoch und traegt dieselbe
-   Textur wiederholt (0,6 Fensterhoehen je Kachel); sie faellt genau eine Kachel und
-   beginnt dann nahtlos von vorn. 37,5 Prozent der Ebene sind eine Kachel. Das seitliche
-   Pendeln kehrt am Ende der Schleife zu null zurueck. Fern ist klein und langsam, nah
-   gross und schnell. */
 .DynamicBackgrounds-atmo[data-atmo="snow"] .DynamicBackgrounds-atmoLayer { left: 0; top: -60%; width: 100%; height: 160%; background-repeat: repeat-y; background-size: 100% 37.5%; }
 .DynamicBackgrounds-atmo[data-atmo="snow"] .l1 { background-image: var(--bm-tex-schneeFern); opacity: calc(var(--bm-atmo-st, 0.6) * 0.85); animation: bm-schnee-1 calc(52s * var(--bm-atmo-f, 1)) linear infinite; }
 .DynamicBackgrounds-atmo[data-atmo="snow"] .l2 { background-image: var(--bm-tex-schneeMitte); opacity: calc(var(--bm-atmo-st, 0.6) * 0.9); animation: bm-schnee-2 calc(30s * var(--bm-atmo-f, 1)) linear infinite; }
@@ -12697,9 +11450,6 @@ input.DynamicBackgrounds-numField:focus-visible {
 @keyframes bm-schnee-2 { 0% { transform: translate3d(0, 0, 0); } 25% { transform: translate3d(1.2%, 9.375%, 0); } 50% { transform: translate3d(0, 18.75%, 0); } 75% { transform: translate3d(-1.2%, 28.125%, 0); } 100% { transform: translate3d(0, 37.5%, 0); } }
 @keyframes bm-schnee-3 { 0% { transform: translate3d(0, 0, 0); } 25% { transform: translate3d(2.2%, 9.375%, 0); } 50% { transform: translate3d(0, 18.75%, 0); } 75% { transform: translate3d(-2.2%, 28.125%, 0); } 100% { transform: translate3d(0, 37.5%, 0); } }
 
-/* KIRSCHBLUETEN: jedes Blatt ist ein eigenes Element mit einem Blatt-Sprite, das
-   faellt, pendelt, sich dreht und kippt (transform). Die Werte je Blatt stehen als
-   Variablen am Element (bluetenPlan). Ohne Bewegung liegt jedes Blatt an seinem Platz. */
 .DynamicBackgrounds-atmo[data-atmo="blossoms"] .DynamicBackgrounds-petal {
   position: absolute;
   left: var(--x);
@@ -12720,16 +11470,12 @@ input.DynamicBackgrounds-numField:focus-visible {
   100% { transform: translate3d(0, 115vh, 0) rotate(var(--rot)) rotateY(var(--flip)); }
 }
 
-/* Die folgenden vier bestehen aus Einzelteilen (.DynamicBackgrounds-mote), deren Lage und Takt als Variablen am
-   Element stehen (atmoElemente). Bewegt werden nur transform, translate und opacity. */
 .DynamicBackgrounds-atmo .DynamicBackgrounds-mote {
   position: absolute;
   background-repeat: no-repeat;
   background-size: 100% 100%;
 }
 
-/* LEUCHTKAEFER: jeder schwebt auf einer eigenen langsamen Bahn und leuchtet in unregelmaessigem Rhythmus
-   auf; dazwischen ist er fast dunkel. */
 .DynamicBackgrounds-atmo[data-atmo="fireflies"] .DynamicBackgrounds-mote {
   left: var(--x);
   top: var(--y0);
@@ -12753,8 +11499,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   66%      { opacity: calc(var(--bm-atmo-st, 0.6) * var(--o) * 0.08); }
 }
 
-/* HERZEN: Das Aufsteigen (translate, mit Ein- und Ausblenden) und das Wiegen (transform) laufen getrennt und
-   verschieden lang, dadurch wirkt die Bahn nie wie eine Schleife. */
 .DynamicBackgrounds-atmo[data-atmo="hearts"] .DynamicBackgrounds-mote {
   left: var(--x);
   top: 0;
@@ -12775,8 +11519,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   to   { transform: translateX(var(--sw)) rotate(var(--rot)); }
 }
 
-/* STERNSCHNUPPEN: Jede liegt unsichtbar am Startpunkt und fliegt in den ersten Prozent ihres langen Ablaufs
-   entlang ihrer eigenen Achse (der Streifen ist gedreht, translateX folgt ihm). Den Rest der Zeit ist Ruhe. */
 .DynamicBackgrounds-atmo[data-atmo="shootingstars"] .DynamicBackgrounds-mote {
   left: var(--x);
   top: var(--y0);
@@ -12796,9 +11538,6 @@ input.DynamicBackgrounds-numField:focus-visible {
   100% { opacity: 0; transform: translateX(var(--len)); }
 }
 
-/* REGEN AUF GLAS: Zwei feste Tropfenschichten (klein und mittel) und einige Laeufer. Ein Laeufer sitzt erst als
-   Tropfen auf der Scheibe, ruckt dann in mehreren Etappen ein Stueck hinab und zieht eine Spur, die danach
-   verblasst. Tropfen und Spur teilen Dauer und Haltepunkte, deshalb bleibt die Spur am Tropfen. */
 .DynamicBackgrounds-atmo[data-atmo="rain"] .DynamicBackgrounds-atmoLayer { inset: 0; }
 .DynamicBackgrounds-atmo[data-atmo="rain"] .l1 { background-image: var(--bm-tex-regenA); opacity: min(1, calc(var(--bm-atmo-st, 0.6) * 1.5)); }
 .DynamicBackgrounds-atmo[data-atmo="rain"] .l2 { background-image: var(--bm-tex-regenB); opacity: min(1, calc(var(--bm-atmo-st, 0.6) * 1.5)); }
@@ -12866,126 +11605,136 @@ input.DynamicBackgrounds-numField:focus-visible {
 `);
   }
 
-  /**
-   * Adds a suffix to a number
-   * @param {number} num The number to append a suffix to
-   * @returns {string}
-   */
   function formatNumber(num) {
-    const units = [
-      { value: 1099511627776, symbol: " TiB" },
-      { value: 1073741824, symbol: " GiB" },
-      { value: 1048576, symbol: " MiB" },
-      { value: 1024, symbol: " KiB" },
-      { value: 1, symbol: " B" },
-    ];
-    for (const unit of units) {
-      if (num >= unit.value) {
-        return (num / unit.value).toFixed(1).replace(/\.0$/, '') + unit.symbol;
+    if (!Number.isFinite(num) || num <= 0) return '0 B';
+    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    let value = num;
+    let index = 0;
+    while (index < units.length - 1 && Math.round(value * 10) / 10 >= 1024) {
+      value /= 1024;
+      index++;
+    }
+    return `${Math.round(value * 10) / 10} ${units[index]}`;
+  }
+
+  const IMAGE_HEAD_BYTES = 8192;
+
+  const matches = (bytes, offset, signature) =>
+    bytes.length >= offset + signature.length &&
+    [...signature].every((char, i) => bytes[offset + i] === char.charCodeAt(0));
+
+  // Steuerbytes nach WHATWG MIME Sniffing; in Text kommen sie nicht vor.
+  const isBinaryByte = (byte) =>
+    byte <= 0x08 || byte === 0x0b || (byte >= 0x0e && byte <= 0x1a) || (byte >= 0x1c && byte <= 0x1f);
+
+  const hasBinaryByte = (bytes, start, end) => bytes.subarray(start, end).some(isBinaryByte);
+
+  const readUint32 = (bytes, offset, littleEndian) =>
+    new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(offset, littleEndian);
+
+  const DIB_HEADER_SIZES = [12, 16, 40, 52, 56, 64, 108, 124];
+
+  // Manche Programme belegen die reservierten Felder, dann belegt die Länge des zweiten Kopfes das Format.
+  const isBmp = (bytes) => bytes.length >= 14 && matches(bytes, 0, 'BM')
+    && (readUint32(bytes, 6, true) === 0 || (bytes.length >= 18 && DIB_HEADER_SIZES.includes(readUint32(bytes, 14, true))));
+
+  const isAvif = (bytes) => {
+    if (bytes.length < 16 || !matches(bytes, 4, 'ftyp')) return false;
+    let size = readUint32(bytes, 0, false);
+    let start = 8;
+    if (size === 1) {
+      size = readUint32(bytes, 8, false) * 2 ** 32 + readUint32(bytes, 12, false);
+      start = 16;
+    } else if (size === 0) {
+      size = bytes.length;
+    }
+    if (size > IMAGE_HEAD_BYTES) return false;
+    const end = Math.min(size, bytes.length);
+    // Auf die Hauptmarke folgt die Versionsnummer, erst danach die kompatiblen Marken.
+    for (let offset = start; offset + 4 <= end; offset += offset === start ? 8 : 4) {
+      if (matches(bytes, offset, 'avif') || matches(bytes, offset, 'avis')) return true;
+    }
+    return false;
+  };
+
+  const decodeText = (bytes) => {
+    const littleEndian = bytes[0] === 0xff && bytes[1] === 0xfe;
+    const bigEndian = bytes[0] === 0xfe && bytes[1] === 0xff;
+    if (!littleEndian && !bigEndian) return new TextDecoder('utf-8').decode(bytes);
+    const units = bytes.slice(0, bytes.length - (bytes.length % 2));
+    if (bigEndian) {
+      for (let i = 0; i < units.length; i += 2) [units[i], units[i + 1]] = [units[i + 1], units[i]];
+    }
+    return new TextDecoder('utf-16le').decode(units);
+  };
+
+  const skipPast = (text, from, end) => {
+    const at = text.indexOf(end, from);
+    return at < 0 ? -1 : at + end.length;
+  };
+
+  // Ende eines DOCTYPE samt interner Teilmenge; '>' und ']' in Anführung oder Kommentar zählen nicht.
+  const skipDoctype = (text, from) => {
+    let depth = 0;
+    let i = from;
+    while (i >= 0 && i < text.length) {
+      const char = text[i];
+      if (char === '"' || char === "'") i = skipPast(text, i + 1, char);
+      else if (text.startsWith('<!--', i)) i = skipPast(text, i + 4, '-->');
+      else if (text.startsWith('<?', i)) i = skipPast(text, i + 2, '?>');
+      else if (char === '>' && depth === 0) return i + 1;
+      else {
+        if (char === '[') depth++;
+        else if (char === ']') depth--;
+        i++;
       }
     }
-    return num.toString();
-  }
+    return -1;
+  };
 
-  class ErrorBoundary extends React.Component {
-    constructor(props) {
-      super(props);
-      this.state = { hasError: false };
+  const isSvg = (bytes) => {
+    const text = decodeText(bytes);
+    const space = /\s*/y;
+    const doctype = /<!DOCTYPE\s+(?:svg:)?svg(?=[\s[>])/y;
+    let i = 0;
+    while (i >= 0) {
+      space.lastIndex = i;
+      space.exec(text);
+      i = space.lastIndex;
+      doctype.lastIndex = i;
+      if (text.startsWith('<!--', i)) i = skipPast(text, i + 4, '-->');
+      else if (text.startsWith('<?', i)) i = skipPast(text, i + 2, '?>');
+      else if (doctype.test(text)) i = skipDoctype(text, doctype.lastIndex);
+      else return /^<(?:svg:)?svg[\s/>]/.test(text.slice(i, i + 9));
     }
+    return false;
+  };
 
-    static getDerivedStateFromError(error) {
-      return { hasError: true };
+  const detectImageType = (input) => {
+    const bytes = input.subarray(0, IMAGE_HEAD_BYTES);
+    if (matches(bytes, 0, '\x89PNG\r\n\x1a\n')) return 'image/png';
+    if (matches(bytes, 0, '\xff\xd8\xff')) return 'image/jpeg';
+    if ((matches(bytes, 0, 'GIF87a') || matches(bytes, 0, 'GIF89a')) && bytes.length >= 13 && hasBinaryByte(bytes, 6, 13)) {
+      return 'image/gif';
     }
-
-    componentDidCatch(error, info) {
-      console.error(error, info);
+    if (matches(bytes, 0, 'RIFF') && matches(bytes, 8, 'WEBPVP') && hasBinaryByte(bytes, 4, 8)) return 'image/webp';
+    if (bytes.length >= 6 && matches(bytes, 0, '\0\0\x01\0') && (bytes[4] || bytes[5])) {
+      return 'image/x-icon';
     }
-
-    render() {
-      return this.state.hasError ? jsx('div', { style: { color: '#f03' } }, 'Component Error') : this.props.children;
-    }
-  }
-
-  /**
-   * Returns the first element that is a ancestor of node that matches selectors.
-   * @param {HTMLElement} node The HTMLelement to start the search from.
-   * @template {keyof HTMLElementTagNameMap} K
-   * @param {K} query A string containing one or more CSS selectors to match against.
-   * @returns {HTMLElementTagNameMap[K] | null} The first parent node that matches the specified group of selectors, or null if no matches are found.
-   */
-  function reverseQuerySelector(node, query) {
-    while (node !== null && node !== document) {
-      if (node.matches(query)) return node;
-      node = node.parentElement;
-    }
-    return null;
-  }
-
-  /** Force rerenders a given element, or the first found element that matches the given selector.
-   * @param {HTMLElement | string} element An HTMLElement or Selector
-   */
-  function forceRerenderElement(element) {
-    // taken and refactored from Zerthox - https://github.com/Zerthox/BetterDiscord-Plugins/blob/8ae5b44c2fc29753336cc67f31b6b99ead5608d5/packages/dium/src/utils/react.ts#L189-L208
-    const queryFiber = (fiber, callback) => {
-      let count = 50, parent = fiber;
-
-      do {
-        if (callback(parent)) {
-          return parent;
-        }
-        parent = parent.return;
-      } while (parent && --count);
-
-      return null;
-    };
-
-    const forceFullRerender = fiber => new Promise(resolve => {
-      const owner = queryFiber(fiber, node => node?.stateNode instanceof React.Component);
-      if (owner) {
-        owner.stateNode.forceUpdate(() => resolve(true));
-      } else {
-        resolve(false);
-      }
-    });
-    const node = element instanceof HTMLElement ? element : document.querySelector(element);
-    node ? forceFullRerender(BdApi.ReactUtils.getInternalInstance(node)) : console.warn('%c[DynamicBackgrounds] %cCould not rerender element', "color:#DBDCA6;font-weight:bold", "");
-  }
-
-  /** Returns the mime type of the image @param {Uint8Array} buffer The UInt8Array buffer */
-  function getImageType(buffer) {
-    const mimeTypes = [
-      { mime: 'image/png', pattern: [0x89, 0x50, 0x4E, 0x47] },
-      { mime: 'image/jpeg', pattern: [0xFF, 0xD8, 0xFF] },
-      { mime: 'image/bmp', pattern: [0x42, 0x4D] },
-      { mime: 'image/gif', pattern: [0x47, 0x49, 0x46, 0x38] },
-      { mime: 'image/avif', pattern: [0x00, 0x00, 0x00, null, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66] },
-      { mime: 'image/webp', pattern: [0x52, 0x49, 0x46, 0x46, null, null, null, null, 0x57, 0x45, 0x42, 0x50] },
-      { mime: 'image/svg+xml', pattern: [0x3C, 0x73, 0x76, 0x67] },
-      { mime: 'image/x-icon', pattern: [0x00, 0x00, 0x01, 0x00] },
-    ];
-    for (const { mime, pattern } of mimeTypes)
-      if (pattern.every((e, i) => e === null || e === buffer[i]))
-        return mime;
+    if (isBmp(bytes)) return 'image/bmp';
+    if (isAvif(bytes)) return 'image/avif';
+    if (isSvg(bytes)) return 'image/svg+xml';
     return '';
-  }
+  };
 
-  /** Dateiendung nach dem tatsaechlichen Inhalt des Blobs; der Typ des Blobs gilt nur, wenn die Kopfbytes nichts verraten. */
   async function bildEndung(blob) {
-    const kopf = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
-    return endungFuer(getImageType(kopf) || blob.type);
+    const kopf = new Uint8Array(await blob.slice(0, IMAGE_HEAD_BYTES).arrayBuffer());
+    return endungFuer(detectImageType(kopf) || blob.type);
   }
 
-  /**
-   * Erzeugt die verkleinerte Fassung fuer die Rasteransicht.
-   * Gibt null zurueck, wenn sich das nicht lohnt oder nicht geht - dann zeigt
-   * ensureThumbURL weiterhin das Original.
-   * @param {Blob} blob
-   * @returns {Promise<Blob|null>}
-   */
   async function makeThumb(blob) {
     try {
       if (!blob || !blob.type || !blob.type.startsWith('image/')) return null;
-      // SVG skaliert von selbst, ICO ist ohnehin winzig.
       if (blob.type === 'image/svg+xml' || blob.type === 'image/x-icon') return null;
 
       const bitmap = await createImageBitmap(blob);
@@ -13002,8 +11751,6 @@ input.DynamicBackgrounds-numField:focus-visible {
       ctx.drawImage(bitmap, 0, 0, width, height);
       bitmap.close?.();
 
-      // 0.82 statt der 0.995 des Originals: Auf 480px sieht man den
-      // Unterschied nicht, die Datei wird aber ein Vielfaches kleiner.
       if (canvas.convertToBlob) return await canvas.convertToBlob({ type: 'image/webp', quality: 0.82 });
       if (canvas.toBlob) return await new Promise(res => canvas.toBlob(res, 'image/webp', 0.82));
       return null;
@@ -13013,12 +11760,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     }
   }
 
-  /* Rechnet Vorschauen fuer alles nach, was vor 3.8.0 hochgeladen wurde.
-     Laeuft einmal im Hintergrund, danach steht .thumb in der Datenbank.
-
-     Bewusst NACHEINANDER und mit Rueckgabe an die Ereignisschleife zwischen den
-     Bildern: alle auf einmal zu dekodieren waere genau der Speicherberg, den
-     das hier abtragen soll. */
+  // Nacheinander, sonst entsteht wieder der Speicherberg.
   let thumbBackfillLaeuft = false;
   async function backfillThumbs(items, onDone) {
     if (thumbBackfillLaeuft) return;
@@ -13035,10 +11777,8 @@ input.DynamicBackgrounds-numField:focus-visible {
       }
       if (!erzeugt) return;
 
-      /* Die Vorschauen stehen jetzt an den Objekten im Zustand. onDone loest ein
-         Speichern aus, und das schreibt als Aenderung genau diese Datensaetze;
-         einen eigenen Schreibweg gibt es dafuer nicht. */
-      console.log('%c[DynamicBackgrounds] %cThumbnails generated for ' + erzeugt + ' image(s).', "color:#DBDCA6;font-weight:bold", "");
+      // onDone löst das Speichern aus, einen eigenen Schreibweg gibt es nicht.
+      console.log('[DynamicBackgrounds] Thumbnails generated for ' + erzeugt + ' image(s).');
       onDone?.();
     } catch (e) {
       console.warn('[DynamicBackgrounds] Thumbnail backfill failed:', e);
@@ -13047,21 +11787,6 @@ input.DynamicBackgrounds-numField:focus-visible {
     }
   }
 
-  /* AKZENTFARBEN ----------------------------------------------------------
-
-     Aus dem laufenden Hintergrundbild werden zwei Farben gerechnet und als
-     --db-accent-1 und --db-accent-2 veroeffentlicht. Themes koennen sie lesen,
-     das Plugin selbst benutzt sie nicht. Die Idee stammt aus dem Ursprungs-
-     plugin, das eine Akzentfarbe per k-means ermittelt.
-
-     Hier steht bewusst KEIN k-means. Ein Histogramm ueber den Farbton reicht
-     fuer zwei Farben voellig aus, laeuft in einem Durchgang und hat keine
-     Startwerte, die zufaellig schlecht liegen koennen. k-means waere mehr Code
-     fuer ein Ergebnis, das man nicht unterscheiden kann.
-
-     Gerechnet wird auf 64 Pixel Breite. Das genuegt fuer Farbanteile, kostet
-     aber nichts: Ein Bildwechsel dekodiert dafuer rund 4000 Pixel statt vier
-     Millionen. */
   let accentToken = 0;
 
   function rgbToHsl(r, g, b) {
@@ -13090,11 +11815,6 @@ input.DynamicBackgrounds-numField:focus-visible {
     return '#' + zwei(r) + zwei(g) + zwei(b);
   }
 
-  /**
-   * Zwei kraeftige Farben aus einem Bild.
-   * @param {Blob} blob
-   * @returns {Promise<[string, string]|null>}
-   */
   async function extractAccents(blob) {
     const bitmap = await createImageBitmap(blob, { resizeWidth: 64, resizeQuality: 'low' });
     const w = bitmap.width, h = bitmap.height;
@@ -13107,8 +11827,6 @@ input.DynamicBackgrounds-numField:focus-visible {
     bitmap.close?.();
     const { data } = ctx.getImageData(0, 0, w, h);
 
-    /* 24 Faecher zu je 15 Grad. Feiner aufzuteilen bringt nichts, weil
-       benachbarte Farbtoene ohnehin als dieselbe Farbe wahrgenommen werden. */
     const FAECHER = 24;
     const punkte = new Float64Array(FAECHER);
     const summeS = new Float64Array(FAECHER);
@@ -13118,11 +11836,8 @@ input.DynamicBackgrounds-numField:focus-visible {
     for (let i = 0; i < data.length; i += 4) {
       if (data[i + 3] < 128) continue;
       const [hue, s, l] = rgbToHsl(data[i], data[i + 1], data[i + 2]);
-      // Fast-Schwarz, Fast-Weiss und Graustufen tragen keine Farbe bei.
       if (l < 0.12 || l > 0.92 || s < 0.12) continue;
       const f = Math.min(FAECHER - 1, Math.floor(hue / (360 / FAECHER)));
-      /* Nach Saettigung gewichtet, nicht nur gezaehlt: Eine grosse stumpfe
-         Flaeche soll eine kleine leuchtende nicht verdraengen. */
       punkte[f] += 0.5 + s;
       summeS[f] += s; summeL[f] += l; anzahl[f]++;
     }
@@ -13131,8 +11846,6 @@ input.DynamicBackgrounds-numField:focus-visible {
     for (let f = 0; f < FAECHER; f++) if (erste < 0 || punkte[f] > punkte[erste]) erste = f;
     if (erste < 0 || punkte[erste] === 0) return null;
 
-    /* Die zweite Farbe braucht Abstand, sonst bekommt man zweimal dasselbe und
-       der Verlauf sieht einfarbig aus. Findet sich nichts, wird gedreht. */
     let zweite = -1;
     for (let f = 0; f < FAECHER; f++) {
       if (punkte[f] === 0) continue;
@@ -13143,8 +11856,6 @@ input.DynamicBackgrounds-numField:focus-visible {
 
     const ausFach = f => {
       const hue = (f + 0.5) * (360 / FAECHER);
-      /* Angehoben auf einen Bereich, in dem ein Glow ueberhaupt leuchtet. Die
-         Rohwerte sind oft zu dunkel oder zu blass, um als Licht zu wirken. */
       const s = Math.min(0.95, Math.max(0.55, summeS[f] / anzahl[f]));
       const l = Math.min(0.75, Math.max(0.55, summeL[f] / anzahl[f]));
       return [hue, s, l];
@@ -13155,22 +11866,10 @@ input.DynamicBackgrounds-numField:focus-visible {
     return [hslToHex(h1, s1, l1), hslToHex(h2, s2, l2)];
   }
 
-  /* Gerechnete Farben je Bild-URL. Die Objekt-URL eines Bildes bleibt waehrend
-     einer Sitzung dieselbe, ein Bild wird also hoechstens einmal ausgewertet.
-
-     Gebraucht wird das vor allem wegen der Live-Vorschau: Beim Wandern ueber
-     das Raster wechselt das Bild staendig hin und her, und beim Verlassen wird
-     das vorherige zurueckgeholt. Ohne Zwischenspeicher waere das jedes Mal ein
-     vollstaendiges Dekodieren fuer ein Ergebnis, das schon dastand.
-
-     Die Obergrenze verhindert, dass die Tabelle mit widerrufenen Objekt-URLs
-     vollaeuft - die Schluessel bleiben sonst liegen, auch wenn das Bild laengst
-     freigegeben ist. */
   const accentCache = new Map();
   const ACCENT_CACHE_MAX = 200;
   let letzteAccentQuelle = null, accentVerwerfungen = 0;
 
-  /* Relative Helligkeit nach WCAG, fuer Farben der Form #rrggbb. */
   function luminanz(hex) {
     const [r, g, b] = [1, 3, 5].map(i => {
       const v = parseInt(hex.slice(i, i + 2), 16) / 255;
@@ -13179,11 +11878,6 @@ input.DynamicBackgrounds-numField:focus-visible {
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   }
 
-  /* Schriftfarbe fuer eine Flaeche in dieser Farbe: Weiss oder Fast-Schwarz, je
-     nachdem, was das hoehere Kontrastverhaeltnis ergibt. Das Schwarz ist so
-     dunkel gewaehlt, dass der schlechteste Fall (Flaeche mit mittlerer
-     Helligkeit) noch ueber 4,5 zu 1 liegt; mit einem helleren Schwarz waere er
-     darunter. */
   function kontrastFarbe(hex) {
     const dunkel = '#020204';
     const l = luminanz(hex);
@@ -13192,8 +11886,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     return gegenWeiss >= gegenDunkel ? '#ffffff' : dunkel;
   }
 
-  /* Beim Verbergen: Farben und Zwischenspeicher stammen womoeglich aus einem
-     privaten Bild. Eine laufende Berechnung wird ueber den Token verworfen. */
+  // Farben und Cache können aus einem privaten Bild stammen.
   function verwerfeAccents() {
     accentToken++;
     accentVerwerfungen++;
@@ -13208,7 +11901,6 @@ input.DynamicBackgrounds-numField:focus-visible {
       `:root { --db-accent-1: ${farben[0]}; --db-accent-2: ${farben[1]}; --db-accent-1-contrast: ${kontrastFarbe(farben[0])}; --db-accent-2-contrast: ${kontrastFarbe(farben[1])}; }`);
   }
 
-  /** Rechnet die Farben zum Bild und schreibt sie als CSS-Variablen. */
   function publishAccents(src) {
     if (!src || src === letzteAccentQuelle) return;
     letzteAccentQuelle = src;
@@ -13224,64 +11916,20 @@ input.DynamicBackgrounds-numField:focus-visible {
         const farben = await extractAccents(blob);
         if (!farben) return;
 
-        // Nach verwerfeAccents darf ein laufender Auszug nichts mehr in den Zwischenspeicher schreiben, er koennte aus einem privaten Bild stammen.
         if (verwerfungen !== accentVerwerfungen) return;
         if (accentCache.size >= ACCENT_CACHE_MAX) accentCache.delete(accentCache.keys().next().value);
         accentCache.set(src, farben);
 
-        // Zwischendurch wurde schon wieder gewechselt - dieses Ergebnis ist alt.
         if (token !== accentToken) return;
         writeAccents(farben);
       } catch (e) {
-        // Nicht lesbares Bild: dann bleiben die alten Farben stehen.
       }
     })();
   }
 
-  /* DURCHSICHTIGE FLAECHEN OHNE THEME -------------------------------------
-
-     Das Plugin malt sein Bild ganz unten in Discords Hintergrundebene. Im
-     Auslieferungszustand malt Discord seine Oberflaeche aber lueckenlos deckend
-     darueber: Serverleiste, Kanalliste, Chat, Mitgliederliste. Es gibt also
-     keine Stelle, durch die das Bild zu sehen waere.
-
-     Bisher konnte nur ein Theme das aufloesen. Damit war das Plugin faktisch
-     kein eigenstaendiges Plugin, obwohl die README etwas anderes versprach.
-
-     Gesetzt werden Discords eigene Hintergrund-Variablen, nicht einzelne
-     Elemente. Das ist der kurze Weg und ueberlebt Klassennamen-Wechsel: Discord
-     benutzt diese Variablen an hunderten Stellen selbst.
-
-     VOLLSTAENDIG transparent, kein abdunkelnder Schleier. Ein erster Anlauf
-     legte hier 45 Prozent Schwarz darueber, damit Text auf hellen Motiven
-     lesbar bleibt - das war doppelt gemoppelt. Fuer genau diesen Zweck gibt es
-     bereits den Regler "Dimming", und der ist die bessere Stelle: Er dunkelt
-     das BILD ab statt die Oberflaeche.
-
-     KEIN Schalter dafuer, das laeuft immer mit. Ein Hintergrundbild-Plugin, bei
-     dem man erst eine Option finden muss, damit ein Hintergrundbild erscheint,
-     ist kaputt und nicht einstellbar.
-
-     ACHTUNG bei eigener Oberflaeche: Das Plugin macht damit auch SEINE EIGENEN
-     Flaechen durchsichtig, wenn sie diese Variablen benutzen. Genau das ist in
-     3.10.0 passiert - der Manager holte seine Farben aus
-     var(--background-secondary) und wurde nach dem Einbau durchscheinend, das
-     Hintergrundbild schien hindurch. Der Rueckfallwert im var() hilft nicht:
-     Die Variable IST definiert, nur eben als transparent.
-
-     Deshalb stehen im Manager feste Farben (#2b2d31, #1e1f22). Wer dort eine
-     neue Flaeche baut, nimmt ebenfalls eine feste Farbe.
-
-     KEIN @layer. Ein erster Anlauf stand in einer CSS-Ebene, mit der Idee, dass
-     Themes sich dann von selbst durchsetzen: Geschichtete Regeln verlieren
-     gegen ungeschichtete. Das stimmt auch - nur ist DISCORDS eigenes Stylesheet
-     ebenfalls ungeschichtet. Damit hat Discord seine deckenden Farben
-     zurueckgewonnen und es war wieder kein Bild zu sehen. Die Ebene hat genau
-     das ausgeschaltet, was sie durchsetzen sollte.
-
-     Also normal und ungeschichtet, aber OHNE !important. Das laesst einem Theme
-     die Moeglichkeit, einzelne Werte wieder zu setzen, waehrend Discords
-     Standardwerte ueberschrieben bleiben. */
+  // Variablen statt Elemente, das überlebt Klassennamen-Wechsel.
+  // Die eigene Oberfläche braucht deshalb feste Farben. Kein @layer, sonst gewinnt Discords
+  // Stylesheet; kein !important, damit Themes überschreiben können.
   function applySurfaceTransparency() {
     DOM.removeStyle('DynamicBackgrounds-surfaces');
     DOM.addStyle('DynamicBackgrounds-surfaces', `
@@ -13299,13 +11947,6 @@ input.DynamicBackgrounds-numField:focus-visible {
     `);
   }
 
-  /**
-   * Optimize a newly uploaded image by re-encoding it to WebP at the same resolution.
-   * Skips animated GIFs, SVG and ICO. Returns the new Blob/File (keeps name if possible).
-   * @param {Blob} blob
-   * @param {string} [filename]
-   * @returns {Promise<Blob|File>}
-   */
   async function optimizeNewUpload(blob, filename) {
     try {
       if (!blob || !blob.type || !blob.type.startsWith('image/')) return blob;
@@ -13321,7 +11962,6 @@ input.DynamicBackgrounds-numField:focus-visible {
       const ctx = canvas.getContext('2d');
       ctx.drawImage(imageBitmap, 0, 0, width, height);
 
-      // tuned quality: higher value -> less compression (target ~1-2 MiB for large images)
       const QUALITY = 0.995;
       if (canvas.convertToBlob) {
         const out = await canvas.convertToBlob({ type: 'image/webp', quality: QUALITY });
@@ -13339,106 +11979,132 @@ input.DynamicBackgrounds-numField:focus-visible {
     }
   }
 
-  // Inits and Event Listeners
-  /** Manager to start and stop the slideshow. Internally handles the interval */
-  const slideShowManager = function () {
-    let interval, resumeTimer, lastTick = 0, pausedRemaining = null, triggeredWhileHidden = false, resumeAt = 0;
+  const MAX_TIMEOUT = 2147483647;
 
-    /* Zeitpunkt des naechsten Wechsels nach aussen, nur lesend: Der Kopf des
-       Managers zeichnet daraus den Fortschrittsring. Das Verhalten der Diashow
-       aendert sich dadurch nicht, sie meldet nur, wann sie sich aendert. */
+  const planeLang = (callback, ms) => {
+    const delay = Math.max(Number(ms) || 0, 0);
+    // Nicht Date.now: Eine verstellte Systemuhr würde die Wartezeit verschieben.
+    const target = performance.now() + delay;
+    let timer;
+    const check = () => {
+      const rest = target - performance.now();
+      if (rest > 0) timer = setTimeout(check, Math.min(rest, MAX_TIMEOUT));
+      else callback();
+    };
+    timer = setTimeout(check, Math.min(delay, MAX_TIMEOUT));
+    return { abbrechen: () => clearTimeout(timer) };
+  };
+
+  const slideshowClock = (() => {
     const listeners = new Set();
-    const notify = () => listeners.forEach(fn => { try { fn(); } catch (e) { /* ein Zuhoerer darf die Diashow nicht stoeren */ } });
-    function subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); }
-    /** @returns {{total: number, remaining: number, running: boolean}|null} null, wenn die Diashow nicht laeuft und nichts angehalten ist */
-    function getTiming() {
-      const total = Math.max(constants.settings.slideshow.interval ?? 10000, 1000);
-      if (interval) return { total, remaining: Math.max(0, total - (Date.now() - lastTick)), running: true };
-      if (resumeTimer) return { total, remaining: Math.max(0, resumeAt - Date.now()), running: true };
-      if (pausedRemaining !== null) return { total, remaining: pausedRemaining, running: false };
-      return null;
-    }
-    function handleVisibilityChange(e) {
-      e.target.visibilityState === 'visible' && (triggeredWhileHidden = false);
-    }
-    function start() {
-      stop();
-      document.addEventListener("visibilitychange", handleVisibilityChange);
-      lastTick = Date.now();
-      interval = setInterval(tick, Math.max(constants.settings.slideshow.interval ?? 10000, 1000));
-      notify();
-    }
+    let timer = null;
+    let total = 0;
+    let deadline = 0;
+    let pausedRemaining = null;
+    let changedWhileHidden = false;
 
-    /* Anhalten und exakt weiterlaufen.
-       setInterval kennt kein Pausieren - beim Neustart faengt die volle
-       Wartezeit von vorn an. Deshalb wird beim Anhalten die bereits
-       verstrichene Zeit gemerkt und beim Fortsetzen nur der REST abgewartet;
-       erst danach laeuft wieder der normale Takt. So springt die Diashow nach
-       einer Vorschau genau dort weiter, wo sie stand. */
-    function pause() {
-      if (!interval && !resumeTimer) return;
-      const total = Math.max(constants.settings.slideshow.interval ?? 10000, 1000);
-      pausedRemaining = Math.max(0, total - (Date.now() - lastTick));
-      clearInterval(interval); interval = null;
-      clearTimeout(resumeTimer); resumeTimer = null;
-      notify();
-    }
+    const readInterval = () => {
+      const value = Number(runtime.settings.slideshow.interval);
+      return value > 0 ? Math.max(1000, value) : 10000;
+    };
 
-    function resume() {
-      if (pausedRemaining === null) return;
-      if (!constants.settings.slideshow.enabled) { pausedRemaining = null; return; }
-      const rest = pausedRemaining;
-      pausedRemaining = null;
-      resumeAt = Date.now() + rest;
-      resumeTimer = setTimeout(() => {
-        resumeTimer = null;
-        tick();
-        lastTick = Date.now();
-        interval = setInterval(tick, Math.max(constants.settings.slideshow.interval ?? 10000, 1000));
-        notify();
-      }, rest);
-      notify();
-    }
-
-    async function tick() {
-      lastTick = Date.now();
-      notify();
-      try {
-        if (document.visibilityState === 'hidden') {
-          if (triggeredWhileHidden) return;
-          else triggeredWhileHidden = true;
-        }
+    const notify = () => {
+      for (const listener of [...listeners]) {
         try {
-          // Der Zwischenspeicher vermeidet Zugriffe auf die Datenbank. Die Auswahl teilt sich der Takt mit dem Knopf "Next background", siehe diashowBilder.
-          const pool = diashowBilder(constants._cachedImages, constants.settings.slideshow, privacy.sperre);
-          const naechstes = waehleNaechstes(pool, constants.settings.slideshow.shuffle);
-          if (!naechstes) return;
-          if (wechsleBild(naechstes.id)) console.log('%c[DynamicBackgrounds] %cBackground changed:', "color:#DBDCA6;font-weight:bold", "", new Date());
-        } catch (err) { console.error(err) }
-      } finally {
-        // zweite Meldung, wenn das neue Bild im Zwischenspeicher steht
-        notify();
+          listener();
+        } catch (error) {
+          console.error("[DynamicBackgrounds] Slideshow listener failed:", error);
+        }
       }
-    }
-    function stop() {
-      interval && clearInterval(interval);
-      interval = null;
-      resumeTimer && clearTimeout(resumeTimer);
-      resumeTimer = null;
-      pausedRemaining = null;
-      triggeredWhileHidden = false;
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-      notify();
-    }
-    return { start, stop, pause, resume, getTiming, subscribe }
-  }();
+    };
 
-  /* TEXTUREN ------------------------------------------------------------------
-     Zeichnet die Texturen der Effekte, solange sie jemand braucht, und gibt sie
-     frei, sobald der letzte sie loslaesst. Sie liegen als Objekt-URLs in einem
-     eigenen Stylesheet (--bm-tex-<name>), das CSS greift per var() darauf zu. Wer
-     nichts waehlt, hat weder Textur noch Stylesheet. Gezeichnet wird nacheinander
-     und mit Luft dazwischen, damit eine grosse Textur das Fenster nicht anhaelt. */
+    const onVisibilityChange = () => {
+      if (!document.hidden) changedWhileHidden = false;
+    };
+
+    const schedule = (delay) => {
+      deadline = performance.now() + delay;
+      timer = planeLang(tick, delay);
+    };
+
+    const tick = () => {
+      // Erst neu planen: Ein Fehler beim Wechsel darf den Takt nicht beenden.
+      total = readInterval();
+      schedule(total);
+      const scheduled = timer;
+      notify();
+      if (timer !== scheduled) return;
+      if (document.hidden && changedWhileHidden) return;
+
+      const settings = runtime.settings.slideshow;
+      const selection = diashowBilder(runtime._cachedImages, settings, privacy.sperre);
+      const next = waehleNaechstes(selection, settings.shuffle);
+      if (!next || !wechsleBild(next.id)) return;
+
+      changedWhileHidden = document.hidden;
+      notify();
+    };
+
+    const reset = () => {
+      timer?.abbrechen();
+      timer = null;
+      pausedRemaining = null;
+      changedWhileHidden = false;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+
+    const isActive = () => timer !== null || pausedRemaining !== null;
+
+    return {
+      start() {
+        reset();
+        document.addEventListener("visibilitychange", onVisibilityChange);
+        total = readInterval();
+        schedule(total);
+        notify();
+      },
+
+      stop() {
+        if (!isActive()) return;
+        reset();
+        notify();
+      },
+
+      pause() {
+        if (timer === null) return;
+        timer?.abbrechen();
+        timer = null;
+        pausedRemaining = Math.max(0, deadline - performance.now());
+        notify();
+      },
+
+      resume() {
+        if (pausedRemaining === null) return;
+        if (!runtime.settings.slideshow.enabled) {
+          this.stop();
+          return;
+        }
+        schedule(pausedRemaining);
+        pausedRemaining = null;
+        notify();
+      },
+
+      getTiming() {
+        if (!isActive()) return null;
+        const running = timer !== null;
+        const remaining = running ? Math.max(0, deadline - performance.now()) : pausedRemaining;
+        return { total, remaining, running };
+      },
+
+      subscribe(fn) {
+        listeners.add(fn);
+        return () => {
+          listeners.delete(fn);
+        };
+      }
+    };
+  })();
+
   const texturen = function () {
     const belegt = new Map();
     const STIL = meta.slug + '-texturen';
@@ -13453,7 +12119,6 @@ input.DynamicBackgrounds-numField:focus-visible {
       const b = Math.min(2048, Math.max(1024, iw));
       return { b, h: Math.max(256, Math.round(b * ih / iw)) };
     }
-    // Die Groesse, in der die Textur im Fenster gezeichnet wuerde: Texturen mit fester Groesse bauen sich bei einer neuen Fenstergroesse nicht neu.
     const massSchluessel = (name, m) => { const bau = Object.hasOwn(TEXTUR_BAU, name) ? TEXTUR_BAU[name](m) : null; return bau ? bau.b + 'x' + bau.h : ''; };
     function zeichne(name, mass) {
       return new Promise((ok, fehl) => {
@@ -13474,7 +12139,7 @@ input.DynamicBackgrounds-numField:focus-visible {
         .then(async () => {
           if (belegt.get(name) !== e) return;
           const mass = fensterMass(), schluessel = massSchluessel(name, mass);
-          if (e.url && e.mass === schluessel) return;   // schon in dieser Groesse gezeichnet
+          if (e.url && e.mass === schluessel) return;
           const url = await zeichne(name, mass);
           if (belegt.get(name) !== e) { URL.revokeObjectURL(url); return; }
           const alt = e.url;
@@ -13482,11 +12147,8 @@ input.DynamicBackgrounds-numField:focus-visible {
           schreibeStil();
           alt && URL.revokeObjectURL(alt);
         })
-        .catch(err => console.warn('%c[DynamicBackgrounds] %cTexture "' + name + '" failed, the effect shows without it:', "color:#DBDCA6;font-weight:bold", "", err));
+        .catch(err => console.warn('[DynamicBackgrounds] Texture "' + name + '" failed, the effect shows without it:', err));
     }
-    /* Die Texturen haengen am Seitenverhaeltnis des Fensters. Nach dem Ende einer
-       Groessenaenderung wird einmal neu gezeichnet und die alte Textur freigegeben.
-       Den Zuhoerer gibt es nur, solange irgendeine Textur gehalten wird. */
     let ac = null, resizeTimer = null;
     function neuZeichnen() {
       resizeTimer = null;
@@ -13505,7 +12167,6 @@ input.DynamicBackgrounds-numField:focus-visible {
         clearTimeout(resizeTimer); resizeTimer = null;
       }
     }
-    /** Haelt die Texturen und gibt eine Funktion zurueck, die sie wieder loslaesst. */
     function nimm(namen) {
       const eintraege = namen.map(name => {
         let e = belegt.get(name);
@@ -13537,11 +12198,10 @@ input.DynamicBackgrounds-numField:focus-visible {
     return { nimm, alleFrei, anzahl: () => belegt.size, bereit: () => [...belegt.values()].every(e => e.url) };
   }();
 
-  /* Haelt die Maske des Rauch-Uebergangs, solange dieser Uebergang gewaehlt ist. */
   const uebergangsTextur = function () {
     let frei = null, art = null;
     function anwenden() {
-      const typ = constants.settings?.transition?.type;
+      const typ = runtime.settings?.transition?.type;
       const noetig = Object.hasOwn(UEBERGANG_TEXTUREN, typ) ? typ : null;
       if (noetig === art) return;
       frei?.();
@@ -13552,14 +12212,9 @@ input.DynamicBackgrounds-numField:focus-visible {
     return { anwenden, stoppe };
   }();
 
-  /* GLUT IM BILD -----------------------------------------------------------------
-     Das laufende Bild raucht an den Stellen, die der Nutzer gesetzt hat. Das Bild selbst
-     bleibt unberuehrt: Eine Flaeche im Container zeigt nur Licht und Rauch, deshalb geht
-     sie mit Dauereffekt und Parallax von selbst mit. Gibt es fuer kein Bild Punkte, gibt
-     es weder Flaeche noch Worker noch Listener. */
   const glutDaten = function () {
     let alle = null;
-    const hashes = new WeakMap();   // Blob -> Promise des Hashs
+    const hashes = new WeakMap();
     function lies() {
       if (alle) return alle;
       const neu = {};
@@ -13575,9 +12230,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     return {
       hash,
       hatWelche: () => Object.keys(lies()).length > 0,
-      /** Zahl aller Figuren (Glut oder Pusten) ueber alle Bilder. */
       figuren: () => Object.values(lies()).reduce((n, e) => n + e.punkte.length, 0),
-      /** Zahlen fuer die Erfolge, aus den gespeicherten Punkten: Bilder mit Glut, Figuren, Muender, Bilder mit Blow out, groesster Chor im Takt, dichtestes Bild, eigene Farbe. */
       zahlen() {
         const z = { bilder: 0, figuren: 0, mund: 0, blow: 0, chor: 0, dichte: 0, eigen: false };
         const eigene = f => typeof f === 'string' && /^#[0-9a-f]{6}$/i.test(f) && !Object.hasOwn(GLUT_FARBEN, f.toLowerCase());
@@ -13592,7 +12245,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       },
       fuer: h => lies()[h] || null,
       setze(h, eintrag) {
-        // Immer auf dem gespeicherten Stand, und Entferntes bleibt daneben liegen: Die Punkte sind Handarbeit.
+        // Entferntes bleibt daneben liegen, die Punkte sind Handarbeit.
         alle = null;
         const e = leseGlut(eintrag), neu = { ...lies() };
         if (!e && neu[h]) Data.save(meta.slug, 'emberRemoved', { ...Data.load(meta.slug, 'emberRemoved'), [h]: neu[h] });
@@ -13600,14 +12253,12 @@ input.DynamicBackgrounds-numField:focus-visible {
         Data.save(meta.slug, 'ember', neu);
         alle = neu;
       },
-      /** Alle Punkte weg; wie bei einem einzelnen Bild bleiben sie unter emberRemoved liegen. */
       leereAlle() {
         alle = null;
         Data.save(meta.slug, 'emberRemoved', { ...Data.load(meta.slug, 'emberRemoved'), ...lies() });
         Data.save(meta.slug, 'ember', {});
         alle = {};
       },
-      /** Die Regler eines Bildes fuer alle. Was vom Motiv abhaengt, behaelt jedes Bild; der alte Stand bleibt unter emberBefore liegen. */
       reglerFuerAlle(o) {
         alle = null;
         const alt = lies(), neu = {};
@@ -13620,19 +12271,17 @@ input.DynamicBackgrounds-numField:focus-visible {
     };
   }();
 
-  /** Welche Extras der Glut gelten: Funken mit Schalter und freigeschaltet, Ringe freigeschaltet. Ein Fehler beim Pruefen sperrt sie. */
   function glutExtras() {
-    const e = constants.settings?.ember;
+    const e = runtime.settings?.ember;
     return { funken: e?.sparks === true && erfolge.erlaubt('ember', 'sparks', true), ringe: erfolge.erlaubt('ember', 'style', 'rings') };
   }
 
   const glut = function () {
     let ac = null, flaeche = null, box = null, mass = '', nr = 0, eintrag = null, warte = null, ruhe = null, quelle = null, beob = null, schlug = 0, frei = 0;
-    const wahl = () => constants.settings?.ember || bereinigeGlut();
+    const wahl = () => runtime.settings?.ember || bereinigeGlut();
     const moeglich = () => wahl().enabled && !prefersReducedMotion() && glutDaten.hatWelche();
     function werte(o = {}) {
       const G = GLUT_GRENZEN, alle = 'natural';
-      // Eine wandernde Farbe gilt nur, solange sie frei ist; sonst wie natural, ob sie nun in den Einstellungen oder in den Daten des Bildes steht.
       const wandert = f => Object.hasOwn(GLUT_FARBEN_ERFOLG, f);
       const gilt = f => wandert(f) && !erfolge.erlaubt('ember', 'color', f) ? 'natural' : f;
       const ton = (f, natur) => f === 'natural' || wandert(f) ? natur : f === 'white' ? [1, 1, 1] : rauchTon(f === 'accent' ? getComputedStyle(document.documentElement).getPropertyValue('--db-accent-1') : f);
@@ -13640,14 +12289,13 @@ input.DynamicBackgrounds-numField:focus-visible {
       return { staerke: (o.strength ?? G.strength.standard) / 100, werte: {
         abstand: o.interval ?? G.interval.standard, verweilen: o.linger ?? G.linger.standard, verteilen: (o.spread ?? G.spread.standard) / 100, tempo: 1,
         farbe: ton(fm, GLUT_NATUR.mund), farbeGlut: ton(fg, GLUT_NATUR.glut),
-        // Der Motor setzt die Farbe dann je Bild aus seiner Uhr; hier steht nur die Art.
         ...(wandert(fm) ? { farbeArt: fm } : {}), ...(wandert(fg) ? { farbeGlutArt: fg } : {})
       } };
     }
     function setzeWerte() { if (eintrag) flaeche?.sende(werte(eintrag.o)); }
     function punkte() {
       const s = box.style, z = n => parseFloat(s.getPropertyValue(n)) || 0, e = wahl();
-      return glutAufFlaeche(eintrag, (box.clientWidth || 16) / (box.clientHeight || 9), 50 - z('--BgManager-position-x'), 50 - z('--BgManager-position-y'), e.exhale, GLUT_GRENZEN.interval.standard, e.glow, glutExtras());
+      return glutAufFlaeche(eintrag, (box.clientWidth || 16) / (box.clientHeight || 9), 50 - z('--dynbg-position-x'), 50 - z('--dynbg-position-y'), e.exhale, GLUT_GRENZEN.interval.standard, e.glow, glutExtras());
     }
     function melde() { flaeche?.sende({ pause: document.visibilityState !== 'visible' || (!eintrag && !ruhe) }); }
     function passeAn() {
@@ -13677,7 +12325,6 @@ input.DynamicBackgrounds-numField:focus-visible {
       flaeche?.canvas.remove(); flaeche = null;
       box = null; eintrag = null; mass = '';
     }
-    /** Glut und Rauch des laufenden Bildes vergehen lassen (sofort: im selben Augenblick weg). */
     function loesche(sofort) {
       clearTimeout(warte); warte = null;
       const lief = eintrag;
@@ -13686,27 +12333,25 @@ input.DynamicBackgrounds-numField:focus-visible {
       if (sofort) flaeche.canvas.style.visibility = 'hidden';
       flaeche.sende({ punkte: [], sofort });
       clearTimeout(ruhe);
-      // So lange braucht der Rauch zum Vergehen, danach steht die Rechnung.
       frei = sofort ? 0 : lief ? Date.now() + 2500 : frei;
       if (lief || ruhe) ruhe = setTimeout(() => { ruhe = null; melde(); }, sofort ? 50 : 9000);
       melde();
     }
-    /** Ein Bild ist jetzt der Hintergrund. Seine Punkte beginnen, wenn der Uebergang es zeigt. */
     function zeige(src, dauerMs) {
       const meine = ++nr;
       quelle = src;
       loesche(!(dauerMs > 0));
-      if (!src || !moeglich() || !viewTransition.bgContainer()) return;
+      if (!src || !moeglich() || !backgroundLayer.bgContainer()) return;
       const beginn = Date.now();
       fetch(src).then(a => a.blob()).then(glutDaten.hash).then(h => {
         if (meine !== nr) return;
         const e = glutDaten.fuer(h);
         if (!e) return;
         warte = setTimeout(() => {
-          const ziel = viewTransition.bgContainer();
+          const ziel = backgroundLayer.bgContainer();
           const w = wahl();
           if (meine !== nr || !ziel || !moeglich()) return;
-          if (!e.punkte.some(p => (p.g && w.glow) || (p.m && w.exhale))) return;   // nach den Schaltern bleibt nichts
+          if (!e.punkte.some(p => (p.g && w.glow) || (p.m && w.exhale))) return;
           if (box !== ziel || flaeche?.canvas.parentElement !== ziel) { haengeAb(); nr = meine; quelle = src; baue(ziel); }
           eintrag = e;
           clearTimeout(ruhe); ruhe = null;
@@ -13715,21 +12360,16 @@ input.DynamicBackgrounds-numField:focus-visible {
           setzeWerte();
           flaeche.sende({ punkte: punkte() });
           melde();
-          // Die Akzentfarbe des neuen Bildes steht erst etwas spaeter fest.
           clearTimeout(schlug); schlug = setTimeout(setzeWerte, 1500);
-        // frei: vorher laege der Rauch des letzten Bildes noch da und bliebe im neuen stehen.
         }, Math.max(0, Math.min(dauerMs * 0.6, 6000) - (Date.now() - beginn), frei - Date.now()));
-      }).catch(err => console.warn('%c[DynamicBackgrounds] %cThe ember of this image could not be shown:', "color:#DBDCA6;font-weight:bold", "", err));
+      }).catch(err => console.warn('[DynamicBackgrounds] The ember of this image could not be shown:', err));
     }
-    /** Einstellung geaendert oder Punkte neu gesetzt: das laufende Bild noch einmal. */
     function erneuere(nurWerte) {
       if (nurWerte && flaeche && eintrag) return setzeWerte();
       if (!moeglich()) { const q = quelle; haengeAb(); quelle = q; return; }
       if (quelle) zeige(quelle, 0);
     }
-    /** Kein Bild mehr (entfernt oder verborgen): alles weg, und was noch laedt, zuendet nicht. */
     function leere() { nr++; quelle = null; loesche(true); }
-    /** Beim Verbergen: Was vom vorigen Bild noch vergeht, ist sofort weg. Das laufende Bild bleibt. */
     function saeubere() {
       if (!flaeche || eintrag) return;
       flaeche.canvas.style.visibility = 'hidden';
@@ -13738,13 +12378,8 @@ input.DynamicBackgrounds-numField:focus-visible {
     return { zeige, leere, saeubere, werte, erneuere, passeAn, haengeAb, stoppe() { haengeAb(); quelle = null; }, stand: () => ({ laeuft: !!eintrag, flaeche: !!flaeche, quelle }) };
   }();
 
-  /* Editor fuer die Punkte: das Bild gross, vier Klicks (Glut, wohin ihr Rauch steigt, Lippen,
-     wie weit gepustet wird), sofort mit echtem Rauch zu sehen. Fertige Figuren lassen sich
-     anwaehlen und ihre Marken ziehen. Von Hand gebaut und am body, weil er aus einem
-     Kontextmenue aufgeht und ueber allem liegt. Er zeigt ein Bild, deshalb schliesst ihn das
-     Verbergen. */
   const emberEditor = function () {
-    let offen = null, zuletzt = { style: 'blow', color: 'natural', emberColor: 'natural' };   // zuletzt: ein neues Bild beginnt so, wie das letzte gespeichert wurde
+    let offen = null, zuletzt = { style: 'blow', color: 'natural', emberColor: 'natural' };
     const TEXT = {
       g: 'Click the ember, the glowing tip of the cigarette. Or choose "Exhale only" if there is none.',
       e: 'Where does its smoke rise to? Click there, or choose "Straight up".',
@@ -13759,7 +12394,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       offen = null;
       o.ac.abort();
       o.wurzel.remove();
-      try { URL.revokeObjectURL(o.url); } catch (err) { /* schon weg */ }
+      try { URL.revokeObjectURL(o.url); } catch (err) { }
     }
     function pruefe() { if (offen && privacy.sperre(offen.item.category || FALLBACK_CATEGORY)) schliesse(); }
     const el = (tag, klasse, text) => { const e = document.createElement(tag); if (klasse) e.className = 'DynamicBackgrounds-' + klasse; if (text) e.textContent = text; return e; };
@@ -13779,7 +12414,6 @@ input.DynamicBackgrounds-numField:focus-visible {
       ebene.append(bild, marken); buehne.append(ebene, zoomInfo); leiste.append(text, knoepfe); o.wurzel.append(buehne, leiste, pult);
       document.body.appendChild(o.wurzel);
       const taste = (name, klasse, fn) => { const k = el('button', 'emberButton' + (klasse ? ' ' + klasse : ''), name); k.type = 'button'; k.addEventListener('click', fn, { signal }); knoepfe.appendChild(k); return k; };
-      // g null: nur Pusten; e null: gerade nach oben; nicht gesetzt: noch offen.
       const schritt = () => !o.akt ? 'fertig' : o.akt.g === undefined ? 'g' : o.akt.g && o.akt.e === undefined ? 'e' : !o.akt.m ? 'm' : 'w';
       const seite = () => (bild.naturalWidth || 16) / (bild.naturalHeight || 9);
       let flaeche = null;
@@ -13792,7 +12426,6 @@ input.DynamicBackgrounds-numField:focus-visible {
       const alleFiguren = () => o.akt?.g ? [...o.liste, { g: o.akt.g, e: o.akt.e, o: o.akt.o }] : o.liste;
       const aufBuehne = () => { const e = leseGlut({ seite: seite(), punkte: alleFiguren(), o: { ...o.optionen, interval: 9 } }); return e ? glutAufFlaeche(e, seite(), 50, 50, true, 9, true, glutExtras()) : []; };
       function vorschau() { flaeche?.sende({ punkte: aufBuehne(), sofort: true }); }
-      /** Neue Werte ohne den Rauch zu verwerfen; in der Vorschau wird haeufiger gepustet. */
       function wirke() {
         if (!flaeche) return;
         const w = glut.werte(o.optionen);
@@ -13802,7 +12435,6 @@ input.DynamicBackgrounds-numField:focus-visible {
       const teilVon = k => k === 'style' || k === 'sync' ? 'mund' : GLUT_FIGUR[k]?.teil;
       const fuerEine = k => o.wahl != null && teilVon(k) === o.wahl.teil;
       const hole = k => (fuerEine(k) ? o.liste[o.wahl.i].o?.[k] : undefined) ?? o.optionen[k];
-      /** Mit angewaehltem Teil (Pusten oder Glut einer Figur) gilt ein Wert nur fuer ihn, sonst fuer alle. */
       function setze(k, wert) {
         if (fuerEine(k)) { o.liste[o.wahl.i].o = { ...o.liste[o.wahl.i].o, [k]: wert }; return; }
         if (wert == null) delete o.optionen[k]; else o.optionen[k] = wert;
@@ -13821,14 +12453,11 @@ input.DynamicBackgrounds-numField:focus-visible {
           z.append(el('span', 'emberLabel', g.name), r, zahl);
           ort.append(z);
         };
-        // Rauch vermischt sich im Bild, deshalb gilt eine Farbe immer fuer alle Figuren; Glut und Gepustetes haben je eine.
         const farben = (ort, vor, k) => {
           const f = el('div', 'emberGroup wide'), an = o.optionen[k];
           f.append(el('span', 'emberLabel', 'Color'));
           if (k === 'emberColor') taster(f, 'Like exhale', !an, () => stelle(k, null));
-          // Ohne eigene Farbe gilt Natural.
           for (const [w, name] of [['natural', 'Natural'], ['white', 'White'], ['accent', 'Image color']]) taster(f, name, an === w || (w === 'natural' && !an && k === 'color'), () => stelle(k, w));
-          // Rauchfarben aus den Erfolgen stehen gesperrt dabei, bis sie frei und gebaut sind; ein Fehler dort laesst den Editor unberuehrt.
           try {
             const lohn = erfolge.belohnungen();
             for (const g of freieExtras(lohn, 'ember', Object.keys(glutFarben), 'color')) taster(f, g.name, an === g.wert, () => stelle(k, g.wert));
@@ -13844,7 +12473,6 @@ input.DynamicBackgrounds-numField:focus-visible {
           }
           const eigene = el('input', 'colorField'); eigene.type = 'color'; eigene.title = 'Your own color'; eigene.setAttribute('aria-label', vor + 'Your own color');
           eigene.value = /^#/.test(an || '') ? an : '#ff8fc0';
-          // Beim Ziehen im Farbwaehler nicht neu bauen, sonst schliesst er sich.
           eigene.addEventListener('input', () => { o.optionen[k] = eigene.value; wirke(); }, { signal });
           eigene.addEventListener('change', () => stelle(k, eigene.value), { signal });
           f.append(eigene);
@@ -13859,7 +12487,6 @@ input.DynamicBackgrounds-numField:focus-visible {
           pult.append(w);
         }
         const nummer = o.wahl && o.liste.length > 1 ? ' ' + (o.wahl.i + 1) : '', figuren = [...o.liste, ...(o.akt ? [o.akt] : [])];
-        // Funken und Ringe aus den Erfolgen: gesperrt stehen sie mit Schloss und Hinweis daneben; ein Fehler beim Lesen laesst sie weg.
         const extra = id => { try { return erfolge.belohnungen().find(b => b.id === id) || null; } catch (err) { console.error(err); return null; } };
         const sperre = (g, name, b) => {
           const k = el('button', 'emberButton locked'), hinweis = extraHinweis(b), svgNs = 'http://www.w3.org/2000/svg', ikon = document.createElementNS(svgNs, 'svg'), pfad = document.createElementNS(svgNs, 'path');
@@ -13879,8 +12506,7 @@ input.DynamicBackgrounds-numField:focus-visible {
             else if (ringeB) sperre(kopf, ringeB.name, ringeB);
             if (figuren.filter(p => p.m).length > 1) taster(kopf, 'In sync', !!hole('sync'), () => stelle('sync', !hole('sync')));
           } else if (funkenB?.status === 'free') {
-            // Funken sind eine Einstellung der Glut fuer alle Bilder, kein Wert dieses Bildes.
-            const an = constants.settings?.ember?.sparks === true;
+            const an = runtime.settings?.ember?.sparks === true;
             taster(kopf, funkenB.name, an, () => { setzeEinstellung('ember', 'sparks', !an); baueOptionen(); wirke(); });
           } else if (funkenB) sperre(kopf, funkenB.name, funkenB);
           for (const [k, g] of Object.entries(GLUT_FIGUR)) if (g.teil === teil && (!g.blow || blow || (ringe && g.ring))) regler(reihen, name + ' ', k, g);
@@ -13895,7 +12521,6 @@ input.DynamicBackgrounds-numField:focus-visible {
         const { kopf, reihen } = karte('Whole image');
         for (const [k, g] of Object.entries(GLUT_BILD)) regler(reihen, '', k, g);
         taster(kopf, 'Reset look', false, () => { o.optionen = { style: o.optionen.style || 'drift' }; for (const p of o.liste) delete p.o; baueOptionen(); wirke(); });
-        // Die Rueckfrage steckt im Knopf: Discords Fenster laegen hinter dem Editor.
         taster(kopf, o.sicher ? 'Sure? Click again' : 'Sliders for all images', false, () => {
           if (!o.sicher) {
             o.sicher = true; baueOptionen();
@@ -14004,8 +12629,6 @@ input.DynamicBackgrounds-numField:focus-visible {
         zeichne();
         if (s === 'g') { baueOptionen(); vorschau(); } else if (s === 'e') wirke();
       }, { signal });
-      /* Zoom: Das Rad vergroessert um die Stelle unter der Maus, rechte oder mittlere Taste verschiebt.
-         Die Ebene deckt die Buehne immer ganz, deshalb wird die Verschiebung begrenzt. */
       const blick = { z: 1, x: 0, y: 0 };
       function zoome(z, cx = 0, cy = 0) {
         const B = buehne.clientWidth, H = buehne.clientHeight, neu = Math.min(8, Math.max(1, z));
@@ -14041,14 +12664,14 @@ input.DynamicBackgrounds-numField:focus-visible {
       buehne.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); }, { signal });
       window.addEventListener('keydown', e => { if (e.key !== 'Escape') return; e.preventDefault(); e.stopImmediatePropagation(); schliesse(); }, { capture: true, signal });
       window.addEventListener('resize', masse, { signal });
-      /* Klicks gehoeren dem Editor: Das Fenster des Managers darunter soll sie nicht als Klick daneben sehen. */
+      // Sonst sieht der Manager darunter einen Klick daneben.
       for (const t of ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'contextmenu']) o.wurzel.addEventListener(t, e => e.stopPropagation(), { signal });
       o.optionen = {};
       o.speichere = () => ({ seite: +seite().toFixed(5), punkte: o.liste, o: o.optionen });
       zeichne();
       masse();
       try { o.hash = await glutDaten.hash(item.image); } catch (err) {
-        console.error('%c[DynamicBackgrounds] %cCould not read the image for the ember editor:', "color:#DBDCA6;font-weight:bold", "", err);
+        console.error('[DynamicBackgrounds] Could not read the image for the ember editor:', err);
         UI.showToast('This image could not be read.', { type: 'error' });
         if (offen === o) schliesse();
         return;
@@ -14061,7 +12684,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       o.optionen = { ...(alt ? alt.o : zuletzt) };
       baueOptionen();
       zeichne();
-      try { await bild.decode(); } catch (err) { /* kaputtes Bild: ohne Vorschau */ }
+      try { await bild.decode(); } catch (err) { }
       if (offen !== o) return;
       if (!prefersReducedMotion()) {
         flaeche = baueRauch(signal, () => {}, 'DynamicBackgrounds-emberCanvas', false, glutMotor);
@@ -14082,17 +12705,15 @@ input.DynamicBackgrounds-numField:focus-visible {
       UI.showToast('Ember and smoke saved.', { type: 'success' });
       schliesse();
     }
-    /** Zum naechsten sichtbaren Bild ohne Punkte, erst in derselben Kategorie; Fertiges wird vorher gespeichert. */
     async function weiter(o) {
-      // Angefangenes ginge beim Speichern verloren, auch eine mit Undo zurueckgeholte Figur.
       if (o.akt && o.akt.g !== undefined) { o.wurzel.querySelector('.DynamicBackgrounds-emberText').textContent = 'Finish this smoker first, or undo it.'; return; }
       if (o.hash && o.liste.length) { zuletzt = { ...o.optionen }; glutDaten.setze(o.hash, o.speichere()); glut.erneuere(); erfolge.pruefung(); }
       const kat = b => b.category || FALLBACK_CATEGORY;
-      const alle = (offenerManager?.bilder?.() || constants._cachedImages || []).filter(b => b.image && !privacy.sperre(kat(b)));
+      const alle = (offenerManager?.bilder?.() || runtime._cachedImages || []).filter(b => b.image && !privacy.sperre(kat(b)));
       const geordnet = [...alle].sort((a, b) => (kat(a) !== kat(o.item)) - (kat(b) !== kat(o.item)) || vergleicheNachKategorie(a, b));
       const ab = geordnet.findIndex(b => b.id === o.item.id);
       for (const b of [...geordnet.slice(ab + 1), ...geordnet.slice(0, Math.max(0, ab))]) {
-        const h = await glutDaten.hash(b.image).catch(() => null);   // unlesbar: weiter zum naechsten
+        const h = await glutDaten.hash(b.image).catch(() => null);
         if (offen !== o) return;
         if (h && !glutDaten.fuer(h)) return oeffne(b);
       }
@@ -14101,12 +12722,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     return { oeffne, schliesse, pruefe, offen: () => offen };
   }();
 
-  /* POPUP DER ERFOLGE ------------------------------------------------------------
-     Eine kleine Karte oben rechts, von Hand gebaut und am body, wie der Editor: Sie
-     soll auch erscheinen, wenn der Manager zu ist. Sie zeigt nur Name und Stufe, nie
-     ein Bild und nie einen Kategorienamen, weil sie vor Publikum aufgehen kann. Eine
-     Karte steht zur Zeit da, weitere warten. Der Hintergrund ist fest: Das Theme setzt
-     Discords Variablen auf durchsichtig, und Text darauf waere unlesbar. */
+  // Zeigt nie Bild oder Kategorienamen, weil es vor Publikum aufgehen kann.
   const erfolgePopup = function () {
     const SICHT_MS = 5000, LUECKE_MS = 350, ABGANG_MS = 220;
     const STUFE_TEXT = { bronze: 'Bronze', silver: 'Silver', gold: 'Gold', rainbow: 'Rainbow' };
@@ -14114,10 +12730,8 @@ input.DynamicBackgrounds-numField:focus-visible {
     const schlange = [];
     let wurzel = null, karte = null, abmelden = null, schlussTimer = null, abgangTimer = null, weiterTimer = null;
     const el = (tag, klasse, text) => { const e = document.createElement(tag); if (klasse) e.className = 'DynamicBackgrounds-' + klasse; if (text) e.textContent = text; return e; };
-    // Streamer Mode zaehlt auch dann, wenn das Verbergen privater Kategorien dafuer ausgeschaltet ist.
-    const unterdrueckt = () => constants.settings?.achievements?.popups === false || privacy.streamerAn() || privacy.verborgen();
-    // Das gewaehlte Design, wenn es frei und gebaut ist; default hat kein Attribut. Minimal und Retro bleiben ohne Bewegung und Glanz.
-    const popupStil = () => { const w = constants.settings?.achievements?.popupStyle; return typeof w === 'string' && w !== 'default' && erfolge.erlaubt('achievements', 'popupStyle', w) ? w : null; };
+    const unterdrueckt = () => runtime.settings?.achievements?.popups === false || privacy.streamerAn() || privacy.verborgen();
+    const popupStil = () => { const w = runtime.settings?.achievements?.popupStyle; return typeof w === 'string' && w !== 'default' && erfolge.erlaubt('achievements', 'popupStyle', w) ? w : null; };
 
     function entferne(k) {
       clearTimeout(schlussTimer); schlussTimer = null;
@@ -14136,7 +12750,6 @@ input.DynamicBackgrounds-numField:focus-visible {
     function zeigeNaechste() {
       weiterTimer = null;
       if (karte || !schlange.length) return;
-      // Ein Grund zum Unterdruecken gilt fuer alles, was wartet.
       if (unterdrueckt()) { schlange.length = 0; return; }
       const eintrag = schlange.shift();
       if (!wurzel) {
@@ -14164,7 +12777,6 @@ input.DynamicBackgrounds-numField:focus-visible {
       if (!liste?.length || unterdrueckt()) return;
       const lohn = e => e.belohnungen?.length ? 'Unlocked: ' + e.belohnungen.map(b => b.name).join(', ') : null;
       if (sammel) {
-        // Ein Level-Aufstieg ist keine Karte und zaehlt nicht mit.
         const karten = liste.filter(e => !e.level), n = liste.reduce((a, e) => a + (e.belohnungen?.length || 0), 0);
         if (karten.length) schlange.push({ name: karten.length + (karten.length === 1 ? ' achievement unlocked' : ' achievements unlocked'), stufe: 'From your collection', tier: 'gold', belohnung: n ? 'Unlocked: ' + n + (n === 1 ? ' reward' : ' rewards') : null });
       } else for (const e of liste) {
@@ -14184,34 +12796,25 @@ input.DynamicBackgrounds-numField:focus-visible {
     return { start, stoppe, wurzel: () => wurzel, wartend: () => schlange.length };
   }();
 
-  /* DAS BILD WIRD ZU RAUCH ------------------------------------------------------
-     Der Uebergang Smoke als Stroemung. Waehrend er gewaehlt ist, liegt eine Flaeche im
-     Container, die ein Worker bemalt, und das laufende Bild steht als ImageBitmap bereit,
-     damit der Wechsel ohne Wartezeit beginnt. Fehlt etwas (WebGL 2, Worker, das Bild noch
-     nicht entpackt, Fenster verborgen, Dauer 0), bleibt der Uebergang mit der Maske.
-
-     Flaeche und Bitmap sind Kopien eines Bildes. Deshalb merkt sich beides seine
-     Kategorie, und das Verbergen leert sie wie die Bildebenen. Die Flaeche wird dabei im
-     selben Augenblick unsichtbar, nicht erst, wenn der Worker geantwortet hat. */
+  // Fläche und Bitmap sind Kopien des Bildes und müssen beim Verbergen sofort weg.
   const bildRauch = function () {
     const ANLAUF_MS = 600;
     let ac = null, canvas = null, worker = null, box = null, nr = 0, unmoeglich = false;
-    let bereit = null;       // { src, kat, bitmap } des laufenden Bildes
+    let bereit = null;
     let ladeNr = 0, laufKat = null, anlauf = null, folge = null;
-    // Der wirksame Wert, nicht die Einstellung: Der Photo Mode hebt die Abdunklung per CSS auf.
-    const abdunklung = () => (box && parseFloat(getComputedStyle(box).getPropertyValue('--BgManager-dimming'))) || 0;
+    // Der wirksame Wert, weil der Photo Mode die Abdunklung per CSS aufhebt.
+    const abdunklung = () => (box && parseFloat(getComputedStyle(box).getPropertyValue('--dynbg-dimming'))) || 0;
     const gewaehlt = () => {
-      const t = constants.settings?.transition;
+      const t = runtime.settings?.transition;
       return !unmoeglich && !!t?.enabled && t.type === 'smoke' && !prefersReducedMotion();
     };
     function hoere(m) {
       if (m.was === 'unmoeglich' || m.was === 'fehler') {
         unmoeglich = true;
-        console.warn('%c[DynamicBackgrounds] %cThe smoke transition falls back to its simple form: ' + (m.text || 'WebGL 2 is not available.'), "color:#DBDCA6;font-weight:bold", "");
+        console.warn('[DynamicBackgrounds] The smoke transition falls back to its simple form: ' + (m.text || 'WebGL 2 is not available.'));
         return stoppe();
       }
-      // Nach einem Neustart des Grafiktreibers neu aufbauen, beim naechsten Wechsel steht es wieder.
-      if (m.was === 'verloren') { const b = box; haengeAb(); setTimeout(() => { if (b === viewTransition.bgContainer()) anwenden(b); }, 5000); return; }
+      if (m.was === 'verloren') { const b = box; haengeAb(); setTimeout(() => { if (b === backgroundLayer.bgContainer()) anwenden(b); }, 5000); return; }
       if (m.nr !== nr || laufKat === null) return;
       if (m.was === 'bild') { clearTimeout(anlauf); anlauf = null; box?.setAttribute('data-rauch', 'laeuft'); }
       if (m.was === 'fertig') raeume();
@@ -14222,9 +12825,7 @@ input.DynamicBackgrounds-numField:focus-visible {
       laufKat = null;
       box?.removeAttribute('data-rauch');
     }
-    /* Nach dem Container bemessen, nicht nach dem Fenster: Discords Bildebene ist hoeher als
-       das Fenster, und ein anderes Seitenverhaeltnis versetzt den Ausschnitt um ein paar
-       Pixel, das alte Bild ruckt dann beim Umschalten. */
+    // Nach dem Container bemessen: Discords Bildebene ist höher als das Fenster, sonst ruckt das Bild.
     let mass = '';
     function passeAn() {
       if (!worker || !box) return;
@@ -14271,19 +12872,17 @@ input.DynamicBackgrounds-numField:focus-visible {
       bereit = null;
     }
     function stoppe() { haengeAb(); vergiss(); }
-    function anwenden(ziel = viewTransition.bgContainer()) {
+    function anwenden(ziel = backgroundLayer.bgContainer()) {
       if (!gewaehlt()) return stoppe();
       if (!ziel) return haengeAb();
       if (box === ziel && canvas?.parentElement === ziel) return;
       haengeAb();
       baue(ziel);
     }
-    /** Haelt das Bild fuer den naechsten Wechsel bereit. */
     function merke(src, kat) {
       vergiss();
       if (!src || !gewaehlt() || !worker || privacy.sperre(kat)) return;
       const meine = ladeNr;
-      // Ueber der Grenze der Grafikkarte bliebe die Textur schwarz; mehr als 4096 sieht man ohnehin nicht.
       const passend = async bitmap => {
         const gross = Math.max(bitmap.width, bitmap.height);
         if (!(gross > 4096)) return bitmap;
@@ -14292,12 +12891,10 @@ input.DynamicBackgrounds-numField:focus-visible {
         return klein;
       };
       fetch(src).then(a => a.blob()).then(b => createImageBitmap(b)).then(passend).then(bitmap => {
-        // Inzwischen anderes Bild, abgewaehlt oder verborgen: nicht behalten.
         if (meine !== ladeNr || privacy.sperre(kat)) return bitmap.close?.();
         bereit = { src, kat, bitmap };
-      }).catch(err => console.warn('%c[DynamicBackgrounds] %cThe image could not be prepared for the smoke transition:', "color:#DBDCA6;font-weight:bold", "", err));
+      }).catch(err => console.warn('[DynamicBackgrounds] The image could not be prepared for the smoke transition:', err));
     }
-    /** Beginnt den Wechsel weg von alt, wenn alles da ist; sonst uebernimmt die Maske. */
     function beginne(alt, dauerMs) {
       if (!worker || !box || !alt || !gewaehlt() || !(dauerMs > 0) || bereit?.src !== alt || document.visibilityState !== 'visible' || privacy.sperre(bereit.kat)) return halt();
       const { bitmap, kat } = bereit;
@@ -14308,20 +12905,16 @@ input.DynamicBackgrounds-numField:focus-visible {
       laufKat = kat ?? FALLBACK_CATEGORY;
       box.setAttribute('data-rauch', 'wartet');
       let dunkel = abdunklung();
-      // Regler und Photo Mode koennen die Abdunklung mitten im Wechsel aendern.
       folge = setInterval(() => { const d = abdunklung(); if (d !== dunkel) worker?.postMessage({ dunkel: dunkel = d }); }, 50);
-      worker.postMessage({ nr: ++nr, beginne: { bild: bitmap, dauer: dauerMs / 1000, dunkel, x: 50 - zahl('--BgManager-position-x'), y: 50 - zahl('--BgManager-position-y') } }, [bitmap]);
-      // Nie laenger als der Wechsel selbst: Danach steht das neue Bild, und das alte darf nicht noch einmal erscheinen.
+      worker.postMessage({ nr: ++nr, beginne: { bild: bitmap, dauer: dauerMs / 1000, dunkel, x: 50 - zahl('--dynbg-position-x'), y: 50 - zahl('--dynbg-position-y') } }, [bitmap]);
       anlauf = setTimeout(halt, Math.min(ANLAUF_MS, dauerMs));
     }
-    /** Laufenden Rauch sofort weg. */
     function halt() {
       if (laufKat === null) return;
       nr++;
       raeume();
       worker?.postMessage({ halt: true });
     }
-    /** Verbergen: alles weg, was ein gesperrtes Bild haelt. */
     function saeubere() {
       if (laufKat !== null && privacy.sperre(laufKat)) halt();
       if (bereit && privacy.sperre(bereit.kat)) vergiss();
@@ -14330,12 +12923,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     return { anwenden, merke, beginne, saeubere, leere, haengeAb, stoppe, stand: () => ({ bereit: bereit?.src ?? null, laufKat, box: !!box }) };
   }();
 
-  /* DAS BILD ZERSPRINGT -----------------------------------------------------------
-     Der Uebergang Shatter. Beim Wechsel entsteht eine Schicht im Container mit einem Element je Scherbe
-     (scherbenPlan); sie zeigt das alte Bild, solange es faellt, und ist danach wieder weg. Das Bild
-     steckt als Kopie in jeder Scherbe, deshalb merkt sich jeder Lauf seine Kategorie, und das Verbergen
-     raeumt ihn wie die Bildebenen. Ohne Scherben (Dauer 0, Vorschau, reduzierte Bewegung, Fenster
-     verborgen) bleibt der Uebergang eine Ueberblendung. */
+  // Jede Scherbe hält eine Kopie des Bildes, deshalb räumt das Verbergen sie mit ab.
   const scherben = function () {
     const laeufe = new Set();
     function raeume(lauf) {
@@ -14344,7 +12932,6 @@ input.DynamicBackgrounds-numField:focus-visible {
       laeufe.delete(lauf);
       if (!laeufe.size) lauf.box.removeAttribute('data-scherben');
     }
-    /** Laesst das Bild (der Wert von background-image der alten Ebene) zerspringen; false, wenn nichts zu tun ist. */
     function beginne(box, bild, kat, dauerMs) {
       if (!box || !bild || !(dauerMs > 0) || prefersReducedMotion() || document.visibilityState !== 'visible') return false;
       const b = box.clientWidth, h = box.clientHeight;
@@ -14372,22 +12959,12 @@ input.DynamicBackgrounds-numField:focus-visible {
     }
     return {
       beginne,
-      /** Verbergen: Jeder Lauf, der ein gesperrtes Bild haelt, ist sofort weg. */
       saeubere() { for (const l of [...laeufe]) if (privacy.sperre(l.kat)) raeume(l); },
       leere() { for (const l of [...laeufe]) raeume(l); },
       anzahl: () => laeufe.size
     };
   }();
 
-  /* ATMOSPHAERE ---------------------------------------------------------------
-     Eine Ebene neben dem Container des Bildes, im beschnittenen Elternelement:
-     unter der Oberflaeche von Discord, ueber dem Bild, ohne Mausereignisse und
-     unabhaengig von der Skalierung der Dauereffekte. Sie entsteht von Hand und
-     nicht in der React-Komponente, damit deren Aufbau unveraendert bleibt; baseLayerBg
-     meldet beim Aufbau und Abbau, damit sie dem Container folgt. Bei "none" gibt es
-     weder Element noch Listener noch Textur. Die Bewegung steckt im CSS (nur
-     transform und opacity); hier stehen nur Aufbau, Pause und Aufraeumen. */
-  /** Der Rauch einer Ebene: im Worker, damit die Oberflaeche nicht mitrechnet; geht das nicht, im Fenster. */
   function baueRauch(signal, beiVerlust, klasse = 'DynamicBackgrounds-atmoCanvas', nachFenster = true, motor = rauchMotor) {
     const canvas = document.createElement('canvas');
     canvas.className = klasse;
@@ -14395,7 +12972,7 @@ input.DynamicBackgrounds-numField:focus-visible {
     function hoere(text) {
       if (signal.aborted) return;
       if (text === 'verloren') return beiVerlust();
-      console.warn('%c[DynamicBackgrounds] %cSmoke cannot be drawn: ' + (text === 'unmoeglich' ? 'WebGL 2 is not available.' : text), "color:#DBDCA6;font-weight:bold", "");
+      console.warn('[DynamicBackgrounds] Smoke cannot be drawn: ' + (text === 'unmoeglich' ? 'WebGL 2 is not available.' : text));
     }
     try {
       const quelle = 'const befehl=(' + rauchLaeufer + ')(' + motor + ',f=>requestAnimationFrame(f),i=>cancelAnimationFrame(i),t=>postMessage(t));onmessage=e=>befehl(e.data);';
@@ -14409,12 +12986,11 @@ input.DynamicBackgrounds-numField:focus-visible {
       sende = m => worker.postMessage(m);
     } catch (err) {
       worker?.terminate();
-      console.warn('%c[DynamicBackgrounds] %cSmoke runs without a worker:', "color:#DBDCA6;font-weight:bold", "", err);
+      console.warn('[DynamicBackgrounds] Smoke runs without a worker:', err);
       sende = rauchLaeufer(motor, f => requestAnimationFrame(f), i => cancelAnimationFrame(i), hoere);
       sende({ canvas });
       signal.addEventListener('abort', () => sende({ ende: true }));
     }
-    // Wer die Flaeche selbst bemisst (Glut), bekommt sie ohne Zuhoerer.
     if (!nachFenster) return { canvas, sende };
     const ruhig = prefersReducedMotion();
     function passeAn() {
@@ -14430,7 +13006,7 @@ input.DynamicBackgrounds-numField:focus-visible {
   const atmosphaere = function () {
     let wurzel = null, frei = null, ac = null, art = 'none', rauch = null;
     const wahl = () => {
-      const a = constants.settings?.transition?.atmosphere;
+      const a = runtime.settings?.transition?.atmosphere;
       return Object.hasOwn(atmosphereTypes, a) ? a : 'none';
     };
     function melde() {
@@ -14438,17 +13014,16 @@ input.DynamicBackgrounds-numField:focus-visible {
       const pause = atmospherePausiert({
         sichtbar: document.visibilityState === 'visible',
         fokus: document.hasFocus(),
-        pauseOhneFokus: constants.settings?.atmospherePause === true
+        pauseOhneFokus: runtime.settings?.atmospherePause === true
       });
       wurzel.toggleAttribute('data-paused', pause);
       rauch?.sende({ pause });
     }
     function setzeWerte() {
-      const t = constants.settings?.transition || {};
+      const t = runtime.settings?.transition || {};
       zeigeWert('strength', t.atmosphereStrength);
       zeigeWert('speed', t.atmosphereSpeed);
     }
-    /** Staerke oder Tempo sofort zeigen (auch beim Ziehen des Reglers). */
     function zeigeWert(was, wert) {
       if (!wurzel) return;
       const g = ATMOSPHERE_GRENZEN[was];
@@ -14487,7 +13062,6 @@ input.DynamicBackgrounds-numField:focus-visible {
       const opt = { signal: ac.signal };
       if (art === 'smoke') {
         const meins = ac;
-        // Erst nach einer Weile: Der Treiber braucht sie, und ein Dauerausfall soll keine Schleife werden.
         rauch = baueRauch(ac.signal, () => setTimeout(() => { if (ac === meins) { haengeAb(); anwenden(); } }, 5000));
         wurzel.appendChild(rauch.canvas);
       }
@@ -14495,19 +13069,17 @@ input.DynamicBackgrounds-numField:focus-visible {
       window.addEventListener('focus', melde, opt);
       window.addEventListener('blur', melde, opt);
     }
-    /** Nimmt Ebene und Listener weg, behaelt aber die Texturen (der Container wird neu aufgebaut). */
     function haengeAb() {
       ac?.abort(); ac = null;
       rauch = null;
       wurzel?.remove(); wurzel = null;
     }
-    /** Alles weg, auch die Texturen. */
     function stoppe() {
       haengeAb();
       frei?.(); frei = null;
       art = 'none';
     }
-    function anwenden(box = viewTransition.bgContainer()) {
+    function anwenden(box = backgroundLayer.bgContainer()) {
       const neu = wahl();
       if (neu === 'none') return stoppe();
       if (!box?.parentElement) return haengeAb();
@@ -14524,13 +13096,6 @@ input.DynamicBackgrounds-numField:focus-visible {
     return { anwenden, stoppe, haengeAb, zeigeWert, aktiv: () => !!wurzel };
   }();
 
-  /* PARALLAX ------------------------------------------------------------------
-     Das Bild folgt der Maus ein Stueck. Es nutzt die eigenen Eigenschaften
-     translate und scale des Containers, die sich mit dem transform der
-     Dauereffekte verbinden, statt es zu ersetzen. Gearbeitet wird nur bei
-     Mausbewegung, einmal je Bild gebuendelt; bei 0 und bei reduzierter Bewegung
-     gibt es keinen Listener. Der Container ist stets um genau den hoechsten
-     Versatz groesser, daher zeigt sich nie ein Rand. */
   const parallax = function () {
     let ac = null, box = null, raf = 0, nx = 0, ny = 0, staerke = 0;
     function schreibe() {
@@ -14558,9 +13123,9 @@ input.DynamicBackgrounds-numField:focus-visible {
       }
       box = null;
     }
-    function anwenden(wert = constants.settings?.adjustment?.parallax) {
+    function anwenden(wert = runtime.settings?.adjustment?.parallax) {
       const s = begrenzeAnpassung('parallax', wert) ?? 0;
-      const neu = viewTransition.bgContainer();
+      const neu = backgroundLayer.bgContainer();
       if (!(s > 0) || prefersReducedMotion() || !neu) return stoppe();
       if (box && box !== neu) stoppe();
       box = neu;
@@ -14577,10 +13142,6 @@ input.DynamicBackgrounds-numField:focus-visible {
     return { setze: anwenden, anwenden, stoppe, aktiv: () => !!ac };
   }();
 
-  /**  Controller for switching images */
-  /* Die Tinte waechst aus null. Die Ebene, die jetzt aktiv wird, steht mit den Endwerten da; wie beim Herz
-     steht sie fuer einen Stilabgleich auf null, damit der Browser ein Wachstum startet. Die Startorte
-     (in Pixeln der Ebene) bleiben an der Ebene, damit eine abloesende Ebene nicht springt. */
   function tintenStart(ebene, b, h) {
     if (!ebene) return;
     const st = ebene.style;
@@ -14595,428 +13156,563 @@ input.DynamicBackgrounds-numField:focus-visible {
     for (let i = 1; i <= TINTE_FLECKEN; i++) st.removeProperty('--bm-ink' + i);
   }
 
-  const viewTransition = function () {
-    let bgContainer, activeIndex = 0, domBG = [], property, originalBackground = true, cleanupPatch, currentSrc, timer;
-    // Kategorie des gezeigten Bildes (null ohne Bild): Daran erkennt anzeigeAbgleichen, ob etwas Gesperrtes laeuft.
-    let currentKat = null, previewBackupKat = null, sofortTimer = null;
-    // Kategorie je Bildebene: Mitten im Uebergang haelt die auslaufende Ebene noch das alte Bild.
-    let ebenenKat = [null, null];
-    function setzeDauer() {
-      bgContainer?.style.setProperty('--BgManager-transition-duration', (constants.settings.transition.enabled ? constants.settings.transition.duration ?? 0 : 0) + 'ms');
-    }
-    function applyProperties() {
-      bgContainer.style.setProperty('--BgManager-transition-duration', (constants.settings.transition.enabled ? constants.settings.transition.duration ?? 0 : 0) + 'ms');
-      bgContainer.setAttribute('data-transition', constants.settings.transition.type || 'fade');
-      bgContainer.setAttribute('data-ambient', constants.settings.transition.ambient || 'none');
-      applyAmbientSpeed(constants.settings.transition.ambientSpeed);
-      constants.settings.adjustment.xPosition && bgContainer?.style.setProperty('--BgManager-position-x', constants.settings.adjustment.xPosition + '%');
-      constants.settings.adjustment.yPosition && bgContainer?.style.setProperty('--BgManager-position-y', constants.settings.adjustment.yPosition + '%');
-      constants.settings.adjustment.dimming && bgContainer?.style.setProperty('--BgManager-dimming', constants.settings.adjustment.dimming);
-      constants.settings.adjustment.blur && bgContainer?.style.setProperty('--BgManager-blur', constants.settings.adjustment.blur + 'px');
-      constants.settings.adjustment.grayscale && bgContainer?.style.setProperty('--BgManager-grayscale', constants.settings.adjustment.grayscale + '%');
-      constants.settings.adjustment.saturate !== 100 && bgContainer?.style.setProperty('--BgManager-saturation', constants.settings.adjustment.saturate + '%');
-      constants.settings.adjustment.contrast !== 100 && bgContainer?.style.setProperty('--BgManager-contrast', constants.settings.adjustment.contrast + '%');
-      setFxFlags();
-      // Effekte, die ein eigenes Element oder einen Listener brauchen: nur wenn gewaehlt, und bei jedem Neuaufbau des Containers wieder.
-      uebergangsTextur.anwenden();
-      bereiteRauchVor();
-      glut.zeige(currentSrc, 0);
-      atmosphaere.anwenden(bgContainer);
-      parallax.anwenden();
-    }
-    /** Smoke gewaehlt, abgewaehlt oder Container neu: Flaeche und Bild fuer den naechsten Wechsel. */
-    function bereiteRauchVor() {
-      bildRauch.anwenden(bgContainer);
-      if (bildRauch.stand().bereit !== currentSrc) bildRauch.merke(currentSrc, currentKat);
-    }
+  // Stilabgleich im geschlossenen Zustand erzwingen, sonst startet der Browser kein Wachstum.
+  let herzZu = null;
+  function herzStart(ebene) {
+    if (!ebene) return;
+    herzZu ??= herzBeschnitt().zu;
+    ebene.style.transition = 'none';
+    ebene.style.clipPath = herzZu;
+    void ebene.offsetWidth;
+    ebene.style.transition = '';
+    ebene.style.clipPath = '';
+  }
 
-    /* Schaltet Filter und Weichzeichnung ueber data-Attribute frei - aber nur,
-       wenn sie ueberhaupt etwas bewirken.
+  function setFxFlags() {
+    const bgContainer = backgroundStage.container();
+    if (!bgContainer) return;
+    // Vom Element gelesen, weil der gespeicherte Wert beim Ziehen eines Reglers hinterherhinkt.
+    const s = bgContainer.style;
+    const zahl = (name, standard) => {
+      const v = parseFloat(s.getPropertyValue(name));
+      return Number.isNaN(v) ? standard : v;
+    };
+    const hatFilter = zahl('--dynbg-grayscale', 0) !== 0
+      || zahl('--dynbg-saturation', 100) !== 100
+      || zahl('--dynbg-contrast', 100) !== 100;
+    bgContainer.toggleAttribute('data-fx', hatFilter);
+    bgContainer.toggleAttribute('data-blur', zahl('--dynbg-blur', 0) > 0);
+  }
 
-       Ohne das lag auf beiden bildschirmfuellenden Ebenen dauerhaft ein
-       Filter, auch bei durchweg neutralen Werten. Ein Filter kostet immer eine
-       eigene Compositing-Ebene, backdrop-filter zusaetzlich das Auslesen des
-       Hintergrunds - unabhaengig davon, ob man das Ergebnis sieht. */
-    function setFxFlags() {
-      if (!bgContainer) return;
-      /* Gelesen wird vom Element, nicht aus den Einstellungen: Beim Ziehen
-         eines Reglers wird die CSS-Variable sofort gesetzt, der gespeicherte
-         Wert folgt erst danach. Aus den Einstellungen gelesen haette das
-         Attribut also stets einen Schritt hinterhergehinkt. */
-      const s = bgContainer.style;
-      const zahl = (name, standard) => {
-        const v = parseFloat(s.getPropertyValue(name));
-        return Number.isNaN(v) ? standard : v;
-      };
-      const hatFilter = zahl('--BgManager-grayscale', 0) !== 0
-        || zahl('--BgManager-saturation', 100) !== 100
-        || zahl('--BgManager-contrast', 100) !== 100;
-      bgContainer.toggleAttribute('data-fx', hatFilter);
-      bgContainer.toggleAttribute('data-blur', zahl('--BgManager-blur', 0) > 0);
-    }
+  const themeOverride = (() => {
+    const STYLE_ID = 'DynamicBackgrounds-background';
+    const COLLECT_MS = 200;
+    const HINTS = [['background', 'bg', 'wallpaper', 'backdrop'], ['image', 'img']];
 
-    /* Markiert die Zeit eines Bildwechsels.
+    let themes = null;
+    let shown = null;
+    let cleared = false;
+    let observer = null;
+    let showTimer = null;
+    let changeTimer = null;
+    let written = false;
 
-       Nur waehrend dieser Spanne liegen beide Ebenen sichtbar uebereinander -
-       dann braucht es mix-blend-mode, damit die Ueberblendung nicht
-       durchhaengt, und die zweite Ebene muss dargestellt werden. Danach ist
-       beides ueberfluessig und kostet nur.
+    const enabled = () => Boolean(runtime.settings.overwriteCSS);
+    const hidden = (image) => privacy.sperre(image.category ?? FALLBACK_CATEGORY);
 
-       Der Aufraeumer wird bei jedem Wechsel neu gesetzt; ein rasch folgender
-       zweiter Wechsel verlaengert die Spanne, statt sie vorzeitig zu beenden. */
-    let fadeTimer = null;
-    function markiereUeberblendung() {
-      if (!bgContainer) return;
-      bgContainer.toggleAttribute('data-fading', true);
-      clearTimeout(fadeTimer);
-      const dauer = constants.settings.transition.enabled
-        ? (constants.settings.transition.duration ?? 0) : 0;
-      fadeTimer = setTimeout(() => {
-        bgContainer?.toggleAttribute('data-fading', false);
-        fadeTimer = null;
-      }, dauer + 80);   /* etwas Zuschlag, damit nichts mitten im Ausblenden abreisst */
-    }
-    // Use React component instead of DOM manipulation, as Discord sometimes removes those.
-    function baseLayerBg() {
-      const containerRef = useRef();
-      const bg0Ref = useRef();
-      const bg1Ref = useRef();
-      useEffect(() => {
-        bgContainer = containerRef.current;
-        domBG = [bg0Ref.current, bg1Ref.current];
-        applyProperties();
-        return () => {
-          parallax.stoppe();
-          bildRauch.haengeAb();
-          scherben.leere();
-          glut.haengeAb();
-          atmosphaere.haengeAb();
-          bgContainer = null;
-          domBG = [];
+    function collect(rules, found) {
+      for (const rule of rules) {
+        if (rule.selectorText && rule.style) {
+          for (const name of rule.style) {
+            if (!name.startsWith('--') || found.has(name)) continue;
+            if (rule.style.getPropertyValue(name).trim().startsWith('url')) {
+              found.set(name, rule.selectorText);
+            }
+          }
         }
-      }, []);
-      return jsx('div', {
-        ref: containerRef,
-        className: 'DynamicBackgrounds-bgContainer',
-        children: [
-          jsx('div', { ref: bg0Ref, className: 'DynamicBackgrounds-bg' + (activeIndex === 0 ? ' active' : ''), style: activeIndex === 0 && currentSrc ? { backgroundImage: 'linear-gradient(rgba(0,0,0,var(--BgManager-dimming,0)), rgba(0,0,0,var(--BgManager-dimming,0))), url(' + currentSrc + ')' } : null }),
-          jsx('div', { ref: bg1Ref, className: 'DynamicBackgrounds-bg' + (activeIndex === 1 ? ' active' : ''), style: activeIndex === 1 && currentSrc ? { backgroundImage: 'linear-gradient(rgba(0,0,0,var(--BgManager-dimming,0)), rgba(0,0,0,var(--BgManager-dimming,0))), url(' + currentSrc + ')' } : null })
-        ]
-      })
-    }
-    function create() {
-      // Target: 718813 - renderArtisanalHack()
-      const mod = Webpack.getBySource("\"disable-adaptive-theme\":");
-      const ThemeProviderKey = mod && Object.keys(mod).filter((key) => (source =>
-        ['"disable-adaptive-theme":'].every(str => source.includes(str))
-      )(mod[key].toString()))[0];
-      if (!ThemeProviderKey) {
-        console.error('%c[DynamicBackgrounds] %cCannot patch ThemeProvider: the internal string "disable-adaptive-theme:" was not found in Discord\'s bundle anymore. Discord likely changed this internal component; the Webpack.getBySource() filter in viewTransition.create() needs to be updated to match the current build.', "color:#DBDCA6;font-weight:bold", "");
-        throw new Error("Cannot patch ThemeProvider");
+        if (rule.cssRules) collect(rule.cssRules, found);
       }
-      cleanupPatch = Patcher.after(meta.slug, mod, ThemeProviderKey, (_, __, returnVal) => {
-        if (returnVal.props?.children?.props?.className?.includes(constants.baseLayer.bg))
-          returnVal.props.children.props.children = jsx(baseLayerBg)
-      })
-      forceRerenderElement('.' + constants.baseLayer.bg);
     }
-    /* ---- Live-Vorschau ----
-       Faehrt man im Raster ueber ein Bild, wird es kurz als echter Hintergrund
-       gezeigt und beim Wegfahren wieder zurueckgesetzt. Bewusst OHNE die
-       Auswahl zu aendern: es wird nichts gespeichert, nur angezeigt.
-       previewBackup merkt sich das zuvor aktive Bild. */
-    let previewBackup = null;
 
-    /* Waehrend der Vorschau: Uebergangsdauer 0 und Diashow angehalten. Die
-       Vorschau soll zeigen, wie ein Bild wirkt - nicht den Uebergang vorfuehren. */
+    function choose(found) {
+      const names = [...found.keys()];
+      if (names.length === 1) return names[0];
+      for (const hints of HINTS) {
+        const match = names.find((name) => hints.some((hint) => name.toLowerCase().includes(hint)));
+        if (match) return match;
+      }
+      return null;
+    }
+
+    function read() {
+      const sheets = [...document.styleSheets];
+      const result = [];
+      for (const element of document.querySelectorAll('bd-head bd-themes style')) {
+        const sheet = sheets.find((entry) => entry.ownerNode === element);
+        if (!sheet) continue;
+        const found = new Map();
+        try {
+          collect(sheet.cssRules, found);
+        } catch (error) {
+          console.warn('[DynamicBackgrounds] Could not read a theme stylesheet, skipping it.', error);
+          continue;
+        }
+        const name = choose(found);
+        if (name) result.push({ selector: found.get(name), name });
+      }
+      return result;
+    }
+
+    function restore() {
+      if (!written) return;
+      DOM.removeStyle(STYLE_ID);
+      written = false;
+    }
+
+    function cancelShow() {
+      clearTimeout(showTimer);
+      showTimer = null;
+    }
+
+    function currentImage() {
+      if (shown || cleared) return shown;
+      return runtime._cachedImages?.find((entry) => entry.selected) ?? null;
+    }
+
+    function apply() {
+      const image = currentImage();
+      // Die Sperre erst beim Schreiben prüfen, sie kann sich während der Wartezeit ändern.
+      if (!enabled() || !image?.src || hidden(image) || !themes?.length) {
+        restore();
+        return;
+      }
+      const src = String(image.src).replace(/['\\\n\r\f]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `);
+      const css = themes
+        .map(({ selector, name }) => `${selector} {${name}: url('${src}') !important;}`)
+        .join('\n');
+      DOM.addStyle(STYLE_ID, css);
+      written = true;
+    }
+
+    function refresh() {
+      cancelShow();
+      themes = read();
+      apply();
+    }
+
+    function show(src, category) {
+      const first = !shown;
+      shown = { src, category };
+      cleared = false;
+      cancelShow();
+      if (!enabled()) return;
+      themes ??= read();
+      if (first && !hidden(shown)) {
+        showTimer = setTimeout(() => {
+          showTimer = null;
+          apply();
+        }, backgroundStage.duration());
+      } else {
+        apply();
+      }
+    }
+
+    function onThemeChange() {
+      clearTimeout(changeTimer);
+      changeTimer = setTimeout(() => {
+        changeTimer = null;
+        themes = read();
+        if (showTimer === null) apply();
+      }, COLLECT_MS);
+    }
+
+    function start() {
+      if (observer) return;
+      const target = document.querySelector('bd-head bd-themes');
+      if (!target) {
+        console.warn('[DynamicBackgrounds] Theme container not found, theme changes are not watched.');
+        return;
+      }
+      observer = new MutationObserver(onThemeChange);
+      observer.observe(target, { childList: true, subtree: true, characterData: true, attributes: true });
+    }
+
+    function stop() {
+      observer?.disconnect();
+      observer = null;
+      clearTimeout(changeTimer);
+      changeTimer = null;
+      cancelShow();
+      themes = null;
+      restore();
+    }
+
+    function clear() {
+      cancelShow();
+      shown = null;
+      cleared = true;
+      restore();
+    }
+
+    return { start, stop, refresh, show, clear };
+  })();
+
+  const backgroundStage = (() => {
+    const NEEDLE = '"disable-adaptive-theme":';
+    const FADE_MARGIN = 80;
+    const layerCategory = new WeakMap();
+
+    let container = null;
+    let current = { src: '', category: null };
+    let held = false;
+    let fadeTimer = null;
+    let restoreTimer = null;
+    let unpatch = null;
+    const heldLayers = new Set();
+
+    const duration = () => {
+      const { enabled, duration: ms } = runtime.settings.transition;
+      return enabled ? ms : 0;
+    };
+
+    const activeDuration = () => (held || restoreTimer !== null ? 0 : duration());
+
+    const applyDuration = () => {
+      container?.style.setProperty('--dynbg-transition-duration', `${activeDuration()}ms`);
+    };
+
+    const layers = () => [container.children[0], container.children[1]];
+
+    const imageValue = (src) => {
+      const shade = 'rgba(0, 0, 0, var(--dynbg-dimming, 0))';
+      const url = String(src).replace(/["\\]/g, '\\$&').replace(/\r\n?|\n|\f/g, '\\a ');
+      return `linear-gradient(${shade}, ${shade}), url("${url}")`;
+    };
+
+    const fillLayer = (layer, src, category) => {
+      layer.style.backgroundImage = imageValue(src);
+      layerCategory.set(layer, category);
+    };
+
+    const emptyLayer = layer => {
+      layer.style.backgroundImage = '';
+      layer.classList.remove('active');
+      layerCategory.delete(layer);
+    };
+
+    const stopRestore = () => {
+      clearTimeout(restoreTimer);
+      restoreTimer = null;
+    };
+
+    const stopFade = () => {
+      clearTimeout(fadeTimer);
+      fadeTimer = null;
+      container?.removeAttribute('data-fading');
+    };
+
+    const dropHeld = (locked = () => true) => {
+      for (const copy of heldLayers) {
+        if (!locked(copy)) continue;
+        copy.remove();
+        heldLayers.delete(copy);
+      }
+    };
+
+    // Die ausscheidende Ebene wird gleich neu belegt, ohne stehende Kopie risse dort ein Loch auf.
+    const holdLayer = layer => {
+      const copy = layer.cloneNode(false);
+      const { transform, opacity } = getComputedStyle(layer);
+      copy.classList.remove('active');
+      Object.assign(copy.style, { transform, opacity, transition: 'none', zIndex: '-1' });
+      layerCategory.set(copy, layerCategory.get(layer));
+      heldLayers.add(copy);
+      container.appendChild(copy);
+    };
+
+    const prepareSmoke = () => {
+      if (!container) return;
+      bildRauch.anwenden(container);
+      const { src, category } = current;
+      if (src && bildRauch.stand().bereit !== src) bildRauch.merke(src, category);
+    };
+
+    const applyValues = () => {
+      for (const [key, { variable, einheit }] of Object.entries(ANPASSUNGEN)) {
+        const value = runtime.settings.adjustment[key];
+        if (key === 'parallax' || value === undefined) continue;
+        container.style.setProperty(variable, `${value}${einheit ?? ''}`);
+      }
+      const { type, ambient } = runtime.settings.transition;
+      container.setAttribute('data-transition', type || 'fade');
+      container.setAttribute('data-ambient', ambient || 'none');
+      applyDuration();
+    };
+
+    const attach = node => {
+      container = node;
+      if (current.src && privacy.sperre(current.category)) {
+        current = { src: '', category: null };
+        verwerfeAccents();
+        themeOverride.clear();
+      }
+      const { src, category } = current;
+      // Bild vor allem anderen setzen: Sobald der Stil berechnet ist, würde es eingeblendet.
+      if (src) {
+        const [first] = layers();
+        fillLayer(first, src, category);
+        first.classList.add('active');
+      }
+      applyValues();
+      applyAmbientSpeed(runtime.settings.transition.ambientSpeed);
+      setFxFlags();
+      uebergangsTextur.anwenden();
+      prepareSmoke();
+      if (src) glut.zeige(src, 0);
+      atmosphaere.anwenden(container);
+      parallax.anwenden();
+    };
+
+    const detach = node => {
+      if (!container || node !== container) return;
+      stopFade();
+      dropHeld();
+      stopRestore();
+      parallax.stoppe();
+      bildRauch.haengeAb();
+      scherben.leere();
+      glut.haengeAb();
+      atmosphaere.haengeAb();
+      container = null;
+    };
+
+    const Stage = () => {
+      const ref = useRef(null);
+      useLayoutEffect(() => {
+        const node = ref.current;
+        attach(node);
+        return () => detach(node);
+      }, []);
+      return jsx(
+        'div',
+        // Lovelace erkennt das Plugin an dieser Klasse, ein neuer Name muss auch ins Theme.
+        { ref, className: 'DynamicBackgrounds-bgContainer' },
+        jsx('div', { className: 'DynamicBackgrounds-bg' }),
+        jsx('div', { className: 'DynamicBackgrounds-bg' })
+      );
+    };
+
+    const paint = (src, category, previous, ms) => {
+      const fresh = src !== previous;
+      const type = container.getAttribute('data-transition');
+      const width = container.clientWidth;
+      const height = container.clientHeight;
+      const sized = width > 0 && height > 0;
+      const hidden = document.hidden;
+      const [first, second] = layers();
+      const active = [first, second].find(layer => layer.classList.contains('active'));
+
+      if (sized && type === 'heart') {
+        container.style.setProperty('--bm-herz-r', `${herzEndgroesse(width, height)}px`);
+      }
+      if (fresh) bildRauch.beginne(previous, ms);
+      if (sized && type === 'pixel') {
+        container.style.setProperty('--bm-px-t', `${pixelTexel(width, height)}px`);
+      }
+      if (sized && type === 'shatter' && fresh && previous && active) {
+        scherben.beginne(container, active.style.backgroundImage, layerCategory.get(active), ms);
+      }
+
+      const slides = !hidden && ms > 0 && (type === 'slide' || type === 'slideup');
+      const interrupted = slides && fadeTimer !== null && Boolean(active);
+      if (interrupted) holdLayer(active === first ? second : first);
+      else dropHeld();
+
+      stopFade();
+      if (hidden) {
+        const target = active ?? first;
+        fillLayer(target, src, category);
+        target.classList.add('active');
+      } else {
+        const next = active === first ? second : first;
+        if (ms > 0) container.setAttribute('data-fading', '');
+        if (sized && type === 'heart') herzStart(next);
+        if (sized && type === 'ink') tintenStart(next, width, height);
+        fillLayer(next, src, category);
+        if (interrupted) next.style.transition = 'none';
+        next.removeAttribute('data-raus');
+        // Erzwingt den Ausgangsstil, ohne ihn gäbe es keinen Übergang.
+        void next.offsetWidth;
+        if (interrupted) next.style.transition = '';
+        active?.setAttribute('data-raus', '');
+        active?.classList.remove('active');
+        next.classList.add('active');
+        if (ms > 0) fadeTimer = setTimeout(() => { stopFade(); dropHeld(); }, ms + FADE_MARGIN);
+      }
+
+      if (fresh) glut.zeige(src, ms);
+      if (ms > 0 && bildRauch.stand().bereit !== src) bildRauch.merke(src, category);
+    };
+
+    const show = (src, category = FALLBACK_CATEGORY, options = {}) => {
+      category ??= FALLBACK_CATEGORY;
+      if (!src || privacy.sperre(category)) return;
+      const previous = current.src;
+      current = { src, category };
+      publishAccents(src);
+
+      if (container) {
+        stopRestore();
+        const ms = options.sofort || held ? 0 : duration();
+        container.style.setProperty('--dynbg-transition-duration', `${ms}ms`);
+        paint(src, category, previous, ms);
+        // Der Timer allein genügt nicht: Hängt der Renderer, wäre die Dauer 0 nie berechnet.
+        if (options.sofort) void container.offsetWidth;
+        if (options.sofort && !held) {
+          restoreTimer = setTimeout(() => {
+            restoreTimer = null;
+            if (held) return;
+            applyDuration();
+            prepareSmoke();
+          }, FADE_MARGIN);
+        }
+      }
+      themeOverride.show(src, category);
+    };
+
+    const remove = () => {
+      current = { src: '', category: null };
+      stopRestore();
+      stopFade();
+      dropHeld();
+      if (container) layers().forEach(emptyLayer);
+      applyDuration();
+      bildRauch.leere();
+      scherben.leere();
+      glut.leere();
+      verwerfeAccents();
+      themeOverride.clear();
+    };
+
+    const clearLocked = () => {
+      if (container) {
+        for (const layer of layers()) {
+          if (layerCategory.has(layer) && privacy.sperre(layerCategory.get(layer))) emptyLayer(layer);
+        }
+        dropHeld(copy => privacy.sperre(layerCategory.get(copy)));
+      }
+      if (current.src && privacy.sperre(current.category)) current = { src: '', category: null };
+      bildRauch.saeubere();
+      scherben.saeubere();
+    };
+
+    const holdDuration = hold => {
+      held = hold;
+      applyDuration();
+    };
+
+    const rerender = () => rerenderArea(`.${runtime.baseLayer.bg}`);
+
+    const install = () => {
+      const module = Webpack.getBySource(NEEDLE);
+      const key = module && Object.keys(module).find(name =>
+        typeof module[name] === 'function' && module[name].toString().includes(NEEDLE));
+      if (!key) {
+        const message = '[DynamicBackgrounds] Could not find the place to insert the background layer.';
+        console.error(message);
+        throw new Error(message);
+      }
+      unpatch?.();
+      unpatch = Patcher.after(meta.slug, module, key, (_, args, result) => {
+        const child = result?.props?.children;
+        if (child?.props?.className?.split(' ').includes(runtime.baseLayer.bg)) {
+          child.props.children = jsx(Stage);
+        }
+      });
+      rerender();
+    };
+
+    const destroy = () => {
+      const patched = unpatch !== null;
+      unpatch?.();
+      unpatch = null;
+      detach(container);
+      stopRestore();
+      current = { src: '', category: null };
+      held = false;
+      themeOverride.clear();
+      if (patched) rerender();
+    };
+
+    return {
+      install,
+      destroy,
+      show,
+      remove,
+      container: () => container,
+      currentSrc: () => current.src,
+      currentCategory: () => current.category,
+      clearLocked,
+      holdDuration,
+      applyDuration,
+      duration,
+      prepareSmoke
+    };
+  })();
+
+  const backgroundLayer = function () {
+    let previewBackup = null, previewBackupKat = null;
+
     function previewImage(src, kat) {
-      if (!src || src === currentSrc) return;
+      if (!src || src === backgroundStage.currentSrc()) return;
       if (privacy.sperre(kat)) return;
       if (previewBackup === null) {
-        previewBackup = currentSrc;
-        previewBackupKat = currentKat;
-        bgContainer?.style.setProperty('--BgManager-transition-duration', '0ms');
-        // pause() statt stop(): die Restlaufzeit bleibt erhalten
-        try { slideShowManager.pause(); } catch (err) {}
+        previewBackup = backgroundStage.currentSrc();
+        previewBackupKat = backgroundStage.currentCategory();
+        backgroundStage.holdDuration(true);
+        // pause() statt stop(), damit die Restlaufzeit erhalten bleibt.
+        try { slideshowClock.pause(); } catch (err) {}
       }
-      setImage(src, kat);
+      backgroundStage.show(src, kat);
     }
 
-    /** Uebergangsdauer und Diashow-Takt wieder so herstellen wie vor der Vorschau. */
     function restoreAfterPreview() {
-      bgContainer?.style.setProperty('--BgManager-transition-duration',
-        (constants.settings.transition.enabled ? constants.settings.transition.duration ?? 0 : 0) + 'ms');
-      bereiteRauchVor();
-      try { slideShowManager.resume(); } catch (err) {}
+      backgroundStage.holdDuration(false);
+      backgroundStage.prepareSmoke();
+      try { slideshowClock.resume(); } catch (err) {}
     }
 
-    /** Maus verlaesst das Bild: vorheriges Bild zurueckholen. */
     function endPreview() {
       if (previewBackup === null) return;
       const restore = previewBackup, restoreKat = previewBackupKat;
       previewBackup = null;
       previewBackupKat = null;
-      // Wurde das vorherige Bild waehrend der Vorschau gesperrt, kehrt es nicht zurueck.
-      if (restore) { if (privacy.sperre(restoreKat)) leere(); else setImage(restore, restoreKat); }
+      if (!restore || privacy.sperre(restoreKat)) leere(); else backgroundStage.show(restore, restoreKat);
       restoreAfterPreview();
     }
 
-    /* Nimmt das gezeigte Bild aus beiden Ebenen, ohne Uebergang: Style der Ebenen,
-       Quelle fuer overwriteCSS, wartender Timer, Akzentfarben und eine laufende
-       Vorschau. Die inaktive Ebene haelt sonst das alte Bild, auch wenn sie
-       unsichtbar ist. */
-    function leere() {
-      const warVorschau = previewBackup !== null;
-      previewBackup = null;
-      previewBackupKat = null;
-      currentSrc = undefined;
-      currentKat = null;
-      timer && (clearTimeout(timer), timer = null);
-      clearTimeout(fadeTimer);
-      fadeTimer = null;
-      originalBackground = true;
-      DOM.removeStyle('DynamicBackgrounds-background');
-      verwerfeAccents();
-      bgContainer?.removeAttribute('data-fading');
-      bildRauch.leere();
-      scherben.leere();
-      glut.leere();
-      domBG.forEach(e => { e.style.backgroundImage = ''; e.classList.remove('active'); });
-      ebenenKat = [null, null];
-      if (warVorschau) { try { slideShowManager.resume(); } catch (err) {} }
-      sofortBeginn();
-      sofortEnde();
-    }
-    /* Leert jede Ebene, die ein inzwischen gesperrtes Bild haelt, auch die
-       auslaufende mitten in einem Uebergang. */
-    function saeubere() {
-      bildRauch.saeubere();
-      scherben.saeubere();
-      domBG.forEach((e, i) => {
-        if (ebenenKat[i] == null || !privacy.sperre(ebenenKat[i])) return;
-        e.style.backgroundImage = '';
-        ebenenKat[i] = null;
-      });
-    }
-    /* Uebergangsdauer 0 fuer die Zeit, in der gewechselt wird, danach wieder die
-       eingestellte (ausser eine Vorschau haelt sie bei 0). */
-    function sofortBeginn() { bgContainer?.style.setProperty('--BgManager-transition-duration', '0ms'); }
-    function sofortEnde() {
-      if (!bgContainer) return;
-      void bgContainer.offsetWidth;   // rechnet den Stil mit Dauer 0 durch, bevor die Dauer zurueckkehrt
-      clearTimeout(sofortTimer);
-      sofortTimer = setTimeout(() => { sofortTimer = null; if (previewBackup === null) { setzeDauer(); bereiteRauchVor(); } }, 80);
-    }
-
-    /* Klick waehrend der Vorschau: Bild bleibt, Vorschau-Zustand endet.
-       Ohne das bliebe die Diashow dauerhaft angehalten. */
     function commitPreview() {
       if (previewBackup === null) return;
       previewBackup = null;
       restoreAfterPreview();
     }
 
-    /* Das Herz waechst aus dem geschlossenen Herz. Die Ebene, die jetzt aktiv wird, kann
-       noch das alte Bild eines frueheren Wechsels halten (offen, ohne Beschnitt); damit der
-       Browser dort ein Wachstum startet, steht sie fuer einen Stilabgleich geschlossen da.
-       Im Ruhezustand tragen die Ebenen keinen Beschnitt. */
-    let herzZu = null;
-    function herzStart(ebene) {
-      if (!ebene) return;
-      herzZu ??= herzBeschnitt().zu;
-      ebene.style.transition = 'none';
-      ebene.style.clipPath = herzZu;
-      void ebene.offsetWidth;
-      ebene.style.transition = '';
-      ebene.style.clipPath = '';
-    }
-
-    /** @param {string} src  */
-    function setImage(src, kat, optionen = {}) {
-      // Letzte Pruefung am Ort des Zeigens: Ein verborgenes privates Bild kommt hier nie durch.
-      if (src && privacy.sperre(kat)) return;
-      const vorher = currentSrc;
-      currentSrc = src;
-      currentKat = src ? (kat || FALLBACK_CATEGORY) : null;
-      /* Einziger Punkt, durch den jeder Bildwechsel laeuft: Diashow,
-         Handauswahl, Live-Vorschau und Start. Deshalb steht es hier und nicht
-         an vier Aufrufstellen. */
-      publishAccents(src);
-      if (domBG.length === 2) {
-        if (optionen.sofort) sofortBeginn();
-        const herz = bgContainer?.getAttribute('data-transition') === 'heart';
-        // Das Herz muss am Ende jede Ecke decken: Die noetige Groesse haengt vom Fenster ab und wird je Wechsel gesetzt.
-        if (herz) bgContainer.style.setProperty('--bm-herz-r', herzEndgroesse(bgContainer.clientWidth, bgContainer.clientHeight) + 'px');
-        // Die Dauer am Element gilt, nicht die Einstellung: Vorschau und sofortiger Wechsel setzen sie auf 0.
-        const dauerJetzt = parseFloat(bgContainer?.style.getPropertyValue('--BgManager-transition-duration')) || 0;
-        if (src !== vorher) bildRauch.beginne(vorher, dauerJetzt);
-        const art = bgContainer?.getAttribute('data-transition');
-        if (art === 'pixel') bgContainer.style.setProperty('--bm-px-t', pixelTexel(bgContainer.clientWidth, bgContainer.clientHeight) + 'px');
-        // Die Scherben nehmen das Bild der Ebene, die gleich abgeloest wird: Bild und Kategorie vor dem Umschalten.
-        if (art === 'shatter' && src !== vorher && vorher) scherben.beginne(bgContainer, domBG[activeIndex].style.backgroundImage, ebenenKat[activeIndex], dauerJetzt);
-        document.visibilityState === 'visible' && (activeIndex ^= 1);
-        if (herz) herzStart(domBG[activeIndex]);
-        if (art === 'ink') tintenStart(domBG[activeIndex], bgContainer.clientWidth, bgContainer.clientHeight);
-        domBG[activeIndex].style.backgroundImage = 'linear-gradient(rgba(0,0,0,var(--BgManager-dimming,0)), rgba(0,0,0,var(--BgManager-dimming,0))), url(' + src + ')';
-        domBG[activeIndex].classList.add('active');
-        domBG[activeIndex ^ 1].classList.remove('active');
-        ebenenKat[activeIndex] = currentKat;
-        markiereUeberblendung();
-        if (optionen.sofort) sofortEnde();
-        if (src !== vorher) glut.zeige(src, dauerJetzt);
-        // Nicht fuer Vorschauen: Das Bild wird erst geholt, wenn die Dauer zurueck ist (bereiteRauchVor).
-        if (dauerJetzt > 0 && bildRauch.stand().bereit !== src) bildRauch.merke(src, currentKat);
-      }
-      if (!property || !constants.settings.overwriteCSS) return;
-      if (originalBackground) {
-        originalBackground = false;
-        timer = setTimeout(() => {
-          DOM.removeStyle('DynamicBackgrounds-background');
-          DOM.addStyle('DynamicBackgrounds-background', property.map(e => `${e.selector} {${e.property}: url('${src}') !important;}`).join('\n'));
-          timer = null;
-        }, constants.settings.transition.duration)
-      } else {
-        DOM.removeStyle('DynamicBackgrounds-background');
-        DOM.addStyle('DynamicBackgrounds-background', property.map(e => `${e.selector} {${e.property}: url('${src}') !important;}`).join('\n'));
-      }
-    }
-    function removeImage() {
-      bildRauch.leere();
-      scherben.leere();
-      glut.leere();
-      domBG.forEach(e => e.classList.remove('active'));
-      originalBackground = true
-      DOM.removeStyle('DynamicBackgrounds-background');
-    }
-    function destroy() {
-      cleanupPatch?.();
-      constants.baseLayer?.bg && forceRerenderElement('.' + constants.baseLayer.bg);
-      timer && (clearTimeout(timer), timer = null);
-      originalBackground = true;
-      DOM.removeStyle('DynamicBackgrounds-background');
-      bgContainer = null;
-      currentSrc = null;
-      currentKat = null;
-      ebenenKat = [null, null];
-      previewBackup = null;   // sonst haengt eine laufende Vorschau nach
+    function leere() {
+      const warVorschau = previewBackup !== null;
+      previewBackup = null;
       previewBackupKat = null;
-      clearTimeout(sofortTimer);
-      sofortTimer = null;
-      activeIndex = 0;
-      domBG = [];
+      if (warVorschau) backgroundStage.holdDuration(false);
+      backgroundStage.remove();
+      if (warVorschau) { try { slideshowClock.resume(); } catch (err) {} }
     }
-    function setProperty(overwrite = true) {
-      const themes = document.querySelectorAll('bd-head  bd-themes style');
-      if (!themes?.length) return;
-      const foundProperties = [];
-      for (const theme of themes) {
-        const sheet = [...document.styleSheets].find(sheet => sheet.ownerNode === theme);
-        if (!sheet) continue;
-        const cssVariables = {};
 
-        // Iterate through the CSS rules in the stylesheet
-        for (const rule of sheet.cssRules) {
-          if (!rule || rule instanceof CSSImportRule || !(rule instanceof CSSStyleRule)) continue;
-          for (const customProperty of rule.style) {
-            if (customProperty.startsWith('--')) {
-              const value = rule.style.getPropertyValue(customProperty).trim();
-              if (value.startsWith('url')) {
-                if (!cssVariables[customProperty])
-                  cssVariables[customProperty] = { value, selectors: [] };
-                cssVariables[customProperty].selectors.push(rule.selectorText || ':root');
-              }
-            }
-          }
-        }
-        // auf tatsaechlichen Inhalt pruefen, nicht auf das Objekt selbst
-        if (!Object.keys(cssVariables).length) continue;
-        let customProperty;
-        block: if (Object.keys(cssVariables).length === 1) {
-          customProperty = Object.keys(cssVariables)[0];
-        } else {
-          for (const key of Object.keys(cssVariables)) { // prioritize background, bg, backdrop
-            if (['background', 'bg', 'wallpaper', 'backdrop'].some(e => key.toLowerCase().includes(e))) {
-              customProperty = key;
-              break block;
-            }
-          }
-          for (const key of Object.keys(cssVariables)) { // if no variable is found, look for images.
-            if (['image', 'img'].some(e => key.toLowerCase().includes(e))) {
-              customProperty = key;
-              break block;
-            }
-          }
-        }
-        if (!customProperty) continue;
-        foundProperties.push({ property: customProperty, selector: cssVariables[customProperty].selectors[0] });
-      }
-      if (!foundProperties.length) return (property = null);
-      property = foundProperties;
-      if (overwrite) {
-        // Aus dem Zwischenspeicher: Nur dort hat das laufende Bild eine Quelle, die in dieser Sitzung noch lebt.
-        const image = (constants._cachedImages || []).find(e => e.selected && e.src && !privacy.sperre(e.category || FALLBACK_CATEGORY));
-        if (image) {
-          DOM.removeStyle('DynamicBackgrounds-background');
-          DOM.addStyle('DynamicBackgrounds-background', property.map(e => `${e.selector} {${e.property}: url('${image.src}') !important;}`).join('\n'));
-        }
-      }
+    function destroy() {
+      previewBackup = null;
+      previewBackupKat = null;
+      backgroundStage.holdDuration(false);
+      backgroundStage.destroy();
     }
-    return { create, setImage, removeImage, destroy, bereiteRauchVor, bgContainer: () => bgContainer, setProperty, previewImage, endPreview, commitPreview, setFxFlags, leere, saeubere, gezeigteKategorie: () => currentKat, zeigtBild: () => !!currentSrc }
+
+    return {
+      create: backgroundStage.install, setImage: backgroundStage.show, removeImage: leere, destroy,
+      bereiteRauchVor: backgroundStage.prepareSmoke, bgContainer: backgroundStage.container,
+      setProperty: themeOverride.refresh, previewImage, endPreview, commitPreview, setFxFlags, leere,
+      saeubere: backgroundStage.clearLocked, gezeigteKategorie: backgroundStage.currentCategory,
+      zeigtBild: () => !!backgroundStage.currentSrc()
+    }
   }();
 
-  const themeObserver = function () {
-    let nodeObserver, debounceTimer;
-    function start() {
-      if (nodeObserver) stop();
+  // BetterDiscord wertet @updateUrl nicht aus. Discords CSP blockt fetch(), BdApi.Net.fetch geht
+  // daran vorbei.
 
-      // <bd-themes> fehlt, wenn das Theme in Custom CSS oder Vencord QuickCSS liegt.
-      // observe(null) wuerde werfen und das Plugin ueber das catch deaktivieren.
-      const target = document.querySelector('bd-head bd-themes');
-      if (!target) {
-        console.warn('%c[DynamicBackgrounds] %cNo <bd-themes> found - overwriteCSS is being skipped. The plugin keeps running normally and uses its own background layer.', "color:#DBDCA6;font-weight:bold", "");
-        return;
-      }
-
-      // setProperty() iteriert durch alle CSS-Regeln aller Themes - deshalb entprellt.
-      nodeObserver = new MutationObserver(() => {
-        clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => viewTransition.setProperty(), 200);
-      })
-      nodeObserver.observe(target, { childList: true, subtree: true });
-    }
-    function stop() {
-      DOM.removeStyle('DynamicBackgrounds-background');
-      clearTimeout(debounceTimer);
-      debounceTimer = null;
-      nodeObserver?.disconnect();
-      nodeObserver = null;
-    }
-    return { start, stop }
-  }();
-
-  /* --------------------------------------------------------------------------
-     UPDATE-PRUEFUNG
-
-     BetterDiscord wertet @updateUrl im Kopf dieser Datei NICHT aus - ohne
-     Code hier ist der Eintrag reine Deko. Also selbst machen: beim Start die
-     Fassung auf GitHub holen, @version vergleichen, und bei einer neueren
-     Fassung anbieten, die Datei zu ersetzen. BetterDiscord bemerkt die
-     geaenderte Datei von allein und laedt neu.
-
-     Ueber normales fetch() laeuft das nicht: Discords CSP blockt fremde
-     Hosts. BdApi.Net.fetch geht ueber den Hauptprozess daran vorbei.
-     ----------------------------------------------------------------------- */
-
-  const UPDATE_VERZOEGERUNG = 8000;   // Discord erst in Ruhe starten lassen
+  const UPDATE_VERZOEGERUNG = 8000;
   let updateTimer = null;
+  let nachFehlstart = false;
 
-  // Nur den Kopf durchsuchen - im Rumpf koennte '@version' als Text stehen.
   function versionAus(text) {
     return /@version\s+([0-9][0-9A-Za-z.\-+]*)/.exec(String(text).slice(0, 2000))?.[1] ?? null;
   }
 
-  // Stellenweiser Zahlenvergleich: '3.10.0' ist neuer als '3.9.0'. Ein reiner
-  // Textvergleich wuerde hier das Gegenteil behaupten.
   function istNeuer(fern, lokal) {
     const teile = v => String(v ?? '').split('.').map(n => parseInt(n, 10) || 0);
     const a = teile(fern);
@@ -15034,8 +13730,7 @@ input.DynamicBackgrounds-numField:focus-visible {
 
     let inhalt;
     try {
-      // Cache-Buster: raw.githubusercontent liefert sonst minutenlang die
-      // alte Fassung aus, und der Update-Check meldet nichts.
+      // Cache-Buster, raw.githubusercontent liefert sonst minutenlang die alte Fassung.
       const trenner = meta.updateUrl.includes('?') ? '&' : '?';
       const antwort = await BdApi.Net.fetch(meta.updateUrl + trenner + 't=' + Date.now(),
         { headers: { 'Cache-Control': 'no-cache' } });
@@ -15043,16 +13738,13 @@ input.DynamicBackgrounds-numField:focus-visible {
 
       inhalt = await antwort.text();
 
-      // Wichtig: Eine falsche URL liefert eine HTML-Fehlerseite mit Status 200
-      // statt einer Addon-Datei. Ohne diese Pruefung wuerde die einfach ueber
-      // das laufende Plugin geschrieben und es waere kaputt.
+      // Eine falsche URL liefert eine HTML-Fehlerseite mit Status 200, die sonst das Plugin
+      // überschriebe.
       if (inhalt.length < 200 || !versionAus(inhalt)) {
         throw new Error('Antwort sieht nicht nach einer Addon-Datei aus');
       }
     } catch (e) {
-      // Kein Netz, GitHub gerade weg, Tippfehler in der URL - kein Grund, den
-      // Nutzer zu behelligen. Nur ins Log.
-      console.warn('%c[DynamicBackgrounds] %cUpdate check failed:', "color:#DBDCA6;font-weight:bold", "", e.message);
+      console.warn('[DynamicBackgrounds] Update check failed:', e.message);
       return 0;
     }
 
@@ -15066,17 +13758,11 @@ input.DynamicBackgrounds-numField:focus-visible {
       type: 'info',
       buttons: [{
         label: 'Update',
-        // BetterDiscord reicht dem Knopf die Funktion zum Schliessen der
-        // Meldung als erstes Argument herein. Zuerst schliessen, dann melden:
-        // das Schreiben stoesst BetterDiscords Neuladen an, und danach muss
-        // hier nichts mehr passieren. Schlaegt es fehl, bleibt die Meldung
-        // absichtlich stehen - sonst waere der zweite Versuch weg.
+        // Erst schließen, dann schreiben; scheitert es, bleibt die Meldung für einen zweiten Versuch
+        // stehen.
         onClick: async (schliessen) => {
           try {
-            // Bewusst die Callback-Fassung und nicht fs.promises: das fs-Modul,
-            // das Discords Renderer ueber require herausgibt, hat keine
-            // promises-Eigenschaft. fs.promises.writeFile scheitert dort mit
-            // "Cannot read properties of undefined".
+            // Callback-Form: Das fs im Renderer hat kein promises.
             const fs = require('fs');
             const path = require('path');
             const ziel = path.join(BdApi.Plugins.folder, meta.filename);
@@ -15095,195 +13781,188 @@ input.DynamicBackgrounds-numField:focus-visible {
     return 1;
   }
 
-  return {
-    start: async () => {
-      // Bewusst als Erstes: scheitert der Rest, ist die Update-Pruefung erst
-      // recht interessant - womoeglich behebt die neue Fassung genau das.
-      updateTimer = setTimeout(() => { pruefeAufUpdates(); }, UPDATE_VERZOEGERUNG);
+  const lifecycle = (() => {
+    const lazyRetryMs = 2000;
+    let activeRun = null;
+
+    const report = (message, error) => console.error(`[DynamicBackgrounds] ${message}`, error);
+
+    const attempt = (label, action) => {
+      try {
+        return action();
+      } catch (error) {
+        report(`${label} failed`, error);
+      }
+    };
+
+    const searchText = (text) => Webpack.getModule(Filters.byStrings(text), { searchExports: true });
+
+    const defineLazy = (key, search) => {
+      let value;
+      let lastTry = -Infinity;
+      Object.defineProperty(runtime, key, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          if (value || Date.now() - lastTry < lazyRetryMs) return value;
+          lastTry = Date.now();
+          value = attempt(`Search for ${key}`, search);
+          if (!value) console.warn(`[DynamicBackgrounds] Discord module not available yet: ${key}`);
+          return value;
+        },
+      });
+    };
+
+    const findModules = () => {
+      const missingRequired = [];
+      const missingOptional = [];
+      const find = (name, missing, search) => {
+        const found = attempt(`Search for ${name}`, search);
+        if (!found) missing.push(name);
+        return found;
+      };
+      const required = (name, search) => find(name, missingRequired, search);
+      const optional = (name, search) => find(name, missingOptional, search);
+
+      runtime.baseLayer = required("baseLayer", () => Webpack.getByKeys("baseLayer", "bg"));
+      runtime.nativeUI = {
+        Popout: required("Popout", () => searchText("Unsupported animation config:")),
+        Tooltip: required("Tooltip", () => searchText("this.renderTooltip()]")),
+        FocusRing: required("FocusRing", () => searchText("FocusRing was given a focusTarget")),
+      };
+      runtime.toolbarClasses = optional("toolbarClasses", () => Webpack.getByKeys("iconWrapper", "toolbar"));
+      runtime.scrollbar = optional("scrollbar", () => Webpack.getByKeys("thin"));
+      runtime.markupStyles = optional("markupStyles", () => Webpack.getByKeys("markup"));
+      runtime.layerContainerClass = optional("layerContainerClass",
+        () => Webpack.getByKeys("layerContainer") || Webpack.getByKeys("trapClicks"));
+
+      defineLazy("messagesPopoutClasses", () => Webpack.getByKeys("messagesPopout"));
+      defineLazy("lazyCarousel", () => Object.values(
+        Webpack.getBySource('"Media Viewer Modal"', "startingIndex") ?? {},
+      ).find((entry) => typeof entry === "function"));
+
+      if (missingOptional.length) {
+        console.warn(`[DynamicBackgrounds] Missing Discord modules: ${missingOptional.join(", ")}`);
+      }
+      if (missingRequired.length) {
+        throw new Error(`Missing required Discord modules: ${missingRequired.join(", ")}`);
+      }
+    };
+
+    const showSelectedImage = () => {
+      const selected = runtime._cachedImages?.find((image) => image.selected);
+      if (!selected) return;
+      const category = selected.category ?? FALLBACK_CATEGORY;
+      if (privacy.sperre(category)) anzeigeAbgleichen();
+      else backgroundLayer.setImage(selected.src, category);
+    };
+
+    const startAchievements = async (run) => {
+      try {
+        await erfolge.starte();
+        if (activeRun === run) erfolge.beiAenderung(() => glut.erneuere(true));
+      } catch (error) {
+        report("Achievements failed to start", error);
+      }
+    };
+
+    const start = async () => {
+      if (activeRun) return;
+      const run = {};
+      activeRun = run;
+      const isCurrent = () => activeRun === run;
 
       try {
-        !Object.keys(constants).length && console.log('%c[DynamicBackgrounds] %cInitialized', "color:#DBDCA6;font-weight:bold", "")
-        const configs = Data.load(meta.slug, "settings");
-        // Gespeicherte Uebergaenge umbiegen, siehe legacyTransitionMap
-        if (configs?.transition) configs.transition = migrateTransition(configs.transition);
-        /* Auffang-Kategorie in den Einstellungen umbenennen, Duplikate vermeiden.
-           Nur einmal: Der Merker steht in BdApi.Data und wird erst gesetzt, wenn
-           auch die Bilder umgestellt sind. Danach ist 'Standard' eine Kategorie
-           des Nutzers und bleibt unberuehrt. */
-        const migrationen = Data.load(meta.slug, 'migrationen') || {};
-        const standardOffen = !migrationen.standardKategorie;
-        if (standardOffen) {
-          if (Array.isArray(configs?.categories) && configs.categories.includes(LEGACY_FALLBACK_CATEGORY)) {
-            configs.categories = [...new Set(configs.categories.map(c => c === LEGACY_FALLBACK_CATEGORY ? FALLBACK_CATEGORY : c))];
-          }
-          if (configs?.selectedCategory === LEGACY_FALLBACK_CATEGORY) configs.selectedCategory = FALLBACK_CATEGORY;
-          if (Array.isArray(configs?.slideshow?.categoryFilters)) {
-            configs.slideshow.categoryFilters = configs.slideshow.categoryFilters.map(c => c === LEGACY_FALLBACK_CATEGORY ? FALLBACK_CATEGORY : c);
-          }
-          if (configs?.slideshow?.categoryFilter === LEGACY_FALLBACK_CATEGORY) configs.slideshow.categoryFilter = FALLBACK_CATEGORY;
-        }
-        // Migrate legacy single slideshow.categoryFilter -> slideshow.categoryFilters (array)
-        if (configs?.slideshow && configs.slideshow.categoryFilter && !configs.slideshow.categoryFilters) {
-          try { configs.slideshow.categoryFilters = [configs.slideshow.categoryFilter]; } catch (e) {}
-        }
-        // Helper: run a module lookup safely and log a clear, labeled warning if it fails,
-        // instead of letting one broken Webpack filter throw and silently kill the whole start().
-        function safeLookup(label, fn) {
-          try {
-            const result = fn();
-            if (result === undefined || result === null) {
-              console.warn(`%c[DynamicBackgrounds] %cModule lookup "${label}" returned nothing. Discord's internals may have changed (filter no longer matches).`, "color:#DBDCA6;font-weight:bold", "");
-            }
-            return result;
-          } catch (e) {
-            console.warn(`%c[DynamicBackgrounds] %cModule lookup "${label}" threw an error:`, "color:#DBDCA6;font-weight:bold", "", e);
-            return undefined;
-          }
-        }
-
-        /* Manche Module sind beim Start noch nicht geladen, spaeter schon. Sie werden
-           deshalb erst bei Gebrauch gesucht; ein Fehlen bleibt folgenlos (undefined).
-           Die Suche wiederholt sich hoechstens alle 2 s, weil sie bei dauerhaftem
-           Fehlen sonst bei jedem Zeichnen laeuft. */
-        function lazyLookup(target, key, label, fn) {
-          let value, lastTry = 0, warned = false;
-          Object.defineProperty(target, key, {
-            configurable: true,
-            enumerable: true,
-            get() {
-              if (value == null && Date.now() - lastTry > 2000) {
-                lastTry = Date.now();
-                try { value = fn(); } catch (e) { value = undefined; }
-                if (value == null && !warned) {
-                  warned = true;
-                  console.warn(`%c[DynamicBackgrounds] %cModule lookup "${label}" found nothing yet. A fallback is used while it is missing.`, "color:#DBDCA6;font-weight:bold", "");
-                }
-              }
-              return value ?? undefined;
-            }
-          });
-        }
-
-        const modules = {
-          toolbarClasses: safeLookup('toolbarClasses', () => Webpack.getByKeys("iconWrapper", "toolbar")), // classes for toolbar
-          textStyles: safeLookup('textStyles', () => Webpack.getByKeys("defaultColor")), // classes for general text styles
-          markupStyles: safeLookup('markupStyles', () => Webpack.getByKeys("markup")),
-          slider: safeLookup('slider', () => Webpack.getByKeys("sliderContainer", "slider")),
-          /* Discord hat "trapClicks" aus diesem Modul entfernt. Die Suche lief
-             danach ins Leere, und weil ManagerComponent ohne den Klassennamen
-             ausstieg, liess sich das Fenster nur noch ueber sein Symbol
-             schliessen. Erst der alte Schluessel, dann der neue - so greift es
-             auf beiden Staenden. */
-          layerContainerClass: safeLookup('layerContainerClass', () => Webpack.getByKeys("trapClicks") || Webpack.getByKeys("layerContainer")), // classes of Discord's native layer container
-          originalLink: safeLookup('originalLink', () => Webpack.getByKeys("originalLink")), // classes for image embed
-          scrollbar: safeLookup('scrollbar', () => Webpack.getByKeys("thin")), // classes for scrollable content
-          separator: safeLookup('separator', () => Webpack.getByKeys("scroller", "label")), // classes for separator
-          baseLayer: safeLookup('baseLayer', () => Webpack.getByKeys("baseLayer", "bg")), // classes of Discord's base layer
-          // Module for lazy carousel - non-essential, guarded so a miss here can't throw before the essential check runs
-          lazyCarousel: safeLookup('lazyCarousel', () => {
-            // Das Modul enthaelt den Oeffner und den Schluessel seines Dialogs; die Namen sind verkuerzt, deshalb nach Art gesucht.
-            const mod = Webpack.getBySource('"Media Viewer Modal"', 'startingIndex');
-            return mod ? Object.values(mod).find(v => typeof v === 'function') : undefined;
-          }),
-          settings: bereinigeExtras(bereinigeEffekte(bereinigeDatenschutz({
-            ...defaultSettings, ...configs,
-            transition: { ...defaultSettings.transition, ...configs?.transition },
-            slideshow: { ...defaultSettings.slideshow, ...configs?.slideshow },
-            adjustment: { ...defaultSettings.adjustment, ...configs?.adjustment },
-            achievements: { ...defaultSettings.achievements, ...configs?.achievements }
-          }))),
-          // native ui module - previously fetched via getMangled(m => m.showToast, {...}), but that
-          // base-module lookup (m.showToast) no longer matches anything in current Discord builds.
-          // Each component below is still findable individually, so look each one up directly instead.
-          nativeUI: {
-            FocusRing: safeLookup('nativeUI.FocusRing', () => Webpack.getModule(Filters.byStrings("FocusRing was given a focusTarget"), { searchExports: true })),
-            MenuSliderControl: safeLookup('nativeUI.MenuSliderControl', () => Webpack.getModule(Filters.byStrings("moveGrabber"), { searchExports: true })),
-            Popout: safeLookup('nativeUI.Popout', () => Webpack.getModule(Filters.byStrings("Unsupported animation config:"), { searchExports: true })),
-            Tooltip: safeLookup('nativeUI.Tooltip', () => Webpack.getModule(Filters.byStrings("this.renderTooltip()]"), { searchExports: true })),
-          },
-        }
-        Object.assign(modules.nativeUI, {
-          Button: safeLookup('nativeUI.Button', () => Webpack.getModule(Filters.byStrings(",submittingFinishedLabel:"), { searchExports: true })),
-        })
-        const requiredNativeUI = ["Popout", "Tooltip", "FocusRing"];
-        const missingNativeUI = requiredNativeUI.filter(key => !modules.nativeUI[key]);
-        if (!modules.baseLayer || missingNativeUI.length) {
-          const missingList = [
-            !modules.baseLayer ? 'baseLayer' : null,
-            ...missingNativeUI.map(k => `nativeUI.${k}`)
-          ].filter(Boolean).join(', ');
-          console.error(`%c[DynamicBackgrounds] %cCannot start: missing module(s) -> ${missingList}. Discord likely changed the internal code these filters look for; the filters in the plugin need to be updated.`, "color:#DBDCA6;font-weight:bold", "");
-          throw new Error("Missing essential modules: " + missingList);
-        }
-        Object.assign(constants, modules);
-        lazyLookup(constants, 'messagesPopoutClasses', 'messagesPopoutClasses', () => Webpack.getByKeys("messagesPopout")); // classes for messages popout
-        lazyLookup(constants.nativeUI, 'FormTitle', 'nativeUI.FormTitle', () => Webpack.getModule(Filters.byStrings(".errorSeparator"), { searchExports: true }));
-        generateCSS();
-        // On startup, refresh objectURL of stored selected image and populate in-memory cache.
+        planeUpdatePruefung();
+        const stand = ladeEinstellungen();
+        runtime.settings = stand.settings;
+        findModules();
+        addStyles();
+        // Muss vor jedem Zeigen laufen, sonst erschiene eine verborgene Kategorie.
+        privacy.start();
         pluginLaeuft = true;
-        privacy.start();   // vor jedem Zeigen: Ab hier gilt die Sperre
-        sicherung.entsperren();
-        speicher.abmelden();   // nach einem Neustart gilt nur, was dieses Laden bestaetigt
-        try {
-          /* Die Umstellungen der Datensaetze (Reihenfolge, einmalig die
-             Auffang-Kategorie) laufen beim Laden in einer Transaktion. Der Name
-             der Kategorie steht an jedem Bild, deshalb muessen die Datensaetze
-             mitgezogen werden - sonst blieben sie in einer Gruppe zurueck, die
-             es nicht mehr gibt. */
-          const { records, verschoben, migrationGeschrieben } = await speicher.lade({ standard: standardOffen });
-          // Ein verborgenes privates Bild bekommt beim Start gar keine Quelle.
-          records.forEach(e => {
-            clearObjectURL(e);
-            e.src = e.selected && !privacy.sperre(e.category || FALLBACK_CATEGORY) ? ensureObjectURL(e) : null;
-          });
-          constants._cachedImages = records;
-          if (verschoben) console.log('%c[DynamicBackgrounds] %c' + verschoben + ' image(s) moved from "' + LEGACY_FALLBACK_CATEGORY + '" to "' + FALLBACK_CATEGORY + '".', "color:#DBDCA6;font-weight:bold", "");
-          /* Der Merker wird nach jedem erfolgreichen Laden gesetzt, auch wenn das
-             Schreiben der Umstellung scheiterte: Im Speicher sind Bilder und
-             Einstellungen umgestellt, und die Basis haelt den alten Stand, also
-             holt das naechste Schreiben es nach (unten angestossen). So laeuft
-             die Umstellung nie ein zweites Mal ueber eine Kategorie 'Standard',
-             die der Nutzer inzwischen selbst angelegt hat. Im schlimmsten Fall
-             steht nach einem Abbruch davor ein Bild noch in 'Standard'; es geht
-             keins verloren. */
-          if (standardOffen) {
-            Data.save(meta.slug, 'migrationen', { ...migrationen, standardKategorie: true });
-            if (configs) Data.save(meta.slug, 'settings', { ...constants.settings });
-            if (!migrationGeschrieben) speicher.schreiben(() => constants._cachedImages);
-          }
-          // Gesichert wird, wenn kein Stand existiert oder der neueste nicht zur Sammlung passt; der Lauf prueft das und ueberspringt eine leere Sammlung.
-          sicherung.beimStart();
-        } catch (err) {
-          speicher.meldeLadefehler(err);
-        }
-        // create image containers
-        viewTransition.create();
-        // set up css property using refreshed objectURL
-        constants.settings.overwriteCSS && viewTransition.setProperty();
-        applySurfaceTransparency();
-        // finally, set the selected image, if any, as background. A bit convoluted, but order is important.
-        // setImage und anzeigeAbgleichen pruefen beide; ein gesperrtes laufendes Bild wird ersetzt oder der Hintergrund bleibt leer.
-        const laufendes = (constants._cachedImages || []).find(image => image.selected);
-        if (laufendes && !privacy.sperre(laufendes.category || FALLBACK_CATEGORY)) viewTransition.setImage(laufendes.src, laufendes.category || FALLBACK_CATEGORY);
-        else if (laufendes) anzeigeAbgleichen();
+        const loaded = await ladeSammlung(stand, isCurrent);
+        if (!isCurrent()) return;
+
+        const hasLayer = attempt("Background layer", () => {
+          backgroundLayer.create();
+          return true;
+        });
+        if (hasLayer) applySurfaceTransparency();
+        const { overwriteCSS, slideshow, addContextMenu } = runtime.settings;
+        if (overwriteCSS) themeOverride.refresh();
+        if (loaded) attempt("Showing the image", showSelectedImage);
         tasten.start();
-        // Start Slideshow if enabled
-        constants.settings.slideshow.enabled && slideShowManager.start();
-        // Erst hier: Der Bestand steht, und ein Fehler im Kern soll den Start nicht stoeren. Das Popup hoert vorher zu, damit es die Sammelmeldung des ersten Starts bekommt.
-        try { erfolgePopup.start(); } catch (err) { console.error('%c[DynamicBackgrounds] %cAchievement pop-ups could not start:', "color:#DBDCA6;font-weight:bold", "", err); }
-        // Die wandernden Rauchfarben gelten erst, wenn der Stand gelesen ist, und fallen mit ihm (Zuruecksetzen) wieder weg: Die Glut liest ihre Werte bei jeder Aenderung neu.
-        if (ERFOLGE_ALLES_FREI) UI.showToast('Test mode: every achievement reward is unlocked.', { type: 'warning' });
-        Array.isArray(constants._cachedImages) && erfolge.starte().then(() => erfolge.beiAenderung(() => glut.erneuere(true))).catch(err => console.error('%c[DynamicBackgrounds] %cAchievements could not start:', "color:#DBDCA6;font-weight:bold", "", err));
-        constants.settings.overwriteCSS && themeObserver.start();
-        addButton();
-      } catch (e) {
-        console.error(e);
-        UI.showToast("Could not start DynamicBackgrounds", { type: 'error' });
+        if (slideshow.enabled) slideshowClock.start();
+        attempt("Achievement popup", () => erfolgePopup.start());
+        if (loaded) startAchievements(run);
+        if (ERFOLGE_ALLES_FREI) {
+          UI.showToast("Test mode: every achievement reward is unlocked.", { type: "warning" });
+        }
+        if (overwriteCSS) themeOverride.start();
+        if (addContextMenu) imageMenu.enable();
+        toolbarButton.add();
+      } catch (error) {
+        if (!isCurrent()) return;
+        report("Could not start", error);
+        UI.showToast("Could not start DynamicBackgrounds", { type: "error" });
+        nachFehlstart = true;
         BdApi.Plugins.disable(meta.id);
       }
+    };
+
+    // Reihenfolge nicht ändern: erst der Merker, Patches vor dem Neuzeichnen der Leiste, Bildadressen
+    // zuletzt.
+    const stop = () => {
+      activeRun = null;
+      pluginLaeuft = false;
+      const steps = {
+        updateCheck: () => stoppeUpdatePruefung(),
+        resizeTimer: () => clearTimeout(anpassenTimer),
+        photoMode: () => fotoModus.stoppe(),
+        keys: () => tasten.stop(),
+        privacy: () => privacy.stop(),
+        atmosphere: () => atmosphaere.stoppe(),
+        parallax: () => parallax.stoppe(),
+        imageSmoke: () => bildRauch.stoppe(),
+        shards: () => scherben.leere(),
+        glow: () => glut.stoppe(),
+        emberEditor: () => emberEditor.schliesse(),
+        transitionTexture: () => uebergangsTextur.stoppe(),
+        textures: () => texturen.alleFrei(),
+        backup: () => sicherung.stopp(),
+        achievementPopup: () => erfolgePopup.stoppe(),
+        achievements: () => erfolge.stoppe(),
+        slideshow: () => slideshowClock.stop(),
+        themeOverride: () => themeOverride.stop(),
+        background: () => backgroundLayer.destroy(),
+        patches: () => Patcher.unpatchAll(meta.slug),
+        imageMenu: () => imageMenu.disable(),
+        toolbarButton: () => toolbarButton.remove(),
+      };
+      for (const id of [
+        `${meta.slug}-style`,
+        `${meta.slug}-glitch`,
+        "DynamicBackgrounds-background",
+        "DynamicBackgrounds-accent",
+        "DynamicBackgrounds-surfaces",
+      ]) {
+        steps[`style ${id}`] = () => DOM.removeStyle(id);
+      }
+      steps.imageAddresses = () => gibBildadressenFrei();
+
+      for (const [label, action] of Object.entries(steps)) attempt(`Stopping ${label}`, action);
+    };
+
+    return { start, stop };
+  })();
+
+  return {
+    start: async () => {
+      await lifecycle.start();
     },
-    stop: stop,
-    getSettingsPanel: () => jsx(ErrorBoundary, null, jsx(BuildSettings))
+    stop: () => lifecycle.stop(),
+    getSettingsPanel: () => jsx(ErrorBoundary, null, jsx(SettingsPage))
   }
 }
 
